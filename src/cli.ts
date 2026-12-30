@@ -25,7 +25,7 @@ import type { Config } from './types.ts';
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 const USAGE = `
-spark-reader · decode spark data and map it onto your codebase
+spark-reader · read a spark report from any Minecraft server or proxy
 
   node src/cli.ts <code|url|file> [options]
 
@@ -63,8 +63,8 @@ Options:
   --stacks          print full stacks for each regression
   --json            emit the analysis as JSON
   --config <path>   codebase config. Resolution order: --config, then
-                    $SPARK_READER_CONFIG, then ./config.json (gitignored,
-                    per-user; copy config.json.example to start).
+                    $SPARK_READER_CONFIG, then config.json in the tool's folder.
+                    Optional: without one, frames are not mapped to your source.
   --refresh-index   rebuild the class-to-file index from disk
   --help
 
@@ -74,36 +74,28 @@ Examples:
   node src/cli.ts ./dump.sparkprofile --rules jvm,paper --no-micro
 `;
 
-async function loadConfig(path: string): Promise<Config> {
+/**
+ * Loads the source config, most specific first: --config, then
+ * $SPARK_READER_CONFIG, then config.json in the tool's folder. Only a file the
+ * user named has to exist; without the default one, no source is configured.
+ */
+async function loadConfig(explicit?: string): Promise<{ config: Config; path: string | null }> {
+    const named = explicit || process.env['SPARK_READER_CONFIG'];
+    const path = named ? resolvePath(named) : join(HERE, '..', 'config.json');
     let text: string;
     try {
         text = await readFile(path, 'utf8');
-    } catch {
-        throw new Error(
-            `no config at ${path}\n` +
-                `Copy config.json.example to config.json and set your repo paths, or pass --config <path>.`,
-        );
+    } catch (error) {
+        if (!named && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return { config: { codebases: [] }, path: null };
+        }
+        throw new Error(`cannot read config at ${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-        return JSON.parse(text) as Config;
-    } catch (e) {
-        throw new Error(`config at ${path} is not valid JSON: ${e instanceof Error ? e.message : String(e)}`);
+        return { config: JSON.parse(text) as Config, path };
+    } catch (error) {
+        throw new Error(`config at ${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
-}
-
-/**
- * Where to find the codebase config, most specific first. config.json is
- * gitignored and per-user: each person copies config.json.example to
- * config.json and points it at their own repos.
- *
- *   1. --config <path>       explicit, one-off
- *   2. $SPARK_READER_CONFIG  set once in your shell
- *   3. ./config.json         your own, gitignored (from config.json.example)
- */
-function resolveConfigPath(explicit?: string): string {
-    if (explicit) return resolvePath(explicit);
-    if (process.env['SPARK_READER_CONFIG']) return resolvePath(process.env['SPARK_READER_CONFIG']);
-    return join(HERE, '..', 'config.json');
 }
 
 function serialise(h: Hotspot) {
@@ -158,6 +150,12 @@ async function main(): Promise<void> {
         },
     });
 
+    const requestedPacks = values.rules?.split(',').map((name) => name.trim());
+    if (requestedPacks) {
+        // fails on a mistyped pack before anything is fetched
+        resolveRules(requestedPacks);
+    }
+
     // `scan` reads the codebase directly and needs no profile. Two forms:
     //   cli.ts scan                 scan the codebases in config.json
     //   cli.ts scan <dir>           scan an ad-hoc directory, no config needed
@@ -182,11 +180,14 @@ async function main(): Promise<void> {
             };
             process.stderr.write(`· scanning ${abs}\n`);
         } else {
-            const configPath = resolveConfigPath(values.config);
-            config = await loadConfig(configPath);
-            process.stderr.write(`· config ${configPath} · scanning source\n`);
+            const loaded = await loadConfig(values.config);
+            if (!loaded.path) {
+                throw new Error('scan needs source to read: pass a directory (scan ./src) or a config (--config <path>)');
+            }
+            config = loaded.config;
+            process.stderr.write(`· config ${loaded.path} · scanning source\n`);
         }
-        const packs = values.rules ? values.rules.split(',').map((s) => s.trim()) : Object.keys(PACKS);
+        const packs = requestedPacks ?? Object.keys(PACKS);
         const report = await scanCodebase(config, resolveRules(packs), packs, values.limit ? { limitPerRule: Number(values.limit) } : {});
         if (values.json) {
             process.stdout.write(
@@ -222,9 +223,10 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    const configPath = resolveConfigPath(values.config);
-    const config = await loadConfig(configPath);
-    process.stderr.write(`· config ${configPath}\n`);
+    const { config, path: configPath } = await loadConfig(values.config);
+    process.stderr.write(
+        configPath ? `· config ${configPath}\n` : '· no source configured, so results are not mapped to your files (optional, see README)\n',
+    );
 
     // A real binary heap dump (jmap / -XX:+HeapDumpOnOutOfMemoryError /
     // `/spark heapdump`) is far too large to buffer, so stream it into the same
@@ -253,9 +255,8 @@ async function main(): Promise<void> {
         return;
     }
 
-    process.stderr.write('· indexing source\n');
     const index = await loadIndex(config, { refresh: values['refresh-index'] });
-    if (index.size === 0) {
+    if (config.codebases.length && index.size === 0) {
         process.stderr.write(`! no classes indexed from ${configPath}, check "path" and "sourceRoots"\n`);
     }
 
@@ -342,11 +343,7 @@ async function main(): Promise<void> {
     // Allocation profiles are a different question ("what allocates", in bytes)
     // and need per-node attribution, not the execution self-time model.
     if (model.mode === 'ALLOCATION') {
-        const packs = values.rules
-            ? values.rules.split(',').map((s) => s.trim())
-            : config.rulePacks === 'auto' || !config.rulePacks
-              ? detectPacks(model)
-              : config.rulePacks;
+        const packs = requestedPacks ?? (config.rulePacks === 'auto' || !config.rulePacks ? detectPacks(model) : config.rulePacks);
         // Drop the native GC/JIT rules in allocation mode: every alloc stack ends
         // at InstanceKlass::allocate_instance, so gc-pressure would fire on every
         // single site and say nothing. The source-level allocation rules (boxing,
@@ -364,7 +361,7 @@ async function main(): Promise<void> {
     const analysis = await analyse(model, config, index, {
         limit: values.limit ? Number(values.limit) : 12,
         ...(values.bad ? { badCount: Number(values.bad) } : {}),
-        ...(values.rules ? { packs: values.rules.split(',').map((s) => s.trim()) } : {}),
+        ...(requestedPacks ? { packs: requestedPacks } : {}),
         onlyOurs,
         micro,
     });

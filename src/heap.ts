@@ -5,9 +5,10 @@ import type { HeapData, HeapEntry } from './types.ts';
  * Heap dump analysis.
  *
  * spark's heap format is deliberately thin. HeapEntry is just
- * {order, instances, size, type}, a flat class histogram. There is no reference
- * graph, so nothing here can prove a leak; it can only show what is large and
- * what is ours. Retention has to be argued from the code.
+ * {order, instances, size, type}, a flat class histogram. Sizes are shallow (the
+ * objects themselves, not what they keep alive) and there is no reference graph,
+ * so nothing here can prove a leak; it can only show what is large and what is
+ * ours.
  */
 
 export interface HeapRow {
@@ -29,8 +30,8 @@ export interface HeapReport {
     generated: Date | null;
 }
 
-// `scripts.foo.Bar$_baz_closure1` and friends. A closure retained on the heap means
-// something is holding the capture alive, which is worth calling out separately.
+// `com.example.Bar$_baz_closure1` and friends. A closure on the heap means something
+// still references it, which is worth calling out separately.
 const CLOSURE = /\$_\w+_closure\d+/;
 
 export function analyseHeap(data: HeapData, classifier: Classifier): HeapReport {
@@ -59,17 +60,17 @@ export function analyseHeap(data: HeapData, classifier: Classifier): HeapReport 
         if (CLOSURE.test(row.type) && row.instances > 10_000) {
             suspects.push({
                 row,
-                reason: `${row.instances.toLocaleString()} retained Groovy closures. A closure only stays on the heap if something holds its capture, so check for listeners not registered via addUnloadHook, or scheduled tasks left running.`,
+                reason: `${row.instances.toLocaleString()} Groovy closures on the heap. A closure stays only while something references it, so check for listeners never unregistered and repeating tasks never cancelled. A second summary later shows whether the count keeps growing.`,
             });
         } else if (row.instances > 250_000) {
             suspects.push({
                 row,
-                reason: `${row.instances.toLocaleString()} live instances. Cap or evict long-lived in-memory tracking collections: debug and event-history buffers, and per-player action logs that only ever grow, will leak on a long-uptime server.`,
+                reason: `${row.instances.toLocaleString()} instances. One summary cannot show growth: compare a later one, and if the count keeps rising, look for a list or map that is never cleared, such as per-player data kept after logout.`,
             });
         } else if (row.share > 0.02) {
             suspects.push({
                 row,
-                reason: `holds ${(row.share * 100).toFixed(1)}% of the sampled heap on its own.`,
+                reason: `holds ${(row.share * 100).toFixed(1)}% of the heap by shallow size.`,
             });
         }
     }

@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { canonicalClass } from '../src/tree.ts';
 import { sampler } from './support/profiles.ts';
 
 test('rebuilds the flat node pool into a tree', async () => {
@@ -27,4 +28,19 @@ test('computes self time as own minus children', async () => {
     // a leaf's self time is its whole time
     const each = model.frames.get('org.codehaus.groovy.runtime.DefaultGroovyMethods#each');
     assert.equal(each?.selfByWindow[4], 20);
+});
+
+test('generated classes lose the parts that change per run', () => {
+    const names: Array<[string, string]> = [
+        ['com.example.Foo/0x00007f2a1c3d4e50', 'com.example.Foo'],
+        ['com.example.Foo.0x00007f2a1c3d4e50', 'com.example.Foo'],
+        ['com.example.Foo$$Lambda$14/0x0000000800c03000', 'com.example.Foo$$Lambda'],
+        ['com.example.Foo$$Lambda.0x0000000800c03000', 'com.example.Foo$$Lambda'],
+        ['com.example.Foo$$Lambda$14/1284958', 'com.example.Foo$$Lambda'],
+        ['com.example.Foo$$Lambda', 'com.example.Foo$$Lambda'],
+        ['com.example.Box0x1f', 'com.example.Box0x1f'],
+    ];
+    for (const [raw, expected] of names) {
+        assert.equal(canonicalClass(raw), expected);
+    }
 });

@@ -45,7 +45,7 @@ rate. You allocate less. Flags buy headroom; they don't remove the cost.
 
 - **`native:gc` share** in the report header is your GC tax as a fraction of
   *active* time. Under ~5% on a tick thread is normal; 15%+ is a problem.
-- **Run an allocation profile** (`/spark profiler --alloc`) and read
+- **Run an allocation profile** (`/spark profiler start --alloc`) and read
   **bytes/tick per method**. That is the number this whole section exists to
   lower. Young-gen GC frequency is a direct function of allocation rate: halve
   bytes/tick and you roughly halve GC pause *frequency*.
@@ -154,7 +154,7 @@ or warned about under a different collector.
 ## Blocking I/O & syscalls  <a id="io"></a>
 
 Fires: `blocking-io-compute-thread` (JVM), `region-file-io-sync`,
-`chunk-load-on-tick`, `chunk-generate-on-tick` (Paper).
+`chunk-load-on-tick`, `chunk-generate-on-tick`, `database-on-tick` (Paper).
 
 A blocking `read`/`write`/`fsync` on a tick or region thread is time the thread
 is **stopped in the kernel**, not computing. It does not scale with CPU, faster
@@ -166,8 +166,12 @@ It is "don't do the syscall on this thread."
 
 - A `Files.read*` / `BufferedReader#readLine` / `FileInputStream#read` frame on a
   thread that should be ticking → config or data read on the hot path.
-- `RegionFileStorage` / `ChunkSerializer` frames on the tick thread →
-  synchronous chunk I/O (`region-file-io-sync`, `chunk-load-on-tick`).
+- `RegionFileStorage` frames under the tick loop → region file I/O on the tick
+  thread (`region-file-io-sync`).
+- `ServerChunkCache#syncLoad` under `getChunk` → the tick is waiting for a chunk
+  to load (`chunk-load-on-tick`).
+- A database driver (Hikari, MongoDB, Jedis, Lettuce, JDBC) under the tick loop →
+  the tick is waiting for a query (`database-on-tick`).
 - The tell that it's *syscall* time and not CPU: the frame is a leaf in
   `read`/`write`/`force`/`open` with little above it, and it doesn't move when
   you throw cores at it.
@@ -229,10 +233,9 @@ CAS spin on one cache line. On a regionised server the real damage is that a
 shared lock **serialises regions that should run in parallel**, so you lose the
 whole point of Folia.
 
-**Read the rule before trusting it:** parked worker and scheduler threads are
-*idle*, not contended. `Parker::park` / `Unsafe_Park` on a pool thread with
-nothing to do is correct behaviour. Only act on a lock frame on a thread that
-*should* be working.
+Parked worker and scheduler threads are *idle*, not contended. `Parker::park` /
+`Unsafe_Park` on a pool thread with nothing to do is correct behaviour, so the
+rule does not match them.
 
 ### Diagnose
 
@@ -323,7 +326,7 @@ long-running server is a bug.
    generated code. Create them once, cache them.
 3. **Kill classloader leaks.** A plugin reloaded repeatedly that leaves old
    classloaders reachable makes each reload load *more* classes and never
-   unload. Heap-dump the class histogram (`heap`); many versions of the same
+   unload. Take a heap summary (`/spark heapsummary`); many versions of the same
    class name is the tell.
 4. **`ClassFileParser::parse_stream` hot** specifically → bytecode being defined
    at runtime (ASM/ByteBuddy code-gen). Move generation to build time or cache
@@ -575,7 +578,8 @@ chunks:
 
 ## Tracker & packet-broadcast churn  <a id="packets"></a>
 
-Fires: `entity-tracker-broadcast`, `display-packet-churn`, `inventory-full-resend`.
+Fires: `entity-tracker-broadcast`, `display-packet-churn`, `inventory-full-resend`,
+`broadcast-all-players`.
 
 These are **O(entities × viewers)** or **O(online players)** costs on the main or
 region thread: `ServerEntity#sendChanges` re-tests range and packs metadata per
@@ -650,9 +654,9 @@ for this; it's purely where you *schedule* work.
 - `RegionizedServer#globalTick` hot → too much on the global thread.
 - Scan finds `getGlobalRegionScheduler().run(...)` for per-entity or per-location
   work → the source of it.
-- `TickThread.ensureTickThread` / `AsyncCatcher#catchOp` in a trace → a
-  correctness violation (cross-region access), not a tuning issue. Fix it per
-  the rule.
+- An exception or log call under `TickThread.ensureTickThread` /
+  `AsyncCatcher#catchOp` → a correctness violation (cross-region access), not a
+  tuning issue. The check on its own is normal: it runs on every guarded call.
 
 ### Code: scope work to the owning region
 
@@ -685,11 +689,11 @@ for this; it's purely where you *schedule* work.
 |---|---|
 | `gc-pressure` | [Allocation & GC](#gc) |
 | `boxing-pressure`, `string-concat-hot`, `charset-encode-hot`, `uuid-parse-format`, `collection-resize` | [Allocation & GC](#gc) (allocation sources) |
-| `blocking-io-compute-thread`, `region-file-io-sync`, `chunk-load-on-tick`, `chunk-generate-on-tick` | [Blocking I/O & syscalls](#io) |
+| `blocking-io-compute-thread`, `region-file-io-sync`, `chunk-load-on-tick`, `chunk-generate-on-tick`, `database-on-tick` | [Blocking I/O & syscalls](#io) |
 | `lock-contention`, `atomic-contention`, `shared-random-contention` | [Lock & CAS contention](#locks) |
 | `jit-churn`, `classload-hot` | [JIT & classloading](#jit) |
 | `digest-zip-hot` | [CPU-heavy native](#cpu-native) |
 | `pathfinder-cost`, `mob-ai-goal-cost`, `nearby-entity-scan` | [Entity population, AI & pathfinding](#entities) |
 | `chunk-serialize-cost` (+ `chunk-load-on-tick`, `region-file-io-sync`) | [Chunk residency & churn](#chunks) |
-| `entity-tracker-broadcast`, `display-packet-churn`, `inventory-full-resend` | [Tracker & packet-broadcast churn](#packets) |
+| `entity-tracker-broadcast`, `display-packet-churn`, `inventory-full-resend`, `broadcast-all-players` | [Tracker & packet-broadcast churn](#packets) |
 | `folia-global-tick-bottleneck`, `folia-global-region-scheduler-overuse`, `folia-*` | [Folia region model](#folia) |

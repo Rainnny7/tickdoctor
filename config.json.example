@@ -1,6 +1,7 @@
 {
   "_help": [
-    "Copy this file to config.json (which is gitignored) and point it at YOUR repos.",
+    "Optional: spark-reader works without a config. To map frames to your source,",
+    "copy this file to config.json (gitignored) and point it at your repos.",
     "Each entry in 'codebases' is one project the tool can map stack frames back to.",
     "Keys starting with _ are ignored. They're just documentation.",
     "",
@@ -17,7 +18,7 @@
     "               e.g. relocated libraries. A more specific exclude wins over include.",
     "  extensions   source file extensions to index, e.g. ['.java', '.kt', '.groovy']",
     "",
-    "Rule packs (jvm/groovy/paper/mchub) auto-detect from what's in the profile,",
+    "Rule packs (jvm/kotlin/groovy/paper/folia) auto-detect from the report,",
     "so you usually don't set 'rulePacks'. Leave it as 'auto'."
   ],
 

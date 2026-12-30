@@ -18,11 +18,12 @@ test('flags the planted heap suspect', async () => {
     const report = analyseHeap(decoded.data as HeapData, buildClassifier(projectConfig()));
 
     assert.equal(report.rows.length, 7);
-    assert.equal(report.rows[0]?.type, 'byte[]', 'sorted by retained size');
+    assert.equal(report.rows[0]?.type, 'byte[]', 'sorted by shallow size');
 
     const closures = report.suspects.find((s) => s.row.type.includes('_buildLore_closure3'));
-    assert.ok(closures, '640k retained closures should be flagged');
-    assert.match(closures.reason, /addUnloadHook|closures/);
+    assert.ok(closures, '640k closures should be flagged');
+    assert.match(closures.reason, /closures on the heap/);
+    assert.ok(!report.suspects.some((s) => /retain/i.test(s.reason)), 'sizes are shallow, so nothing is called retained');
 
     // ownership survives the array/closure decoration
     assert.ok(report.ours.some((r) => r.type.includes('MenuUtils')));

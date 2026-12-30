@@ -1,5 +1,5 @@
 import type { Environment } from './environment.ts';
-import { parseSize } from './environment.ts';
+import { parseSize, pauseCollector } from './environment.ts';
 
 /**
  * JVM flag recommendations derived from one profile.
@@ -149,6 +149,9 @@ const DEAD_FLAGS: Record<string, { obsoleteIn?: number; expiredIn?: number; note
     },
 };
 
+/** Kept flags whose reason only holds under G1. */
+const G1_ONLY_KEEPS = new Set(['ParallelRefProcEnabled', 'UseG1GC', 'UnlockExperimentalVMOptions']);
+
 const TARGET_REGIONS = 2048;
 
 /**
@@ -179,7 +182,9 @@ export function recommendFlags({ env, gcShareOfActive }: FlagInput): FlagAdvice 
     const edits: Edit[] = [];
     const gb = (b: number) => `${(b / GIB).toFixed(b >= 10 * GIB ? 0 : 1)}GB`;
 
-    const young = env.gc.find((g) => /young|scavenge|copy|parnew|minor/i.test(g.name)) ?? env.gc[0] ?? null;
+    // every sizing check below reasons about how G1 behaves
+    const g1 = env.collector === 'g1';
+    const young = pauseCollector(env.gc);
     const pause = young ? (young.recentAvgTimeMs ?? young.avgTimeMs) : 0;
     const budget = env.mspt?.ideal ?? null;
     const target = Number(flags['MaxGCPauseMillis'] ?? '');
@@ -231,7 +236,7 @@ export function recommendFlags({ env, gcShareOfActive }: FlagInput): FlagAdvice 
     // 1. The pause target versus the server's own tick budget. G1 sizes the young
     //    generation to hit MaxGCPauseMillis, so a target above the tick budget is
     //    an instruction to allow pauses longer than a tick.
-    if (Number.isFinite(target) && target > 0 && budget !== null && target > budget) {
+    if (g1 && Number.isFinite(target) && target > 0 && budget !== null && target > budget) {
         edits.push({ kind: 'set', name: 'MaxGCPauseMillis', value: String(budget) });
         // The flag is misconfigured either way, but severity should follow the
         // evidence: a target above budget that is not yet producing pauses above
@@ -263,7 +268,7 @@ export function recommendFlags({ env, gcShareOfActive }: FlagInput): FlagAdvice 
     const pinMax = Number(flags['G1MaxNewSizePercent'] ?? '');
     const pinMin = Number(flags['G1NewSizePercent'] ?? '');
     const pinnedBytes = heapBytes && Number.isFinite(pinMax) ? (heapBytes * pinMax) / 100 : null;
-    if (heapBytes && pinnedBytes !== null && pinnedBytes >= 6 * GIB) {
+    if (g1 && heapBytes && pinnedBytes !== null && pinnedBytes >= 6 * GIB) {
         const dropped = [
             Number.isFinite(pinMin) ? `-XX:G1NewSizePercent=${pinMin}` : '',
             `-XX:G1MaxNewSizePercent=${pinMax}`,
@@ -296,7 +301,7 @@ export function recommendFlags({ env, gcShareOfActive }: FlagInput): FlagAdvice 
     //    inside the pause.
     const mb = (b: number) => `${Math.round(b / 1024 ** 2)}M`;
     const regionSize = flags['G1HeapRegionSize'] ? parseSize(flags['G1HeapRegionSize']) : null;
-    if (heapBytes && regionSize && regionSize > 0) {
+    if (g1 && heapBytes && regionSize && regionSize > 0) {
         const regions = Math.round(heapBytes / regionSize);
         const ergonomic = ergonomicRegionSize(heapBytes);
         const ergonomicRegions = Math.round(heapBytes / ergonomic);
@@ -370,7 +375,7 @@ export function recommendFlags({ env, gcShareOfActive }: FlagInput): FlagAdvice 
     //    to shrink the heap because the server is new. Caught on a real profile
     //    taken 24 minutes after a restart.
     const settled = env.uptimeMs === null || env.uptimeMs >= 2 * 3_600_000;
-    if (heapBytes && env.heap && env.heap.used > 0 && settled) {
+    if (g1 && heapBytes && env.heap && env.heap.used > 0 && settled) {
         const occupancy = env.heap.used / heapBytes;
         if (occupancy < 0.5) {
             const suggestedGb = Math.max(4, Math.ceil((env.heap.used * 1.6) / GIB));
@@ -424,6 +429,9 @@ export function recommendFlags({ env, gcShareOfActive }: FlagInput): FlagAdvice 
     for (const [name, why] of Object.entries(KEEP_REASONS)) {
         const value = flags[name];
         if (value === undefined || changedNames.has(name)) continue;
+        if (!g1 && G1_ONLY_KEEPS.has(name)) {
+            continue;
+        }
         // a boolean flag without its +/- is not the flag the reader is running
         const flag = value === 'true' ? `-XX:+${name}` : value === 'false' ? `-XX:-${name}` : `-XX:${name}=${value}`;
         kept.push({ flag, why });

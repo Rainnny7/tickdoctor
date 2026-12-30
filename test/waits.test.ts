@@ -1,0 +1,330 @@
+/**
+ * Telling threads with nothing to do from threads that were stuck.
+ *
+ * Every stack is made up and written outermost frame first, as `class#method`.
+ *
+ * @author Braydon (Rainnny)
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { buildClassifier } from '../src/attribute.ts';
+import { attributeFrames, ownerSelfTime } from '../src/blame.ts';
+import { activeByThread, nativeWorkKind, splitTime } from '../src/idle.ts';
+import { buildModel } from '../src/tree.ts';
+import type { Model, SamplerData, SamplerMode } from '../src/types.ts';
+import { describeWait } from '../src/waits/site.ts';
+
+interface Stack {
+    frames: string[];
+    /** Time per window. */
+    times: number[];
+}
+
+/** One thread whose stacks share no nodes, so each keeps its own leaf. */
+function thread(name: string, stacks: Stack[]) {
+    const children: object[] = [];
+    const roots: number[] = [];
+    for (const { frames, times } of stacks) {
+        roots.push(children.length);
+        frames.forEach((frame, i) => {
+            const [className, methodName] = frame.split('#');
+            const last = i === frames.length - 1;
+            children.push({
+                class_name: className,
+                method_name: methodName,
+                times,
+                children_refs: last ? [] : [children.length + 1],
+            });
+        });
+    }
+    const windows = stacks[0]!.times.map((_, i) => stacks.reduce((total, stack) => total + stack.times[i]!, 0));
+    return { name, times: windows, children_refs: roots, children };
+}
+
+function model(threads: Array<ReturnType<typeof thread>>, mode: SamplerMode = 'EXECUTION'): Model {
+    const windows = threads[0]!.times.map((_, i) => i + 1);
+    return buildModel({ metadata: { sampler_mode: mode }, time_windows: windows, threads } as unknown as SamplerData);
+}
+
+/** The state of one stack's leaf, with its wait written as "kind site < caller". */
+function read(frames: string[], mode: SamplerMode = 'EXECUTION'): string {
+    const { nodes } = model([thread('any', [{ frames, times: [10] }])], mode).threads[0]!;
+    const leaf = nodes.length - 1;
+    const wait = describeWait(nodes, leaf);
+    const short = (node: { className: string; methodName: string } | null) =>
+        node ? `${node.className.split('.').pop()}#${node.methodName}` : '-';
+    return wait ? `${nodes[leaf]!.state}: ${wait.kind} ${short(wait.site)} < ${short(wait.caller)}` : nodes[leaf]!.state;
+}
+
+const FUTEX = ['libc.so.6#___pthread_cond_wait', 'libc.so.6#__futex_abstimed_wait_common'];
+const PARK = [
+    'java.util.concurrent.locks.LockSupport#park',
+    'jdk.internal.misc.Unsafe#park',
+    'libjvm.so#Unsafe_Park',
+    'libjvm.so#Parker::park',
+    ...FUTEX,
+];
+const MONITOR = ['libjvm.so#ObjectMonitor::enter_with_contention_mark', 'libjvm.so#ObjectMonitor::enter_internal', 'libjvm.so#PlatformEvent::park', ...FUTEX];
+const SERVER = ['java.lang.Thread#run', 'net.minecraft.server.MinecraftServer#runServer'];
+const TICK = [...SERVER, 'net.minecraft.server.MinecraftServer#tickServer', 'net.minecraft.server.level.ServerLevel#tick'];
+const LISTENER = ['org.bukkit.plugin.RegisteredListener#callEvent', 'com.example.shop.MoveListener#onMove'];
+const POOL = [
+    'java.lang.Thread#run',
+    'java.util.concurrent.ThreadPoolExecutor$Worker#run',
+    'java.util.concurrent.ThreadPoolExecutor#runWorker',
+];
+const FOLIA = [
+    'java.lang.Thread#run',
+    'ca.spottedleaf.concurrentutil.scheduler.StealingScheduledThreadPool$TickThreadRunner#run',
+    'ca.spottedleaf.concurrentutil.scheduler.StealingScheduledThreadPool$TickThreadRunner#mainLoop',
+];
+const FOLIA_TICK = [
+    ...FOLIA,
+    'io.papermc.paper.threadedregions.TickRegionScheduler$RegionScheduleHandle#runTick',
+    'net.minecraft.server.MinecraftServer#tickServer',
+];
+
+test('a thread that had work is blocked, and the wait is named after the code that waited', () => {
+    const cases: Array<[string, string[], string]> = [
+        [
+            'contended monitor',
+            [...FOLIA_TICK, 'net.minecraft.server.level.ChunkMap#tick', 'net.minecraft.world.entity.ai.village.poi.PoiManager#tick', ...MONITOR],
+            'blocked: lock PoiManager#tick < ChunkMap#tick',
+        ],
+        [
+            'monitor on JDK 21 inside a JDK class',
+            [...TICK, 'com.example.shop.Prices#get', 'java.util.Hashtable#get', 'libjvm.so#ObjectMonitor::enter', 'libjvm.so#ObjectMonitor::EnterI', ...FUTEX],
+            'blocked: lock Prices#get < ServerLevel#tick',
+        ],
+        ['spinning for a monitor', [...TICK, 'com.example.shop.Prices#get', 'libjvm.so#ObjectMonitor::try_spin'], 'blocked: lock Prices#get < ServerLevel#tick'],
+        [
+            'ReentrantLock',
+            [...POOL, 'com.example.shop.Saver#save', 'java.util.concurrent.locks.ReentrantLock#lock', 'java.util.concurrent.locks.AbstractQueuedSynchronizer#acquire', ...PARK],
+            'blocked: lock Saver#save < -',
+        ],
+        [
+            'Folia chunk ticket lock',
+            [
+                ...FOLIA_TICK,
+                'ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager#processTicketUpdates',
+                'ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ThreadedTicketLevelPropagator#performUpdates',
+                'ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ThreadedTicketLevelPropagator$UpdateQueue#await',
+                ...PARK,
+            ],
+            'blocked: lock ThreadedTicketLevelPropagator#performUpdates < ChunkHolderManager#processTicketUpdates',
+        ],
+        [
+            'synchronous chunk load',
+            [
+                ...TICK,
+                ...LISTENER,
+                'org.bukkit.craftbukkit.CraftWorld#getChunkAt',
+                'net.minecraft.server.level.ServerChunkCache#getChunk',
+                'net.minecraft.server.level.ServerChunkCache$MainThreadExecutor#managedBlock',
+                'net.minecraft.util.thread.BlockableEventLoop#managedBlock',
+                'net.minecraft.util.thread.BlockableEventLoop#waitForTasks',
+                ...PARK,
+            ],
+            'blocked: chunk ServerChunkCache#getChunk < CraftWorld#getChunkAt',
+        ],
+        ['future', [...TICK, ...LISTENER, 'java.util.concurrent.CompletableFuture#join', ...PARK], 'blocked: future MoveListener#onMove < RegisteredListener#callEvent'],
+        ['future in a pool task', [...POOL, 'com.example.shop.Saver#save', 'java.util.concurrent.CompletableFuture#join', ...PARK], 'blocked: future Saver#save < -'],
+        [
+            'connection pool',
+            [
+                ...TICK,
+                ...LISTENER,
+                'com.example.libs.hikari.pool.HikariPool#getConnection',
+                'com.example.libs.hikari.util.ConcurrentBag#borrow',
+                'java.util.concurrent.SynchronousQueue#poll',
+                ...PARK,
+            ],
+            'blocked: database HikariPool#getConnection < MoveListener#onMove',
+        ],
+        [
+            'query, seen by the Java engine',
+            [
+                ...POOL,
+                'com.example.shop.Saver#save',
+                'org.postgresql.jdbc.PgPreparedStatement#executeQuery',
+                'org.postgresql.core.PGStream#receiveChar',
+                'java.net.SocketInputStream#read',
+                'java.net.SocketInputStream#socketRead0',
+            ],
+            'blocked: database PgPreparedStatement#executeQuery < Saver#save',
+        ],
+        [
+            'web request',
+            [...TICK, ...LISTENER, 'sun.net.www.protocol.http.HttpURLConnection#getInputStream', 'java.net.SocketInputStream#socketRead0'],
+            'blocked: network MoveListener#onMove < RegisteredListener#callEvent',
+        ],
+        ['region file', [...POOL, 'net.minecraft.world.level.chunk.storage.RegionFile#read', 'sun.nio.ch.FileDispatcherImpl#pread0', 'libc.so.6#pread64'], 'blocked: file RegionFile#read < -'],
+        ['sleep on the tick thread', [...TICK, ...LISTENER, 'java.lang.Thread#sleep', 'java.lang.Thread#sleepNanos0'], 'blocked: other MoveListener#onMove < RegisteredListener#callEvent'],
+        [
+            'a task run while waiting for the next tick',
+            [
+                ...SERVER,
+                'net.minecraft.server.MinecraftServer#waitUntilNextTick',
+                'net.minecraft.util.thread.BlockableEventLoop#managedBlock',
+                'net.minecraft.server.MinecraftServer#pollTask',
+                'com.example.shop.Saver#save',
+                'java.util.concurrent.CompletableFuture#join',
+                ...PARK,
+            ],
+            'blocked: future Saver#save < MinecraftServer#pollTask',
+        ],
+        [
+            'blocking call in a packet handler',
+            [
+                'java.lang.Thread#run',
+                'io.netty.channel.nio.NioEventLoop#run',
+                'io.netty.channel.AbstractChannelHandlerContext#invokeChannelRead',
+                'com.example.shop.PacketTap#channelRead',
+                'java.util.concurrent.CompletableFuture#get',
+                ...PARK,
+            ],
+            'blocked: future PacketTap#channelRead < AbstractChannelHandlerContext#invokeChannelRead',
+        ],
+    ];
+    for (const [name, frames, expected] of cases) {
+        assert.equal(read(frames), expected, name);
+    }
+});
+
+test('a thread with nothing to do stays idle', () => {
+    const cases: Array<[string, string[]]> = [
+        ['pool worker', [...POOL.slice(0, 3), 'java.util.concurrent.ThreadPoolExecutor#getTask', 'java.util.concurrent.LinkedBlockingQueue#take', ...PARK]],
+        [
+            'pool worker queueing for its own task queue',
+            [...POOL, 'java.util.concurrent.ThreadPoolExecutor#getTask', 'java.util.concurrent.LinkedBlockingQueue#poll', 'java.util.concurrent.locks.ReentrantLock#lockInterruptibly', ...PARK],
+        ],
+        ['fork join worker', ['java.util.concurrent.ForkJoinWorkerThread#run', 'java.util.concurrent.ForkJoinPool#runWorker', 'java.util.concurrent.ForkJoinPool#awaitWork', ...PARK]],
+        ['consumer loop on a pool', [...POOL, 'com.example.shop.Consumer#run', 'java.util.concurrent.LinkedBlockingQueue#take', ...PARK]],
+        ['own thread waiting for a signal', ['java.lang.Thread#run', 'com.example.shop.Mailer#run', 'com.example.shop.Mailer$Inbox#next', 'java.lang.Object#wait', 'java.lang.Object#wait0']],
+        ['between ticks', [...SERVER, 'net.minecraft.server.MinecraftServer#waitUntilNextTick', 'net.minecraft.util.thread.BlockableEventLoop#managedBlock', ...PARK]],
+        ['between ticks on Paper', [...SERVER, 'net.minecraft.server.MinecraftServer#recordTaskExecutionTimeWhileWaiting', ...PARK]],
+        ['between ticks on Forge', ['net.minecraft.server.MinecraftServer#m_130011_', 'net.minecraft.server.MinecraftServer#m_130012_', 'net.minecraft.util.thread.BlockableEventLoop#m_18701_', ...PARK]],
+        ['between ticks on Fabric', ['net.minecraft.server.MinecraftServer#method_29741', 'net.minecraft.server.MinecraftServer#method_16208', 'net.minecraft.class_1255#method_18857', ...PARK]],
+        ['between ticks on 1.12', ['net.minecraft.server.v1_12_R1.MinecraftServer#run', 'java.lang.Thread#sleep']],
+        ['between region ticks', [...FOLIA, 'ca.spottedleaf.concurrentutil.scheduler.StealingScheduledThreadPool$TickThreadRunner#executeTasksUntil', ...PARK]],
+        ['netty epoll', ['io.netty.channel.epoll.EpollEventLoop#run', 'io.netty.channel.epoll.EpollEventLoop#epollWait', 'io.netty.channel.epoll.Native#epollWait0', 'libc.so.6#epoll_wait']],
+        ['netty on macOS', ['io.netty.channel.kqueue.KQueueEventLoop#run', 'io.netty.channel.kqueue.Native#keventWait', 'libsystem_kernel.dylib#kevent']],
+        ['selector on Windows', ['io.netty.channel.nio.NioEventLoop#run', 'sun.nio.ch.SelectorImpl#select', 'sun.nio.ch.WEPollSelectorImpl#doSelect', 'sun.nio.ch.WEPoll#wait']],
+        ['selector on Windows, Java 11', ['io.netty.channel.nio.NioEventLoop#run', 'sun.nio.ch.WindowsSelectorImpl$SubSelector#poll0']],
+        ['park on musl', ['jdk.internal.misc.Unsafe#park', 'libjvm.so#Parker::park', 'ld-musl-x86_64.so.1#pthread_cond_timedwait', 'ld-musl-x86_64.so.1#__timedwait_cp']],
+        ['native thread on musl', ['libjvm.so#Monitor::wait', 'ld-musl-x86_64.so.1#__timedwait_cp']],
+        ['native thread on macOS', ['libjvm.dylib#Monitor::wait', 'libsystem_kernel.dylib#__psynch_cvwait']],
+        ['wait on OpenJ9', ['java.lang.Thread#run', 'com.example.shop.Mailer#run', 'java.lang.Object#wait', 'java.lang.Object#waitImpl']],
+        ['virtual thread', ['java.lang.VirtualThread#run', 'com.example.shop.Mailer#run', 'java.lang.VirtualThread#park']],
+        ['housekeeping sleep', ['java.lang.Thread#run', 'com.example.shop.Cleaner#run', 'com.example.lib.Naps#nap', 'java.lang.Thread#sleep', 'java.lang.Thread#sleep0']],
+        ['reference cleaner', ['com.mysql.cj.jdbc.AbandonedConnectionCleanupThread#run', 'java.lang.ref.ReferenceQueue#remove', 'java.lang.Object#wait']],
+        [
+            'Redis subscription',
+            [...POOL, 'com.example.shop.Bus#run', 'redis.clients.jedis.JedisPubSub#process', 'redis.clients.jedis.util.RedisInputStream#ensureFill', 'java.net.SocketInputStream#socketRead0'],
+        ],
+        ['server socket', ['com.example.shop.Web#run', 'java.net.ServerSocket#accept', 'sun.nio.ch.NioSocketImpl#timedAccept', 'sun.nio.ch.Net#poll', 'libc.so.6#__poll']],
+    ];
+    for (const [name, frames] of cases) {
+        assert.equal(read(frames), 'idle', name);
+    }
+});
+
+test('a wait the frames do not explain is unclear, never blocked', () => {
+    assert.equal(
+        read([...POOL, 'com.example.shop.Mailer#run', 'java.lang.Object#wait']),
+        'unclear: other Mailer#run < -',
+        'a pool task on a bare wait may be a loop or may be stuck',
+    );
+    assert.equal(
+        read(['java.lang.Thread#run', 'com.example.shop.Main#run', 'java.util.concurrent.CountDownLatch#await', ...PARK]),
+        'unclear: future Main#run < -',
+        'a thread of its own may be waiting for the shutdown signal',
+    );
+    assert.equal(
+        read([...TICK, 'com.example.shop.Engine#step', 'libengine.so#wait_ready', 'libc.so.6#__futex_abstimed_wait_common']),
+        'unclear: other Engine#step < ServerLevel#tick',
+        'asleep inside a native library',
+    );
+});
+
+test('spinning, non-blocking sockets and memory copies are running', () => {
+    assert.equal(read([...TICK, 'java.lang.Thread#onSpinWait']), 'running');
+    assert.equal(read([...TICK, 'java.lang.Thread#yield', 'java.lang.Thread#yield0', 'libc.so.6#sched_yield']), 'running');
+    assert.equal(
+        read(['io.netty.channel.nio.NioEventLoop#run', 'io.netty.channel.socket.nio.NioSocketChannel#doWrite', 'sun.nio.ch.SocketChannelImpl#write', 'sun.nio.ch.SocketDispatcher#write0', 'libc.so.6#__write']),
+        'running',
+    );
+    assert.equal(read([...TICK, 'java.lang.System#arraycopy', 'native#/usr/lib/libc.so.6']), 'running');
+    assert.equal(read([...TICK, 'java.util.HashMap#getNode']), 'running');
+    assert.equal(read([...TICK, 'com.example.shop.Prices#get', 'libjvm.so#ObjectMonitor::exit']), 'running', 'leaving a lock is not waiting for it');
+});
+
+test('a lock-mode report is blocked throughout, and an allocation report has no waits', () => {
+    const stack = [...TICK, 'net.minecraft.world.entity.ai.village.poi.PoiManager#tick'];
+    assert.equal(read(stack, 'LOCK'), 'blocked: lock PoiManager#tick < ServerLevel#tick');
+    assert.equal(read(stack), 'running', 'the same stack in a normal report');
+    assert.equal(read(['com.example.shop.Mailer#run', 'java.lang.Object#wait'], 'ALLOCATION'), 'running');
+});
+
+/**
+ * Two windows, by hand:
+ *   idle     40 + 10 between ticks, 100 + 100 in the pool       = 250
+ *   blocked  30 + 50 on the PoiManager monitor                  =  80
+ *   unclear   5 +  0 in a pool task                             =   5
+ *   running  30 + 40 in the entity tick                         =  70
+ */
+function mixed(): Model {
+    return model([
+        thread('Folia Region Scheduler Thread (x4)', [
+            { frames: [...FOLIA, ...PARK], times: [40, 10] },
+            { frames: [...FOLIA_TICK, 'net.minecraft.world.entity.ai.village.poi.PoiManager#tick', ...MONITOR], times: [30, 50] },
+            { frames: [...FOLIA_TICK, 'net.minecraft.world.entity.Mob#aiStep'], times: [30, 40] },
+        ]),
+        thread('Craft Scheduler Thread (x2)', [
+            { frames: [...POOL, 'java.util.concurrent.ThreadPoolExecutor#getTask', ...PARK], times: [100, 100] },
+            { frames: [...POOL, 'com.example.shop.Mailer#run', 'java.lang.Object#wait'], times: [5, 0] },
+        ]),
+    ]);
+}
+
+test('time splits by state, in total, per window and per thread', () => {
+    const time = splitTime(mixed());
+    assert.deepEqual(
+        [time.total, time.idle, time.blocked, time.unclear, time.running, time.active],
+        [405, 250, 80, 5, 70, 155],
+    );
+    assert.deepEqual([...time.idleByWindow], [140, 110]);
+    assert.deepEqual([...time.blockedByWindow], [30, 50]);
+    assert.deepEqual([...time.unclearByWindow], [5, 0]);
+    assert.deepEqual([...time.runningByWindow], [30, 40]);
+    assert.deepEqual([...time.activeByWindow], [65, 90]);
+
+    assert.deepEqual(activeByThread(mixed()), [
+        { name: 'Folia Region Scheduler Thread (x4)', role: 'tick', threadCount: 4, total: 200, active: 150, blocked: 80, unclear: 0, running: 70 },
+        { name: 'Craft Scheduler Thread (x2)', role: 'plugin', threadCount: 2, total: 205, active: 5, blocked: 0, unclear: 5, running: 0 },
+    ]);
+});
+
+test('blocked time ranks under the method that waited and counts for its owner', () => {
+    const report = mixed();
+    const classifier = buildClassifier({ codebases: [], rulePacks: 'auto' }, report.classSources);
+
+    const blocked = attributeFrames(report, classifier).filter((frame) => frame.state === 'blocked');
+    assert.deepEqual(
+        blocked.map((frame) => [frame.className, frame.methodName, frame.wait, frame.selfTotal]),
+        [['net.minecraft.world.entity.ai.village.poi.PoiManager', 'tick', 'lock', 80]],
+        'one row for the lock, not one for the futex',
+    );
+    assert.equal(ownerSelfTime(report, classifier).get('minecraft'), 150, '80 blocked and 70 running');
+});
+
+test('collector and compiler frames are told apart on every collector', () => {
+    const kinds = ['ZBarrier::mark', 'ShenandoahMark::mark_loop', 'PSPromotionManager::drain_stacks', 'DefNewGeneration::collect', 'G1ParScanThreadState::trim_queue'];
+    for (const method of kinds) {
+        assert.equal(nativeWorkKind('libjvm.so', method), 'gc', method);
+    }
+    assert.equal(nativeWorkKind('libjvm.so', 'Parse::do_one_block'), 'jit');
+    assert.equal(nativeWorkKind('libjvmcicompiler.so', 'anything'), 'jit');
+    assert.equal(nativeWorkKind('libjvm.so', 'CompiledMethod::oop_at'), 'vm', 'reads a constant, compiles nothing');
+    assert.equal(nativeWorkKind('java.lang.Compiler', 'compile'), null, 'a Java class is not JVM work');
+});

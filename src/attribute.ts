@@ -25,9 +25,23 @@ export const PLATFORM_OWNERS: Array<{ owner: Owner; prefixes: string[] }> = [
             'ca.spottedleaf.', // regionised threading / concurrentutil
             'io.github.togar2.', // common Folia-fork utils
             'gg.pufferfish.',
+            'org.purpurmc.',
+            'org.dreeam.leaf.',
+            'cn.dreeam.leaf.',
+            'io.canvasmc.',
+            'me.earthme.luminol.',
+            'org.galemc.',
+            'com.mojang.',
             'me.jellysquid.',
         ],
     },
+    { owner: 'fabric', prefixes: ['net.fabricmc.'] },
+    { owner: 'neoforge', prefixes: ['net.neoforged.'] },
+    { owner: 'forge', prefixes: ['net.minecraftforge.', 'cpw.mods.'] },
+    { owner: 'mixin', prefixes: ['org.spongepowered.asm.'] },
+    { owner: 'velocity', prefixes: ['com.velocitypowered.'] },
+    // Spigot and Paper bundle BungeeCord's chat classes under the same root
+    { owner: 'bungeecord', prefixes: ['net.md_5.', 'io.github.waterfallmc.'] },
     { owner: 'adventure', prefixes: ['net.kyori.'] },
     { owner: 'netty', prefixes: ['io.netty.'] },
     { owner: 'jdk', prefixes: ['java.', 'javax.', 'jdk.', 'sun.', 'com.sun.'] },
@@ -65,8 +79,8 @@ export function normaliseClass(className: string): Normalised {
     return { className, declaredIn: null, synthetic: false };
 }
 
-// arkgroovy compiles with indy = true, so script frames sit under a layer of
-// invokedynamic glue. These frames are the bridge, never the cause, so blame
+// Code compiled with invokedynamic (dynamic JVM languages especially) sits under
+// a layer of glue. These frames are the bridge, never the cause, so blame
 // walks straight through them to find the code someone actually wrote.
 const GLUE_PREFIXES = [
     'java.lang.invoke.',
@@ -125,14 +139,14 @@ export function isShadedLibrary(className: string): boolean {
     return SHADED_ROOTS.some((r) => className.startsWith(r));
 }
 
+const PACKAGE_GUESS_SEGMENTS = 3;
+
 /**
  * package prefix -> the one plugin it belongs to, where that is unambiguous.
  *
- * spark only records a source for classes it resolved, ~1,300 on a real profile,
- * so a plugin's hot inner class routinely misses. Exo-Topper printed as 0% of a
- * profile it owned 74% of one thread pool in, purely because the two classes
- * spark happened to name were not the ones that ran hot. Widening a miss to the
- * longest package prefix that maps to exactly one plugin recovers it.
+ * spark only records a source for classes it resolved, so a plugin's hot inner
+ * class routinely misses. Widening a miss to the longest package prefix that
+ * maps to exactly one plugin recovers it.
  */
 function buildPackageIndex(classSources: Record<string, string>): Map<string, string | null> {
     const seen = new Map<string, string | null>();
@@ -140,8 +154,8 @@ function buildPackageIndex(classSources: Record<string, string>): Map<string, st
     for (const [className, source] of Object.entries(classSources)) {
         if (isShadedLibrary(className)) continue;
         const segments = className.split('.');
-        // at least two segments: `com` or `me` alone is shared by everyone
-        for (let i = 2; i < segments.length; i++) {
+        // three segments at least: two (`me.author`) is often one person's every plugin
+        for (let i = PACKAGE_GUESS_SEGMENTS; i < segments.length; i++) {
             const prefix = segments.slice(0, i).join('.');
             const current = seen.get(prefix);
             if (current === undefined) seen.set(prefix, source);
@@ -208,7 +222,7 @@ export function buildClassifier(config: Config, classSources: Record<string, str
     function inferSource(className: string): string | null {
         if (isShadedLibrary(className)) return null;
         const segments = className.split('.');
-        for (let i = segments.length - 1; i >= 2; i--) {
+        for (let i = segments.length - 1; i >= PACKAGE_GUESS_SEGMENTS; i--) {
             const hit = packageIndex.get(segments.slice(0, i).join('.'));
             if (hit) return hit;
         }

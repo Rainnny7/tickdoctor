@@ -1,8 +1,7 @@
 import type { Rule } from './shared.ts';
 
 /**
- * Kotlin-specific costs. Applies to any Kotlin codebase. Here it matters most
- * for the ArkGroovy runtime and any Kotlin plugins or scripts on the server.
+ * Kotlin-specific costs. Applies to any Kotlin codebase.
  *
  * The single most important fact about profiling Kotlin: the eager collection
  * operators (`Iterable.map/filter/flatMap/forEach/groupBy/associate/sortedBy`)
@@ -11,7 +10,7 @@ import type { Rule } from './shared.ts';
  * allocate NO Function object for their lambda, so a rule matching
  * `CollectionsKt#map` would be fake rigor: verified never to fire. The real
  * Kotlin costs live elsewhere, and every `trace` below was confirmed against a
- * real JDK 25 spark dump (UniverseSpigot 1.21.11, kotlinx-coroutines heavy) or
+ * real JDK 25 spark dump (kotlinx-coroutines heavy) or
  * the JetBrains/kotlin stdlib source, never written from memory.
  *
  *   - Non-inline: `Sequence.*`, coroutines, `by lazy`, defensive `toList()`,

@@ -31,3 +31,65 @@ test('auto-detects tick threads structurally and by name, excluding idle pools',
     assert.equal(d.byFrame, 1, 'exactly one detected by tick frame');
     assert.equal(d.names.size, 3);
 });
+
+const tickThreadsOf = async (name: string, className = 'x.Y', methodName = 'z') => {
+    const { detectTickThreads } = await import('../src/threads.ts');
+    return detectTickThreads([{ name, children: [{ class_name: className, method_name: methodName }] }]);
+};
+
+test('finds the tick loop under other mappings, whatever the thread is called', async () => {
+    const loops: Array<[string, string]> = [
+        ['net.minecraft.server.MinecraftServer', 'm_5705_'],
+        ['net.minecraft.server.MinecraftServer', 'method_3748'],
+        ['net.minecraft.server.MinecraftServer', 'func_71217_p'],
+        ['net.minecraft.class_3218', 'method_18765'],
+        ['net.minecraft.server.v1_12_R1.MinecraftServer', 'run'],
+        ['net.minecraft.client.Minecraft', 'runTick'],
+        ['io.papermc.paper.threadedregions.TickRegionScheduler$RegionScheduleHandle', 'runTick'],
+    ];
+    for (const [className, methodName] of loops) {
+        assert.equal((await tickThreadsOf('worker', className, methodName)).byFrame, 1, `${className}#${methodName}`);
+    }
+});
+
+test('does not take a similar name or a helper method for the tick', async () => {
+    assert.equal((await tickThreadsOf('Server thread-memory-mapping')).names.size, 0);
+    assert.equal((await tickThreadsOf('Server thread watcher')).names.size, 0);
+    assert.equal(
+        (await tickThreadsOf('Chunk System Worker #1', 'io.papermc.paper.threadedregions.TickRegions', 'getRegionChunkShift')).names.size,
+        0,
+        'a helper every thread may call',
+    );
+    assert.equal(
+        (await tickThreadsOf('All (x120)', 'net.minecraft.server.MinecraftServer', 'tickServer')).names.size,
+        0,
+        'every thread merged into one is not a tick thread',
+    );
+});
+
+test('a pooled label counts all its threads', async () => {
+    const { describeDetection, parseThreadLabel } = await import('../src/threads.ts');
+    assert.deepEqual(parseThreadLabel('Region Scheduler Thread (x44)'), { name: 'Region Scheduler Thread', count: 44 });
+    assert.deepEqual(parseThreadLabel('Server thread'), { name: 'Server thread', count: 1 });
+    assert.equal(describeDetection(await tickThreadsOf('Region Scheduler Thread (x44)')), '44 by thread name');
+});
+
+test('gives each thread a role', async () => {
+    const { threadRole } = await import('../src/threads.ts');
+    const roles: Array<[string, string]> = [
+        ['Server thread', 'tick'],
+        ['Netty Epoll Server IO (x4)', 'network'],
+        ['Netty epoll Worker (x8)', 'network'],
+        ['Worker-Main (x8)', 'chunk'],
+        ['Chunk System Worker (x6)', 'chunk'],
+        ['Craft Scheduler Thread (x12)', 'plugin'],
+        ['helper-scheduler', 'plugin'],
+        ['C2 CompilerThread0', 'jvm'],
+        ['G1 Conc (x4)', 'jvm'],
+        ['Server console handler', 'other'],
+        ['All (x120)', 'other'],
+    ];
+    for (const [name, role] of roles) {
+        assert.equal(threadRole({ name, totalByWindow: new Float64Array(0), nodes: [], roots: [] }), role, name);
+    }
+});

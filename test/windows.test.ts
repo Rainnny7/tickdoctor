@@ -8,7 +8,9 @@ import test from 'node:test';
 import { analyse } from '../src/analyze.ts';
 import { buildClassifier } from '../src/attribute.ts';
 import { buildIndex } from '../src/source.ts';
+import { splitTime } from '../src/idle.ts';
 import { buildModel } from '../src/tree.ts';
+import { aggregationMode, diffWindows, hottest, windowInfos } from '../src/windows.ts';
 import type { Config, SamplerData } from '../src/types.ts';
 import { sampler, projectConfig } from './support/profiles.ts';
 
@@ -78,4 +80,79 @@ test('a multi-window profile still reports real regressions', async () => {
     const text = renderSampler(analysis, buildClassifier(config), {});
     assert.match(text, /Regressions: what grew when the server got worse/);
     assert.ok(!/Regressions: withheld/.test(text));
+});
+
+/**
+ * Two windows of one busy method, 1350ms of samples in each, on as many threads
+ * named as given. `ticks` is what each window's statistics report.
+ */
+function ticked(o: { engine: 'JAVA' | 'ASYNC'; ticks: number; included?: number; threads?: string[] }) {
+    const names = o.threads ?? ['Server thread'];
+    const model = buildModel({
+        metadata: {
+            sampler_engine: o.engine,
+            ...(o.included === undefined
+                ? {}
+                : {
+                      // spark stores the threshold in microseconds: 100000 is 100ms
+                      data_aggregator: { type: 'TICKED', tick_length_threshold: 100_000, number_of_included_ticks: o.included },
+                  }),
+        },
+        time_windows: [1, 2],
+        time_window_statistics: {
+            1: { ticks: o.ticks, start_time: 95_000 },
+            2: { ticks: o.ticks },
+        },
+        threads: names.map((name) => ({
+            name,
+            times: [1350 / names.length, 1350 / names.length],
+            children_refs: [0],
+            children: [
+                {
+                    class_name: 'com.example.Slow',
+                    method_name: 'work',
+                    times: [1350 / names.length, 1350 / names.length],
+                },
+            ],
+        })),
+    });
+    const all = windowInfos(model, splitTime(model));
+    const whole = hottest(model.frames.values(), all)[0]!.badMsPerTick;
+    const oneWindow = diffWindows(model.frames.values(), { bad: all.slice(0, 1), baseline: [], metric: 'sampled-time' })[0]!
+        .badMsPerTick;
+    return { model, all, whole, oneWindow };
+}
+
+test('time per tick divides by the ticks the samples actually came from', () => {
+    // every tick sampled: 1350 / 1200 = 1.125ms
+    const normal = ticked({ engine: 'ASYNC', ticks: 1200 });
+    assert.equal(normal.whole, 1.125);
+    assert.deepEqual(aggregationMode(normal.model.metadata), { kind: 'all' });
+
+    // Java keeps 10 slow ticks in each window and counts only those: 1350 / 10
+    const java = ticked({ engine: 'JAVA', ticks: 10, included: 20 });
+    assert.equal(java.whole, 135);
+    assert.equal(java.oneWindow, 135);
+    assert.deepEqual(aggregationMode(java.model.metadata), { kind: 'ticks-over', thresholdMs: 100, includedTicks: 20 });
+
+    // async counts all 1200 ticks per window but kept 20 overall: 2700 / 20,
+    // and no single window can say how many of the 20 were its own
+    const native = ticked({ engine: 'ASYNC', ticks: 1200, included: 20 });
+    assert.equal(native.whole, 135);
+    assert.equal(native.oneWindow, null);
+});
+
+test('time per tick is withheld when it cannot be known', () => {
+    assert.equal(ticked({ engine: 'ASYNC', ticks: 0 }).whole, null);
+    assert.equal(ticked({ engine: 'ASYNC', ticks: 1200, included: 0 }).whole, null);
+    const folia = ticked({ engine: 'ASYNC', ticks: 1200, threads: ['Region Scheduler Thread (x44)'] });
+    assert.equal(folia.whole, null);
+    const two = ticked({ engine: 'ASYNC', ticks: 1200, included: 20, threads: ['Region Thread #1', 'Region Thread #2'] });
+    assert.equal(two.whole, null);
+});
+
+test('a window starts when spark recorded it, not where its id falls', () => {
+    const { all } = ticked({ engine: 'ASYNC', ticks: 1200 });
+    assert.equal(all[0]!.start.getTime(), 95_000);
+    assert.equal(all[1]!.start.getTime(), 120_000, 'without a recorded time the id is all there is');
 });

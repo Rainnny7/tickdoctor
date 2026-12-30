@@ -1,4 +1,4 @@
-import type { GcInfo, SamplerMetadata } from './types.ts';
+import type { GcInfo, RollingAverage, SamplerEngine, SamplerMetadata } from './types.ts';
 
 /**
  * Reads the runtime facts spark already ships in the profile and that the frame
@@ -15,11 +15,21 @@ import type { GcInfo, SamplerMetadata } from './types.ts';
  * GcStats before trusting a number out of this module.
  */
 
+/** The garbage collector a JVM is running. Tuning advice only applies to the one in use. */
+export type Collector = 'g1' | 'zgc' | 'shenandoah' | 'parallel' | 'serial' | 'cms';
+
 export interface GcStats {
     name: string;
+    /**
+     * 'pause' stops every thread, so its time is a stall. 'concurrent' is the
+     * length of a cycle that runs beside the server and must not be read as one.
+     */
+    kind: 'pause' | 'concurrent';
+    /** What it collects. 'old' includes full collections. */
+    generation: 'young' | 'old' | 'other';
     /** Collections counted by GarbageCollectorMXBean over the JVM's lifetime. */
     total: number;
-    /** Mean pause in ms over the JVM's lifetime. */
+    /** Mean duration in ms over the JVM's lifetime: a pause or a cycle, per `kind`. */
     avgTimeMs: number;
     /**
      * Mean interval between collections in ms, or null when the reported
@@ -43,14 +53,27 @@ export interface EnvFinding {
     detail: string;
 }
 
+/** Milliseconds per tick over one period. */
+export interface TickTimes {
+    mean: number;
+    median: number;
+    p95: number;
+    max: number;
+}
+
 export interface Environment {
     jdk: { vendor: string; version: string; build: string } | null;
     os: { name: string; arch: string } | null;
     cpu: { threads: number; model: string; process: number | null; system: number | null } | null;
     physical: { used: number; total: number } | null;
     heap: { used: number; committed: number; max: number | null } | null;
-    tps: { last1m: number; target: number | null } | null;
-    mspt: { mean: number; median: number; p95: number; max: number; ideal: number | null } | null;
+    tps: { last1m: number; last5m: number | null; last15m: number | null; target: number | null } | null;
+    /** Tick times over the last 5 minutes, or the last 1 when spark sent no more. */
+    mspt: (TickTimes & { ideal: number | null }) | null;
+    /** Tick times over the last minute, to tell a current problem from a past one. */
+    msptLast1m: TickTimes | null;
+    /** Null when neither the GC statistics nor the flags say. */
+    collector: Collector | null;
     ping: { median: number; p95: number } | null;
     players: number | null;
     uptimeMs: number | null;
@@ -96,6 +119,38 @@ const number = (v: number | undefined): number | null => (typeof v === 'number' 
 
 /** Collectors that do the young/minor collection, whose pause lands on the tick. */
 const YOUNG = /young|scavenge|copy|parnew|minor/i;
+const OLD = /old|major|marksweep|global|tenured/i;
+/**
+ * Beans that time a whole cycle. ZGC and Shenandoah have separate "Pauses"
+ * beans for their stalls. "G1 Concurrent GC" is NOT here: despite the name it
+ * times only the stop-the-world Remark and Cleanup steps (JDK-8297247).
+ */
+const CONCURRENT = /^(ZGC|Shenandoah)(?!.*Pauses)|ConcurrentMarkSweep|GPGC/;
+
+/** Mean pause at which a full collection is worth reporting: several ticks lost at once. */
+const LONG_OLD_PAUSE_MS = 200;
+
+const COLLECTORS: Array<[Collector, RegExp, string]> = [
+    ['g1', /^G1 /, 'UseG1GC'],
+    ['zgc', /^ZGC/, 'UseZGC'],
+    ['shenandoah', /^Shenandoah/, 'UseShenandoahGC'],
+    ['parallel', /^PS /, 'UseParallelGC'],
+    ['cms', /^(ParNew|ConcurrentMarkSweep)$/, 'UseConcMarkSweepGC'],
+    ['serial', /^(Copy|MarkSweepCompact)$/, 'UseSerialGC'],
+];
+
+/** The running JVM's own bean names come first; the command line is the fallback. */
+function detectCollector(names: string[], flags: Record<string, string>): Collector | null {
+    const byName = COLLECTORS.find(([, pattern]) => names.some((name) => pattern.test(name)));
+    const byFlag = COLLECTORS.find(([, , flag]) => flags[flag] === 'true');
+    return (byName ?? byFlag)?.[0] ?? null;
+}
+
+/** The collector whose pauses stall the tick. Never a concurrent one. */
+export function pauseCollector(gc: GcStats[]): GcStats | null {
+    const pauses = gc.filter((stats) => stats.kind === 'pause');
+    return pauses.find((stats) => stats.generation === 'young') ?? pauses[0] ?? null;
+}
 
 function gcStats(lifetime: Record<string, GcInfo>, recent: Record<string, GcInfo>, uptimeMs: number | null): GcStats[] {
     const out: GcStats[] = [];
@@ -105,12 +160,15 @@ function gcStats(lifetime: Record<string, GcInfo>, recent: Record<string, GcInfo
         const avgTimeMs = number(info.avg_time) ?? 0;
         const freq = number(info.avg_frequency);
 
-        // Both sources derive avg_frequency as uptime/total, so the product is
-        // the sanity check. If it doesn't land near uptime, the field means
-        // something other than what we think and we report no interval at all.
+        // spark derives avg_frequency as (uptime - time spent collecting) / total,
+        // so adding the two back up is the sanity check. If it doesn't land near
+        // uptime, the field means something other than what we think and we
+        // report no interval at all.
         let everyMs: number | null = null;
         if (freq !== null && freq > 0 && uptimeMs !== null && uptimeMs > 0) {
-            if (Math.abs(total * freq - uptimeMs) / uptimeMs < 0.2) everyMs = freq;
+            if (Math.abs(total * (freq + avgTimeMs) - uptimeMs) / uptimeMs < 0.2) {
+                everyMs = freq;
+            }
         }
 
         // A zero recent mean means no collections in spark's window, not a
@@ -119,20 +177,35 @@ function gcStats(lifetime: Record<string, GcInfo>, recent: Record<string, GcInfo
         const worthShowing =
             recentAvg !== null && recentAvg > 0 && avgTimeMs > 0 && Math.abs(recentAvg - avgTimeMs) / avgTimeMs > 0.2;
 
-        out.push({ name, total, avgTimeMs, everyMs, recentAvgTimeMs: worthShowing ? recentAvg : null });
+        out.push({
+            name,
+            kind: CONCURRENT.test(name) ? 'concurrent' : 'pause',
+            generation: YOUNG.test(name) ? 'young' : OLD.test(name) ? 'old' : 'other',
+            total,
+            avgTimeMs,
+            everyMs,
+            recentAvgTimeMs: worthShowing ? recentAvg : null,
+        });
     }
     return out.sort((a, b) => b.total - a.total);
-}
-
-/** The collector whose pauses stall the tick, for the findings below. */
-function youngCollector(gc: GcStats[]): GcStats | null {
-    return gc.find((g) => YOUNG.test(g.name)) ?? gc[0] ?? null;
 }
 
 export interface EnvironmentInput {
     /** Whether any libjvm.so frame in the profile carried a resolved symbol. */
     hasNativeSymbols: boolean;
-    engine: 'JAVA' | 'ASYNC';
+    engine: SamplerEngine;
+}
+
+function tickTimes(average: RollingAverage | null | undefined): TickTimes | null {
+    if (!average || number(average.max) === null) {
+        return null;
+    }
+    return {
+        mean: number(average.mean) ?? 0,
+        median: number(average.median) ?? 0,
+        p95: number(average.percentile95) ?? 0,
+        max: number(average.max) ?? 0,
+    };
 }
 
 export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput): Environment | null {
@@ -145,19 +218,10 @@ export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput
     const flags = vmArgs ? parseVmArgs(vmArgs) : {};
     const gc = gcStats(ss?.gc ?? {}, ps?.gc ?? {}, uptimeMs);
 
-    const m5 = ps?.mspt?.last5m ?? ps?.mspt?.last1m;
-    const mspt =
-        m5 && number(m5.max) !== null
-            ? {
-                  mean: number(m5.mean) ?? 0,
-                  median: number(m5.median) ?? 0,
-                  p95: number(m5.percentile95) ?? 0,
-                  max: number(m5.max) ?? 0,
-                  // proto3 defaults a missing double to 0, so an unset budget
-                  // arrives as 0 rather than absent. Treat it as unknown.
-                  ideal: number(ps?.mspt?.game_max_ideal_mspt) || null,
-              }
-            : null;
+    const times = tickTimes(ps?.mspt?.last5m ?? ps?.mspt?.last1m);
+    // proto3 defaults a missing number to 0, so an unset budget arrives as 0
+    // rather than absent. Treat it as unknown.
+    const mspt = times ? { ...times, ideal: number(ps?.mspt?.game_max_ideal_mspt) || null } : null;
 
     const heapUsage = ps?.memory?.heap;
     const ping = ps?.ping?.last15m;
@@ -187,9 +251,16 @@ export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput
             ? { used: heapUsage.used ?? 0, committed: heapUsage.committed, max: number(heapUsage.max) }
             : null,
         tps: number(ps?.tps?.last1m) !== null
-            ? { last1m: ps!.tps!.last1m!, target: number(ps?.tps?.game_target_tps) }
+            ? {
+                  last1m: ps!.tps!.last1m!,
+                  last5m: number(ps?.tps?.last5m),
+                  last15m: number(ps?.tps?.last15m),
+                  target: number(ps?.tps?.game_target_tps) || null,
+              }
             : null,
         mspt,
+        msptLast1m: tickTimes(ps?.mspt?.last1m),
+        collector: detectCollector([...Object.keys(ss?.gc ?? {}), ...Object.keys(ps?.gc ?? {})], flags),
         ping: ping && number(ping.median) !== null
             ? { median: number(ping.median) ?? 0, p95: number(ping.percentile95) ?? 0 }
             : null,
@@ -208,7 +279,7 @@ export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput
 function derive(env: Environment, input: EnvironmentInput): EnvFinding[] {
     const out: EnvFinding[] = [];
     const { mspt, flags } = env;
-    const young = youngCollector(env.gc);
+    const young = pauseCollector(env.gc);
     const pause = young ? (young.recentAvgTimeMs ?? young.avgTimeMs) : 0;
     const heapBytes = flags['Xmx'] ? parseSize(flags['Xmx']) : (env.heap?.max ?? null);
 
@@ -232,10 +303,30 @@ function derive(env: Environment, input: EnvironmentInput): EnvFinding[] {
         });
     }
 
+    // A full collection is rare enough to vanish from tick percentiles and long
+    // enough to be felt by everyone, so it gets its own finding.
+    const meanPause = (stats: GcStats) => Math.max(stats.avgTimeMs, stats.recentAvgTimeMs ?? 0);
+    const slowestOld = env.gc
+        .filter((stats) => stats.kind === 'pause' && stats.generation === 'old')
+        .sort((a, b) => meanPause(b) - meanPause(a))[0];
+    if (slowestOld && meanPause(slowestOld) >= LONG_OLD_PAUSE_MS) {
+        const every = slowestOld.everyMs !== null ? `, about one every ${(slowestOld.everyMs / 60_000).toFixed(1)} minutes` : '';
+        out.push({
+            id: 'old-gc-long-pauses',
+            level: meanPause(slowestOld) >= 500 ? 'high' : 'note',
+            title: `Full collections freeze the server for ${(meanPause(slowestOld) / 1000).toFixed(1)}s`,
+            detail:
+                `${slowestOld.name} ran ${slowestOld.total} time(s)${every}, averaging ` +
+                `${meanPause(slowestOld).toFixed(0)}ms. Nothing ticks while it runs. It usually means the ` +
+                `old generation is filling up: too small a heap, a leak, or something calling System.gc().`,
+        });
+    }
+
     // Aikar's 30/40 young split assumes a 6-12GB heap. At 30GB it pins a 12GB
     // young gen, and young-pause length scales with what has to be evacuated.
     const youngPct = Number(flags['G1MaxNewSizePercent'] ?? flags['G1NewSizePercent'] ?? '');
-    if (heapBytes && Number.isFinite(youngPct) && youngPct > 0) {
+    const g1 = env.collector === 'g1';
+    if (g1 && heapBytes && Number.isFinite(youngPct) && youngPct > 0) {
         const youngBytes = (heapBytes * youngPct) / 100;
         if (youngBytes >= 6 * GIB) {
             const target = flags['MaxGCPauseMillis'];
@@ -256,7 +347,7 @@ function derive(env: Environment, input: EnvironmentInput): EnvFinding[] {
     // G1 is tuned around roughly 2048 regions. More than that adds per-region
     // bookkeeping to every evacuation pause.
     const regionSize = flags['G1HeapRegionSize'] ? parseSize(flags['G1HeapRegionSize']) : null;
-    if (heapBytes && regionSize && regionSize > 0) {
+    if (g1 && heapBytes && regionSize && regionSize > 0) {
         const regions = Math.round(heapBytes / regionSize);
         if (regions > 2048) {
             let suggested = regionSize;

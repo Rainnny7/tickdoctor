@@ -5,19 +5,13 @@ import { KOTLIN_RULES } from './kotlin.ts';
 import { GROOVY_RULES } from './groovy.ts';
 import { PAPER_RULES } from './paper.ts';
 import { FOLIA_RULES } from './folia.ts';
-import { MCHUB_RULES } from './mchub.ts';
 
 export type { Rule } from './shared.ts';
 import type { Rule } from './shared.ts';
 
 /**
- * Rule packs.
- *
- * Packs are layered in order and a later pack REPLACES an earlier rule with the
- * same id. That is how the codebase-specific pack works without duplicating
- * everything: `list-contains-in-loop` exists generically in jvm.ts, and mchub.ts
- * overrides just its `fix` and `guide` to cite CLAUDE.md. Point this tool at a
- * different server and you still get the generic rule.
+ * Rule packs, in layering order: a later pack replaces an earlier rule with the
+ * same id.
  */
 export const PACKS: Record<string, Rule[]> = {
     jvm: JVM_RULES,
@@ -25,18 +19,14 @@ export const PACKS: Record<string, Rule[]> = {
     groovy: GROOVY_RULES,
     paper: PAPER_RULES,
     folia: FOLIA_RULES,
-    mchub: MCHUB_RULES,
 };
 
-/** Order matters: later packs override earlier ones by rule id. */
-const PACK_ORDER = ['jvm', 'kotlin', 'groovy', 'paper', 'folia', 'mchub'];
-
 /**
- * Decide which packs apply by looking at what is actually in the profile,
- * so this works on a vanilla server, a Paper server with no Groovy, or MCHub.
+ * Decide which packs apply by looking at what is actually in the profile, so a
+ * vanilla server, a Folia server and a proxy each get only the rules that fit.
  */
 export function detectPacks(model: Model): string[] {
-    const evidence = { kotlin: false, groovy: false, paper: false, folia: false, mchub: false };
+    const evidence = { kotlin: false, groovy: false, paper: false, folia: false };
 
     for (const frame of model.frames.values()) {
         const c = frame.className;
@@ -58,9 +48,6 @@ export function detectPacks(model: Model): string[] {
         if (!evidence.folia && c.startsWith('io.papermc.paper.threadedregions.')) {
             evidence.folia = true;
         }
-        if (!evidence.mchub && (c.startsWith('scripts.') || c.startsWith('com.ngxdev.'))) {
-            evidence.mchub = true;
-        }
     }
 
     return [
@@ -69,20 +56,23 @@ export function detectPacks(model: Model): string[] {
         ...(evidence.groovy ? ['groovy'] : []),
         ...(evidence.paper ? ['paper'] : []),
         ...(evidence.folia ? ['folia'] : []),
-        ...(evidence.mchub ? ['mchub'] : []),
     ];
 }
 
+/** The rules of the named packs. Throws on a name that is not a pack, so a typo cannot silently check nothing. */
 export function resolveRules(packs: string[]): Rule[] {
-    const byId = new Map<string, Rule>();
-    for (const name of PACK_ORDER) {
-        if (!packs.includes(name)) continue;
-        for (const rule of PACKS[name] ?? []) byId.set(rule.id, rule);
+    const unknown = packs.filter((name) => !Object.hasOwn(PACKS, name));
+    if (unknown.length) {
+        throw new Error(`unknown rule pack: ${unknown.join(', ')}\nValid packs: ${Object.keys(PACKS).join(', ')}`);
     }
-    // packs not in PACK_ORDER (user-supplied) layer on last
-    for (const name of packs) {
-        if (PACK_ORDER.includes(name)) continue;
-        for (const rule of PACKS[name] ?? []) byId.set(rule.id, rule);
+    const byId = new Map<string, Rule>();
+    for (const [name, rules] of Object.entries(PACKS)) {
+        if (!packs.includes(name)) {
+            continue;
+        }
+        for (const rule of rules) {
+            byId.set(rule.id, rule);
+        }
     }
     return [...byId.values()];
 }
@@ -97,11 +87,25 @@ export interface Finding {
     sourceLine?: { n: number; text: string };
 }
 
-export function matchTrace(rule: Rule, stack: Node[]): string | null {
-    if (!rule.trace) return null;
-    for (const node of stack) {
-        const key = `${node.className}#${node.methodName}`;
-        if (rule.trace.test(key)) return key;
+/**
+ * The first frame of a leaf-first stack that the rule's trace signal accepts.
+ * `callers` is the whole stack when `stack` has been cut short, so a rule that
+ * depends on a caller further out (`under`) can still see it.
+ */
+export function matchTrace(rule: Rule, stack: Node[], callers: Node[] = stack): string | null {
+    if (!rule.trace) {
+        return null;
+    }
+    const keyOf = (node: Node) => `${node.className}#${node.methodName}`;
+    const depth = Math.min(stack.length, rule.maxDepth ?? stack.length);
+    for (let i = 0; i < depth; i++) {
+        const key = keyOf(stack[i]!);
+        if (!rule.trace.test(key)) {
+            continue;
+        }
+        if (!rule.under || callers.slice(i + 1).some((node) => rule.under!.test(keyOf(node)))) {
+            return key;
+        }
     }
     return null;
 }
@@ -124,10 +128,11 @@ export function evaluate(
     rules: Rule[],
     stack: Node[],
     sourceLines: Array<{ n: number; text: string }>,
+    callers: Node[] = stack,
 ): Finding[] {
     const out: Finding[] = [];
     for (const rule of rules) {
-        const traceFrame = matchTrace(rule, stack);
+        const traceFrame = matchTrace(rule, stack, callers);
         const sourceLine = matchSource(rule, sourceLines);
         if (!traceFrame && !sourceLine) continue;
 

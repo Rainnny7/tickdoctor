@@ -6,9 +6,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { analyse } from '../src/analyze.ts';
+import { evaluate, PACKS, resolveRules } from '../src/rules/index.ts';
 import { buildIndex } from '../src/source.ts';
 import { buildModel } from '../src/tree.ts';
-import type { SamplerData } from '../src/types.ts';
+import type { Node, SamplerData } from '../src/types.ts';
 import { sampler, projectConfig } from './support/profiles.ts';
 
 test('fires the rules the trace actually proves', async () => {
@@ -34,7 +35,6 @@ test('folia pack auto-detects on regionised-threading frames and flags port haza
     assert.ok(byId.get('folia-sync-teleport')!.source!.test('p.teleport(loc)'));
     assert.ok(!byId.get('folia-sync-teleport')!.source!.test('p.teleportAsync(loc)'), 'teleportAsync is the correct call, not flagged');
     assert.ok(!byId.get('folia-legacy-scheduler-unsupported')!.source!.test('entity.getScheduler().run(plugin, t -> {}, null)'), 'Folia EntityScheduler is fine');
-    assert.ok(byId.get('folia-region-ownership-violation')!.trace!.test('ca.spottedleaf.moonrise.common.util.TickThread#ensureTickThread'));
 
     // the pack only turns on when io.papermc.paper.threadedregions is present
     const foliaProfile = {
@@ -63,8 +63,8 @@ test('folia pack auto-detects on regionised-threading frames and flags port haza
 test('kotlin pack fires on real JDK 25 coroutine/reflection frames', async () => {
     const { KOTLIN_RULES } = await import('../src/rules/kotlin.ts');
     const byId = new Map(KOTLIN_RULES.map((r) => [r.id, r]));
-    // frames lifted verbatim from a real JDK 25 spark dump (UniverseSpigot
-    // 1.21.11, kotlinx-coroutines), each paired with the rule that must catch it.
+    // frames lifted verbatim from a real JDK 25 spark dump (kotlinx-coroutines
+    // heavy), each paired with the rule that must catch it.
     const expect: Array<[string, string]> = [
         ['kotlin-runblocking-on-tick', 'kotlinx.coroutines.BuildersKt__Builders_concurrentKt#runBlockingK'],
         ['kotlin-coroutine-launch-hot', 'kotlinx.coroutines.BuildersKt__Builders_commonKt#launch'],
@@ -104,4 +104,68 @@ test('inventory-full-resend fires on full resends, not on the per-tick delta it 
     assert.ok(rule.trace!.test('net.minecraft.world.inventory.AbstractContainerMenu#broadcastFullState'));
     assert.ok(rule.trace!.test('org.bukkit.craftbukkit.entity.CraftPlayer#updateInventory'));
     assert.ok(!rule.trace!.test('net.minecraft.world.inventory.AbstractContainerMenu#broadcastChanges'));
+});
+
+/** A leaf-first stack from `class#method` keys, shaped like the frames of a real Folia report. */
+function stack(...keys: string[]): Node[] {
+    return keys.map((key) => {
+        const [className, methodName] = key.split('#');
+        return { className, methodName } as Node;
+    });
+}
+
+/** The ids of the trace rules of every pack that fire on a stack. */
+function firedOn(keys: Node[]): string[] {
+    return evaluate(resolveRules(Object.keys(PACKS)), keys, []).map((finding) => finding.rule.id);
+}
+
+const SERVER_TICK = 'net.minecraft.server.level.ServerLevel#tick';
+const GET_CHUNK = 'net.minecraft.server.level.ServerChunkCache#getChunk';
+const OWNERSHIP_CHECK = 'ca.spottedleaf.moonrise.common.util.TickThread#ensureTickThread';
+const HOLDERS = 'ca.spottedleaf.moonrise.patches.chunk_system.scheduling';
+
+test('chunk rules match blocking loads and generation steps, not bookkeeping or lookups', () => {
+    const load = stack(
+        'net.minecraft.util.thread.BlockableEventLoop#managedBlock',
+        'net.minecraft.server.level.ServerChunkCache#syncLoad',
+        'net.minecraft.server.level.ServerChunkCache#getChunkFallback',
+        GET_CHUNK,
+        SERVER_TICK,
+    );
+    assert.deepEqual(firedOn(load), ['chunk-load-on-tick']);
+
+    for (const bookkeeping of [`${HOLDERS}.ChunkHolderManager#getChunkHolder`, `${HOLDERS}.NewChunkHolder#handleFullStatusChange`, GET_CHUNK]) {
+        assert.deepEqual(firedOn(stack(bookkeeping, SERVER_TICK)), [], `${bookkeeping} loads nothing`);
+    }
+    assert.deepEqual(firedOn(stack('net.minecraft.world.level.chunk.ChunkGenerator#getMobsAt', SERVER_TICK)), []);
+
+    const step = 'net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#fillFromNoise';
+    assert.deepEqual(firedOn(stack(step, SERVER_TICK)), ['chunk-generate-on-tick']);
+    assert.deepEqual(firedOn(stack(step, 'java.lang.Thread#run')), [], 'generating on a worker thread is normal');
+});
+
+test('thread-ownership rules need the failure path, not the check that passes', () => {
+    assert.deepEqual(firedOn(stack('ca.spottedleaf.moonrise.common.util.TickThread#isTickThreadFor', SERVER_TICK)), []);
+    assert.deepEqual(firedOn(stack(OWNERSHIP_CHECK, 'net.minecraft.world.entity.ai.village.poi.PoiManager#getOrLoad')), []);
+    assert.deepEqual(firedOn(stack('org.spigotmc.AsyncCatcher#catchOp', SERVER_TICK)), []);
+    assert.ok(firedOn(stack('java.lang.Throwable#<init>', OWNERSHIP_CHECK)).includes('folia-region-ownership-violation'));
+    assert.ok(firedOn(stack('java.lang.Throwable#<init>', 'org.spigotmc.AsyncCatcher#catchOp')).includes('bukkit-api-async'));
+});
+
+test('lock-contention matches a contended monitor and not an idle parked thread', () => {
+    assert.deepEqual(firedOn(stack('libjvm.so#ObjectMonitor::enter_internal')), ['lock-contention']);
+    for (const parked of ['libjvm.so#Parker::park', 'libjvm.so#PlatformEvent::park', 'libjvm.so#Unsafe_Park', 'java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject#await']) {
+        assert.deepEqual(firedOn(stack(parked)), [], parked);
+    }
+});
+
+test('a database call only counts on a tick thread, even when the stack is cut at your own code', () => {
+    const rules = resolveRules(['paper']);
+    const full = stack('com.zaxxer.hikari.pool.HikariPool#getConnection', 'com.example.Shop#buy', SERVER_TICK);
+    assert.deepEqual(evaluate(rules, full.slice(0, 2), [], full).map((finding) => finding.rule.id), ['database-on-tick']);
+    assert.deepEqual(evaluate(rules, stack('com.zaxxer.hikari.pool.HikariPool#getConnection', 'java.lang.Thread#run'), []), []);
+});
+
+test('an unknown rule pack is an error that lists the valid ones', () => {
+    assert.throws(() => resolveRules(['jvm', 'papre']), /unknown rule pack: papre\nValid packs: jvm, kotlin, groovy, paper, folia/);
 });

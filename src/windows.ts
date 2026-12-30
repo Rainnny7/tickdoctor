@@ -1,6 +1,7 @@
 import type { SelfSeries } from './blame.ts';
 import { isWaiting, type TimeSplit } from './idle.ts';
-import type { Model, WindowStatistics } from './types.ts';
+import { detectTickThreads } from './threads.ts';
+import type { Model, SamplerMetadata, WindowStatistics } from './types.ts';
 
 /**
  * Window-level analysis.
@@ -25,16 +26,79 @@ export interface WindowInfo {
     stats: WindowStatistics | null;
     /** Active (non-waiting) sampled time in this window. This is the denominator. */
     active: number;
+    /** Ticks this window's samples come from. Null when that cannot be known per window. */
+    tickCount: number | null;
+    /**
+     * Set when the included ticks are only known for the profile as a whole, so
+     * time per tick exists over all windows together and for no subset of them.
+     */
+    wholeProfileTicks: { ticks: number; windows: number } | null;
+}
+
+/**
+ * Whether a profile kept every sample or only those from slow ticks. The report
+ * has to say which, because every share in the second kind describes slow ticks
+ * and not the server's normal running.
+ */
+export type AggregationMode =
+    | { kind: 'all' }
+    | { kind: 'ticks-over'; thresholdMs: number; includedTicks: number };
+
+/** The profile's aggregation mode and threshold. */
+export function aggregationMode(metadata: SamplerMetadata): AggregationMode {
+    const aggregator = metadata.data_aggregator;
+    if (aggregator?.type !== 'TICKED') {
+        return { kind: 'all' };
+    }
+    return {
+        kind: 'ticks-over',
+        thresholdMs: (aggregator.tick_length_threshold ?? 0) / 1000,
+        includedTicks: aggregator.number_of_included_ticks ?? 0,
+    };
+}
+
+/**
+ * Whether more than one thread ticks, as on Folia. Time summed over several tick
+ * threads divided by one tick counter is not the duration of any tick.
+ */
+function hasSeveralTickThreads(model: Model): boolean {
+    const threads = model.threads.map((thread) => ({
+        name: thread.name,
+        children: thread.nodes.map((node) => ({ class_name: node.className, method_name: node.methodName })),
+    }));
+    let count = 0;
+    for (const name of detectTickThreads(threads).names) {
+        // spark merges a pool into one entry labelled with its size
+        count += Number(/\(x(\d+)\)$/.exec(name)?.[1] ?? 1);
+    }
+    return count > 1;
 }
 
 export function windowInfos(model: Model, split: TimeSplit): WindowInfo[] {
-    return model.windows.map((id, index) => ({
-        index,
-        id,
-        start: new Date(id * WINDOW_MS),
-        stats: model.windowStats[String(id)] ?? null,
-        active: split.activeByWindow[index] ?? 0,
-    }));
+    const mode = aggregationMode(model.metadata);
+    const usable = !hasSeveralTickThreads(model);
+    // The two engines count differently when only slow ticks are kept. The Java
+    // one counts a window's ticks as it keeps them. The async one counts every
+    // tick per window and reports the kept ones only as one total.
+    const windowCountsIncluded = mode.kind === 'all' || model.metadata.sampler_engine === 'JAVA';
+    const wholeProfileTicks =
+        usable && mode.kind === 'ticks-over' && model.metadata.sampler_engine === 'ASYNC' && mode.includedTicks > 0
+            ? { ticks: mode.includedTicks, windows: model.windows.length }
+            : null;
+
+    return model.windows.map((id, index) => {
+        const stats = model.windowStats[String(id)] ?? null;
+        return {
+            index,
+            id,
+            // a window id is offset by a random amount per server, so prefer the recorded start
+            start: new Date(stats?.start_time || id * WINDOW_MS),
+            stats,
+            active: split.activeByWindow[index] ?? 0,
+            tickCount: usable && windowCountsIncluded ? stats?.ticks || null : null,
+            wholeProfileTicks,
+        };
+    });
 }
 
 export interface Split {
@@ -98,10 +162,22 @@ function meanShare(frame: SelfSeries, windows: WindowInfo[]): number {
 }
 
 function meanMsPerTick(frame: SelfSeries, windows: WindowInfo[]): number | null {
-    const usable = windows.filter((w) => (w.stats?.ticks ?? 0) > 0);
+    const whole = windows[0]?.wholeProfileTicks;
+    if (whole) {
+        if (windows.length !== whole.windows) {
+            return null;
+        }
+        let self = 0;
+        for (const window of windows) {
+            self += frame.selfByWindow[window.index] ?? 0;
+        }
+        return self / whole.ticks;
+    }
+
+    const usable = windows.filter((w) => w.tickCount !== null);
     if (!usable.length) return null;
     let sum = 0;
-    for (const w of usable) sum += (frame.selfByWindow[w.index] ?? 0) / (w.stats!.ticks as number);
+    for (const w of usable) sum += (frame.selfByWindow[w.index] ?? 0) / (w.tickCount as number);
     return sum / usable.length;
 }
 

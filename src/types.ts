@@ -5,7 +5,11 @@
  * spark sends, not guarantees the compiler can check.
  */
 
-export type SamplerMode = 'EXECUTION' | 'ALLOCATION';
+/** What a profile measured. 'UNKNOWN' is a value newer than the vendored protos. */
+export type SamplerMode = 'EXECUTION' | 'ALLOCATION' | 'LOCK' | 'UNKNOWN';
+
+/** Which sampler took the profile. Only the async one sees native frames. */
+export type SamplerEngine = 'JAVA' | 'ASYNC' | 'UNKNOWN';
 
 export interface WindowStatistics {
     ticks?: number;
@@ -24,11 +28,14 @@ export interface WindowStatistics {
 }
 
 export interface PlatformMetadata {
+    type?: 'SERVER' | 'CLIENT' | 'PROXY' | 'APPLICATION' | 'UNKNOWN';
     name?: string;
     version?: string;
     minecraft_version?: string;
     brand?: string;
-    spark_version?: number;
+    /** spark's data format number, which older reports called spark_version. */
+    spark_data_version?: number;
+    spark_version?: string;
 }
 
 /** spark.proto RollingAverageValues. */
@@ -81,11 +88,52 @@ export interface SystemStatistics {
     os?: { arch?: string; name?: string; version?: string };
     java?: { vendor?: string; version?: string; vendor_version?: string; vm_args?: string };
     uptime?: number;
+    net?: Record<
+        string,
+        {
+            rx_bytes_per_second?: RollingAverage;
+            tx_bytes_per_second?: RollingAverage;
+            rx_packets_per_second?: RollingAverage;
+            tx_packets_per_second?: RollingAverage;
+        }
+    >;
+    jvm?: { name?: string; vendor?: string; version?: string };
+}
+
+/** One JVM memory pool, such as G1 Old Gen. `collection_usage` is what survived its last collection. */
+export interface MemoryPool {
+    name?: string;
+    usage?: MemoryUsage;
+    collection_usage?: MemoryUsage;
+}
+
+/** What the loaded worlds hold: entity counts down to the chunk, game rules and data packs. */
+export interface WorldStatistics {
+    total_entities?: number;
+    entity_counts?: Record<string, number>;
+    worlds?: Array<{
+        name?: string;
+        total_entities?: number;
+        regions?: Array<{
+            total_entities?: number;
+            chunks?: Array<{ x?: number; z?: number; total_entities?: number; entity_counts?: Record<string, number> }>;
+        }>;
+    }>;
+    game_rules?: Array<{ name?: string; default_value?: string; world_values?: Record<string, string> }>;
+    data_packs?: Array<{ name?: string; description?: string; source?: string; builtin?: boolean }>;
 }
 
 /** spark.proto PlatformStatistics. What the server itself measures. */
 export interface PlatformStatistics {
-    memory?: { heap?: MemoryUsage; non_heap?: MemoryUsage };
+    memory?: {
+        heap?: MemoryUsage;
+        non_heap?: MemoryUsage;
+        pools?: MemoryPool[];
+        /** Allocation rate in bytes per second. */
+        alloc_bps_last1m?: RollingAverage;
+        alloc_bps_last5m?: RollingAverage;
+        alloc_bps_last15m?: RollingAverage;
+    };
     /**
      * spark's own collector view. Its `total` disagrees with the
      * SystemStatistics count by orders of magnitude on real profiles, so only
@@ -97,19 +145,70 @@ export interface PlatformStatistics {
     mspt?: { last1m?: RollingAverage; last5m?: RollingAverage; game_max_ideal_mspt?: number };
     ping?: { last15m?: RollingAverage };
     player_count?: number;
+    world?: WorldStatistics;
+    online_mode?: 'UNKNOWN' | 'OFFLINE' | 'ONLINE';
 }
 
-export interface SamplerMetadata {
+/** Samples of one value over time. Each delta is milliseconds since the sample before it. */
+export interface MetricSeries<Value> {
+    start_timestamp_ms?: number;
+    timestamp_deltas_ms?: number[];
+    values?: Value[];
+}
+
+/** The time series spark keeps alongside a report. */
+export interface Metrics {
+    tps?: MetricSeries<number>;
+    tick_duration?: MetricSeries<RollingAverage>;
+    cpu_usage_process?: MetricSeries<number>;
+    cpu_usage_system?: MetricSeries<number>;
+    memory_usage_heap?: MetricSeries<MemoryUsage>;
+    memory_usage_non_heap?: MetricSeries<MemoryUsage>;
+    memory_allocation?: MetricSeries<number>;
+    world_info?: MetricSeries<{ players?: number; entities?: number; tile_entities?: number; chunks?: number }>;
+    player_ping?: MetricSeries<RollingAverage>;
+}
+
+/** An installed plugin or mod. */
+export interface PluginOrMod {
+    name?: string;
+    version?: string;
+    author?: string;
+    description?: string;
+    builtin?: boolean;
+}
+
+/** The metadata every report type carries. */
+export interface ReportMetadata {
+    creator?: { type?: 'OTHER' | 'PLAYER' | 'UNKNOWN'; name?: string; unique_id?: string };
+    platform_metadata?: PlatformMetadata;
+    platform_statistics?: PlatformStatistics;
+    system_statistics?: SystemStatistics;
+    /** Server config files by name, each as a JSON string. */
+    server_configurations?: Record<string, string>;
+    sources?: Record<string, PluginOrMod>;
+    extra_platform_metadata?: Record<string, string>;
+    metrics?: Metrics;
+}
+
+export interface SamplerMetadata extends ReportMetadata {
     start_time?: number;
     end_time?: number;
     interval?: number;
     comment?: string;
     number_of_ticks?: number;
     sampler_mode?: SamplerMode;
-    sampler_engine?: 'JAVA' | 'ASYNC';
-    platform_metadata?: PlatformMetadata;
-    platform_statistics?: PlatformStatistics;
-    system_statistics?: SystemStatistics;
+    sampler_engine?: SamplerEngine;
+    sampler_engine_version?: string;
+    thread_dumper?: { type?: 'ALL' | 'SPECIFIC' | 'REGEX' | 'UNKNOWN'; ids?: number[]; patterns?: string[] };
+    data_aggregator?: {
+        type?: 'SIMPLE' | 'TICKED' | 'UNKNOWN';
+        thread_grouper?: 'BY_NAME' | 'BY_POOL' | 'AS_ONE' | 'UNKNOWN';
+        /** For only-ticks-over profiles, in MICROseconds. */
+        tick_length_threshold?: number;
+        /** For only-ticks-over profiles, how many ticks the samples come from. */
+        number_of_included_ticks?: number;
+    };
 }
 
 export interface RawStackTraceNode {
@@ -149,8 +248,14 @@ export interface HeapEntry {
 }
 
 export interface HeapData {
-    metadata?: { generated_time?: number; platform_metadata?: PlatformMetadata };
+    metadata?: ReportMetadata & { generated_time?: number };
     entries?: HeapEntry[];
+}
+
+/** A `/spark health --upload` report: statistics without a profile. */
+export interface HealthData {
+    metadata?: ReportMetadata & { generated_time?: number };
+    time_window_statistics?: Record<string, WindowStatistics>;
 }
 
 export type SparkType = 'sampler' | 'heap' | 'health';

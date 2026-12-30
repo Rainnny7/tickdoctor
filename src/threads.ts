@@ -1,83 +1,140 @@
-import type { RawThreadNode } from './types.ts';
-
 /**
- * Auto-detects the server's tick threads.
+ * Says what each thread is for, and finds the tick threads among them.
  *
- * The problem this solves: a real profile samples every thread (221 on the one
- * this was built against), ~99% of them parked. Without scoping, real work is
- * divided by a mostly-idle denominator and rounds to 0.0%. Manually passing
- * --thread works but requires knowing the fork's thread names, which differ.
+ * A real profile samples every thread, 221 on the one this was built against, and
+ * about 99% of them are parked. Knowing a thread's job makes the numbers
+ * comparable: a second lost on a tick thread is not a second lost on a chunk worker.
  *
- * Detection is primarily STRUCTURAL and therefore fork-agnostic: a tick thread
- * is one whose call tree contains the server tick loop. Every Paper fork, from
- * Purpur to Pufferfish to Leaf to Folia, shares the NMS `ServerLevel#tick` and
- * `MinecraftServer#tick*` frames because they're all Mojang-mapped downstream of
- * Paper. Regionised forks also root in `io.papermc.paper.threadedregions`.
+ * A tick thread is recognised by structure first: its call tree contains the
+ * server's tick loop. Every Paper fork shares those method names, and modded
+ * servers have the same methods under SRG or intermediary names. Names are used as
+ * well, for world threads of forks whose tick frame is not listed here. Plugin
+ * scheduler pools are left out on purpose: they do real work, but not the tick.
  *
- * A name signal is UNIONED in, not used as a fallback, to catch world and region
- * threads whose specific tick frame this doesn't pattern-match, such as an
- * off-main "Async World Thread - <world>". It stays clear of async plugin
- * scheduler pools ("Craft Scheduler Thread", "helper-scheduler"), which do real
- * work but are not the tick.
+ * @author Braydon (Rainnny)
  */
+import type { RawThreadNode, Thread } from './types.ts';
 
-// Frames that only appear inside the server game loop. Matched against
-// `${class}#${method}` of any node in a thread's flat pool.
-const TICK_FRAMES: RegExp[] = [
-    // shared by vanilla and every Mojang-mapped Paper fork
-    /^net\.minecraft\.server\.MinecraftServer#(tickServer|tickChildren|runServer|waitUntilNextTick|tick)$/,
-    /^net\.minecraft\.server\.level\.ServerLevel#tick$/,
-    // Paper regionised threading (Folia and folia-derived forks)
-    /^io\.papermc\.paper\.threadedregions\.TickRegionScheduler/,
-    /^io\.papermc\.paper\.threadedregions\.TickRegions/,
-    /^io\.papermc\.paper\.threadedregions\.RegionizedServer#(tick|globalTick)$/,
+/** What a thread is for. */
+export type ThreadRole = 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'other';
+
+// Only the methods that ARE the loop. Helpers on the same classes are called from
+// every thread, so matching a whole class would turn chunk workers into tick threads.
+const TICK_FRAMES: Array<{ owner: RegExp; method: RegExp }> = [
+    {
+        // Mojang, SRG (m_), old SRG (func_) and intermediary (method_) names. Spigot
+        // before 1.17 put the version in the package and kept only `run`.
+        owner: /^net\.minecraft\.server\.(v\w+\.)?(MinecraftServer|DedicatedServer|dedicated\.DedicatedServer)$/,
+        method: /^(tickServer|tickChildren|runServer|waitUntilNextTick|run|m_5705_|m_5703_|m_130011_|m_130012_|func_71217_p|func_71190_q|method_3748|method_3813|method_29741|method_16208)$/,
+    },
+    { owner: /^net\.minecraft\.server\.level\.ServerLevel$/, method: /^(tick|m_8793_)$/ },
+    { owner: /^net\.minecraft\.class_3218$/, method: /^method_18765$/ },
+    { owner: /^net\.minecraft\.server\.v\w+\.WorldServer$/, method: /^doTick$/ },
+    // regionised servers
+    { owner: /^io\.papermc\.paper\.threadedregions\.TickRegionScheduler\$RegionScheduleHandle$/, method: /^(runTick|runTasks)$/ },
+    { owner: /^io\.papermc\.paper\.threadedregions\.TickRegions\$ConcreteRegionTickHandle$/, method: /^(tickRegion|runRegionTasks)$/ },
+    { owner: /^io\.papermc\.paper\.threadedregions\.RegionizedServer(\$GlobalTickTickHandle)?$/, method: /^(tick|tickRegion|globalTick)$/ },
+    // the game client, whose render thread also ticks
+    { owner: /^net\.minecraft\.client\.Minecraft$/, method: /^(run|runTick|tick)$/ },
+    { owner: /^net\.minecraft\.class_310$/, method: /^(method_1514|method_1523|method_1574)$/ },
 ];
 
-// Genuine tick / region / world-tick thread names. Deliberately excludes async
-// plugin scheduler pools, Netty IO, GC, ForkJoinPool, DB executors.
+// Whole names, apart from a world name or a number at the end. A prefix match
+// took "Server thread-memory-mapping" for the server thread.
 const TICK_THREAD_NAME =
-    /^(Server thread|Region Scheduler Thread|Folia Region Scheduler Thread|Async World Thread|Paper Async World|Region Thread|TickRegionScheduler|Global Tick Thread)/i;
+    /^(Server thread|Render thread|Client thread|(Folia )?Region Scheduler Thread|Region Thread|TickRegionScheduler|Global Tick Thread|(Async World Thread|Paper Async World)( ?-.*| .*)?)([-# ]+(\d+|\(#?\d+\)))?$/i;
 
-function hasTickFrame(thread: RawThreadNode): boolean {
-    for (const node of thread.children ?? []) {
-        const key = `${node.class_name ?? ''}#${node.method_name ?? ''}`;
-        for (const p of TICK_FRAMES) if (p.test(key)) return true;
+const ROLE_NAMES: Array<[ThreadRole, RegExp]> = [
+    ['network', /^((Netty|Velocity Netty)\b|(nio|epoll|kqueue|default|ioUring|multiThreadIo)EventLoopGroup\b)/i],
+    ['chunk', /^(Worker-(Main|Bootstrap)|IO-Worker|Chunk|Moonrise|Tuinity|C2ME|RegionFile|Paper (Common Worker|Async Chunk|Chunk|RegionFile|IO Worker)|Folia (Chunk|I\/O|IO))/i],
+    ['jvm', /^(C[12] CompilerThread|JVMCI|GC Thread|G1 |Parallel(GC| GC)|Shenandoah|[ZX](Driver|Worker|Stat|Director|Uncommitter|Unmapper)|VM (Periodic Task )?Thread|Reference Handler|Finalizer|Signal Dispatcher|Common-Cleaner|Attach Listener|Service Thread|Monitor Deflation Thread|Notification Thread|Sweeper thread|StringDedup|JFR |process reaper|DestroyJavaVM|Cleaner-)/],
+    ['plugin', /^(Craft (Async )?Scheduler|Folia Async Scheduler|Velocity (Async|Scheduler|Task)|HikariPool|luckperms|pool\b.*thread|Timer\b)|[-_ ](scheduler|task executor|plugin|async)\b/i],
+];
+
+/** spark's name for every thread of the server merged into one. */
+const EVERY_THREAD = /^All( \(x\d+\))?$/;
+
+/**
+ * Splits spark's pooled label into the pool's name and size: "Worker-Main (x8)"
+ * is one entry holding the time of eight threads.
+ */
+export function parseThreadLabel(label: string): { name: string; count: number } {
+    const pooled = /^(.*?) \(x(\d+)\)$/.exec(label);
+    return pooled ? { name: pooled[1]!, count: Math.max(1, Number(pooled[2])) } : { name: label, count: 1 };
+}
+
+/** Finds a tick frame. Owners repeat across thousands of nodes, so each is matched once. */
+function createTickFrameTest(): (className: string, methodName: string) => boolean {
+    const methodsOf = new Map<string, RegExp | null>();
+    return (className, methodName) => {
+        let methods = methodsOf.get(className);
+        if (methods === undefined) {
+            methods = TICK_FRAMES.find(({ owner }) => owner.test(className))?.method ?? null;
+            methodsOf.set(className, methods);
+        }
+        return methods !== null && methods.test(methodName);
+    };
+}
+
+/** The job of a thread in a rebuilt model. Unrecognised threads are `other`, never a guess. */
+export function threadRole(thread: Thread): ThreadRole {
+    // with every thread merged into one, no single role is true
+    if (EVERY_THREAD.test(thread.name)) {
+        return 'other';
     }
-    return false;
+    const { name } = parseThreadLabel(thread.name);
+    if (TICK_THREAD_NAME.test(name)) {
+        return 'tick';
+    }
+    const isTickFrame = createTickFrameTest();
+    if (thread.nodes.some((node) => isTickFrame(node.className, node.methodName))) {
+        return 'tick';
+    }
+    return ROLE_NAMES.find(([, pattern]) => pattern.test(name))?.[0] ?? 'other';
 }
 
 export interface Detection {
     /** Exact thread names to keep. Empty means "keep everything". */
     names: Set<string>;
-    /** How each was matched, for a transparent scope note. */
+    /** How each was matched, for a transparent scope note. Pools count all their threads. */
     byFrame: number;
     byName: number;
 }
 
+/** Finds the tick threads of a raw report, before the call trees are built. */
 export function detectTickThreads(threads: RawThreadNode[]): Detection {
     const names = new Set<string>();
+    const isTickFrame = createTickFrameTest();
     let byFrame = 0;
     let byName = 0;
 
-    for (const t of threads) {
-        const name = t.name ?? '';
-        const frame = hasTickFrame(t);
-        const named = TICK_THREAD_NAME.test(name);
-        if (!frame && !named) continue;
-
-        if (!names.has(name)) {
-            names.add(name);
-            if (frame) byFrame++;
-            else byName++;
+    for (const thread of threads) {
+        const label = thread.name ?? '';
+        if (EVERY_THREAD.test(label) || names.has(label)) {
+            continue;
         }
+        const { name, count } = parseThreadLabel(label);
+        if ((thread.children ?? []).some((node) => isTickFrame(node.class_name ?? '', node.method_name ?? ''))) {
+            byFrame += count;
+        } else if (TICK_THREAD_NAME.test(name)) {
+            byName += count;
+        } else {
+            continue;
+        }
+        names.add(label);
     }
 
     return { names, byFrame, byName };
 }
 
-export function describeDetection(d: Detection): string {
+/** One line on how the tick threads were found. */
+export function describeDetection(detection: Detection): string {
     const parts: string[] = [];
-    if (d.byFrame) parts.push(`${d.byFrame} by tick frame`);
-    if (d.byName) parts.push(`${d.byName} by thread name`);
+    if (detection.byFrame) {
+        parts.push(`${detection.byFrame} by tick frame`);
+    }
+    if (detection.byName) {
+        parts.push(`${detection.byName} by thread name`);
+    }
     return parts.join(', ');
 }

@@ -45,7 +45,7 @@ test('active time is reported per thread, with parked threads excluded', async (
     );
 });
 
-test('a blocking read is idle under the console and work under a region file', async () => {
+test('a blocking read is idle under the console and a stall under a region file', async () => {
     const { activeByThread } = await import('../src/idle.ts');
 
     const data = {

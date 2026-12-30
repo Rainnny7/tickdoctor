@@ -1,8 +1,7 @@
 import type { Rule } from './shared.ts';
 
 /**
- * Groovy-specific costs. Applies to any Groovy codebase; the MCHub pack
- * overrides individual rules by id where CLAUDE.md prescribes a specific fix.
+ * Groovy-specific costs. Applies to any Groovy codebase.
  *
  * Every `trace` regex below was verified against the apache/groovy GROOVY_4_0_X
  * sources rather than from memory. Where a runtime class could not be confirmed,
@@ -187,6 +186,15 @@ export const GROOVY_RULES: Rule[] = [
     },
 
     // ---- misc ----
+    {
+        id: 'groovy-recompile',
+        title: 'Groovy compiling scripts while the server runs',
+        tags: ['groovy', 'jvm'],
+        trace: /^groovy\.lang\.GroovyClassLoader#parseClass$|^org\.codehaus\.groovy\.control\.CompilationUnit#/,
+        why: 'Compiling Groovy is slow and loads new classes each time. It is expected right after a script loads, not all the time.',
+        fix: 'If it keeps happening, find what reloads or evaluates scripts: turn off automatic reloading on a live server, and cache the compiled class instead of parsing the same source again.',
+        guide: 'Groovy · GroovyClassLoader',
+    },
     {
         id: 'groovy-spread-operator',
         title: 'Spread operator (*. or *list) dispatching per element',

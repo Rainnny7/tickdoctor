@@ -43,7 +43,7 @@ export const JVM_RULES: Rule[] = [
         trace: /^java\.lang\.(Integer|Long|Double|Float|Character)#valueOf$|^java\.util\.HashMap#(hash|resize|treeifyBin)$/,
         source: /(HashMap|Map|Set)\s*<\s*(Integer|Long|Double|Float)\s*[,>]/,
         why: 'A boxed Map<Integer,V> allocates a wrapper per key outside the -128..127 cache, and every lookup pays an extra indirection plus hashCode. It shows up as allocation pressure and GC time rather than as the map itself.',
-        fix: 'Use a primitive-keyed map (fastutil, Eclipse Collections, HPPC) for genuinely hot int/long-keyed data. Cache boxed values you reuse.',
+        fix: 'Use a primitive-keyed map (fastutil, Eclipse Collections, HPPC) for genuinely hot int/long-keyed data; Minecraft servers already ship fastutil. Cache boxed values you reuse.',
         guide: 'JVM · boxing',
     },
     {
@@ -107,7 +107,7 @@ export const JVM_RULES: Rule[] = [
     },
     {
         id: 'jit-churn',
-        title: 'JIT compilation or class loading hot, likely warmup rather than steady state',
+        title: 'JIT compilation hot, likely warmup rather than steady state',
         tags: ['jvm', 'jit'],
         // C2 (Compile/C2Compiler/Phase*), C1 (Compiler/Compilation), the shared
         // CompileBroker, and JVMCI/Graal (JVMCICompiler/JVMCIRuntime/JVMCIEnv/
@@ -115,7 +115,7 @@ export const JVM_RULES: Rule[] = [
         // where the C2-only symbols never appear. Verified vs jdk-25+36.
         // libjvmcicompiler.so is the whole GraalVM compiler shipped as a Substrate
         // native image, so ANY frame in it is compile activity. Match it broadly.
-        trace: /^libjvm\.so#(Compile::|Compilation::|C2Compiler::compile_method|Compiler::compile_method|CompileBroker::|JVMCICompiler::|JVMCIRuntime::compile_method|JVMCIEnv::call_HotSpotJVMCIRuntime_compileMethod|CompilerToVM::|PhaseIdealLoop::|PhaseChaitin::Register_Allocate|Matcher::match|SystemDictionary::|ClassFileParser::parse_stream)|^libjvmcicompiler\.so#|^(java\.lang\.ClassLoader|jdk\.internal\.loader\.BuiltinClassLoader|java\.net\.URLClassLoader)#(loadClass|loadClassOrNull|findClass)$/,
+        trace: /^libjvm\.so#(Compile::|Compilation::|C2Compiler::compile_method|Compiler::compile_method|CompileBroker::|JVMCICompiler::|JVMCIRuntime::compile_method|JVMCIEnv::call_HotSpotJVMCIRuntime_compileMethod|CompilerToVM::|PhaseIdealLoop::|PhaseChaitin::Register_Allocate|Matcher::match|SystemDictionary::|ClassFileParser::parse_stream)|^libjvmcicompiler\.so#/,
         why: 'JIT compilation (C2, C1, or JVMCI/Graal) runs on background compiler threads, and class loading resolves and parses bytecode under a lock. Both are expected immediately after startup or a plugin/script reload. That is the JVM warming up, not your workload.',
         fix:
             "1. Is it warmup? Compile or classload right after boot or a /reload means nothing. Re-profile the background profiler's trailing hour, warm.\n" +
@@ -126,18 +126,19 @@ export const JVM_RULES: Rule[] = [
     },
     {
         id: 'lock-contention',
-        title: 'Lock contention, or a thread parked where it should be working',
+        title: 'Threads blocked on a contended lock',
         tags: ['jvm'],
-        // JDK 24 (JEP 491) renamed the contended slow path EnterI to enter_internal
-        // and added enter_with_contention_mark; both are matched here, and EnterI
-        // is kept for JDK 21-23. Verified vs jdk-25+36 and seen in a real JDK 25 dump.
-        trace: /^libjvm\.so#(ObjectMonitor::(enter|EnterI|enter_internal|enter_with_contention_mark)|Mutex::lock_contended|PlatformEvent::park|Parker::park|Unsafe_Park)|^java\.util\.concurrent\.locks\.AbstractQueuedSynchronizer\$ConditionObject#await$/,
-        why: 'ObjectMonitor::enter_internal (EnterI before JDK 24) is the inflated-monitor slow path. It means a synchronized block that is genuinely contended, not merely present. On a tick or region thread this is time spent waiting rather than working, and a lock shared across regions serialises regions that should run in parallel.',
+        // Only the contended entry into a Java monitor or JVM mutex. Parking
+        // (Parker, PlatformEvent, Condition#await) is how idle pool threads wait,
+        // so it says nothing about contention.
+        // JDK 24 (JEP 491) renamed EnterI to enter_internal and added
+        // enter_with_contention_mark. Verified vs jdk-25+36 and a JDK 25 dump.
+        trace: /^libjvm\.so#(ObjectMonitor::(enter|EnterI|enter_internal|enter_with_contention_mark)|Mutex::lock_contended)/,
+        why: 'The thread is waiting for a lock another thread holds, so it is doing no work. On a tick or region thread that time delays the tick, and a lock shared between regions makes them run one at a time.',
         fix:
-            '1. First, sanity-check the thread. Parked worker and scheduler threads (Parker::park) are idle, not contended, so only act on a thread that should be working.\n' +
-            '2. Find the shared mutable state above this frame and stop sharing it by scoping it per-region or per-thread. That removes the contention; no flag does.\n' +
-            '3. If it must be shared, pick the structure for the access pattern: ConcurrentHashMap over synchronized{HashMap}, LongAdder over AtomicLong for counters.\n' +
-            '4. Shrink the critical section. Compute outside the lock and hold it only for the mutation, with no I/O or formatting inside.',
+            '1. Read the first Java method below the lock frames: that is the code taking the lock. If it is part of the server or a plugin you did not write, check for a newer build and report it with this profile.\n' +
+            '2. In your own code, stop sharing the data (keep it per region or per thread), or use a structure built for it such as ConcurrentHashMap or LongAdder.\n' +
+            '3. If it must be shared, do the work outside the lock and hold it only for the change itself, with no I/O inside.',
         guide: 'JVM · lock contention (EnterI renamed enter_internal in JDK 24) · REMEDIATION.md#locks',
     },
     {

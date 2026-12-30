@@ -6,10 +6,8 @@ import type { Codebase, Config } from './types.ts';
 /**
  * Resolves a runtime class name to a file on disk.
  *
- * mchub2 declares real packages (`package scripts.shared.utils`) mirroring the
- * layout under versions/{universal,v1_21_R1}, so a fully-qualified name maps
- * onto a path. But one .groovy file can declare several classes and the file
- * name doesn't always match, so index the declarations instead of guessing paths.
+ * One Groovy or Kotlin file can declare several classes and the file name does
+ * not always match, so index the declarations instead of guessing paths.
  */
 
 const TYPE_DECL =
@@ -63,8 +61,8 @@ export async function* sourceFiles(config: Config): AsyncGenerator<Found> {
 /**
  * A Groovy file with no class declaration still becomes a class: GroovyScriptEngine
  * names it after the script's path relative to the script root, so
- * scripts/servers/sun/hotfix.groovy runs as class `scripts.servers.sun.hotfix`.
- * Those frames are real and common (`hotfix.run`, `fixes.run`), so derive the
+ * tools/cleanup.groovy runs as class `tools.cleanup`.
+ * Those frames are real (`cleanup.run`), so derive the
  * implicit name from the path rather than only indexing declared types.
  */
 function implicitClassName(found: Found): string {

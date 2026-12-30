@@ -55,7 +55,7 @@ export async function load(target: string): Promise<Loaded> {
     }
 
     const res = await fetch(t.url, {
-        headers: { 'User-Agent': 'spark-reader (MCHub internal tooling)' },
+        headers: { 'User-Agent': 'spark-reader' },
     });
     if (!res.ok) {
         throw new Error(`bytebin returned ${res.status} ${res.statusText} for ${t.url}`);

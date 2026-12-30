@@ -1,4 +1,4 @@
-import type { Rule } from './shared.ts';
+import { THROWN_OR_LOGGED, TICK_FRAME, type Rule } from './shared.ts';
 
 /**
  * Minecraft / Paper server-side costs. Applies to any Bukkit-family server.
@@ -26,7 +26,10 @@ export const PAPER_RULES: Rule[] = [
         id: 'chunk-load-on-tick',
         title: 'Chunk load forced synchronously on a tick thread',
         tags: ['minecraft', 'paper'],
-        trace: /^net\.minecraft\.server\.level\.ServerChunkCache#(getChunk|getChunkFutureMainThread)$|^org\.bukkit\.craftbukkit\.CraftWorld#(getChunkAt|loadChunk)$|^ca\.spottedleaf\.moonrise\.patches\.chunk_system\.scheduling\.(ChunkTaskScheduler|ChunkHolderManager|NewChunkHolder)#|^ca\.spottedleaf\.moonrise\.patches\.chunk_system\.scheduling\.task\.(ChunkLoadTask|ChunkFullTask)#/,
+        // Only the blocking wait itself. Chunk holder bookkeeping and cached getChunk
+        // calls share these classes and load nothing.
+        trace: /^net\.minecraft\.server\.level\.ServerChunkCache#syncLoad$|^net\.minecraft\.util\.thread\.BlockableEventLoop#managedBlock$/,
+        under: /^net\.minecraft\.server\.level\.ServerChunkCache#getChunk$/,
         source: /\.getChunkAt\s*\(|\.loadChunk\s*\(|\.getBlockAt\s*\(/,
         why: 'A chunk that is not already resident blocks the calling region thread through the whole load: disk read, deserialise, then upgrade to full status. Bukkit getChunkAt and getBlockAt silently force-load, so one out-of-range coordinate turns a cheap lookup into synchronous I/O.',
         fix: 'Guard with `world.isChunkLoaded(x >> 4, z >> 4)` and skip, or pre-load via getChunkAtAsync(...) and resume in the callback. Never let a per-tick loop touch coordinates it has not proven resident.',
@@ -36,7 +39,10 @@ export const PAPER_RULES: Rule[] = [
         id: 'chunk-generate-on-tick',
         title: 'Terrain generation running on a tick thread',
         tags: ['minecraft', 'paper'],
-        trace: /^ca\.spottedleaf\.moonrise\.patches\.chunk_system\.scheduling\.task\.ChunkUpgradeGenericStatusTask#|^net\.minecraft\.world\.level\.levelgen\.NoiseBasedChunkGenerator#|^net\.minecraft\.world\.level\.chunk\.ChunkGenerator#|^net\.minecraft\.world\.level\.chunk\.status\.(ChunkStatus|ChunkStep)#/,
+        // Generation steps only. ChunkGenerator also answers spawn and structure
+        // lookups, which generate nothing.
+        trace: /^net\.minecraft\.world\.level\.levelgen\.NoiseBasedChunkGenerator#(fillFromNoise|doFill|buildSurface|applyCarvers|doCreateBiomes)$|^net\.minecraft\.world\.level\.chunk\.ChunkGenerator#(applyBiomeDecoration|createStructures|createReferences)$|^net\.minecraft\.world\.level\.chunk\.status\.ChunkStatusTasks#generate(StructureStarts|StructureReferences|Biomes|Noise|Surface|Carvers|Features|Spawn)$/,
+        under: TICK_FRAME,
         why: 'Generation is orders of magnitude more expensive than loading, since noise, surface, features and lighting all run before the chunk reaches full status. On a region thread rather than a worker, it means something demanded a chunk that has never existed.',
         fix: 'Pre-generate to the world border with Chunky and cap the border so play cannot outrun generated terrain. If a plugin is probing ungenerated coordinates (border checks, random teleport, map scans), make it async or bound it to generated area.',
         guide: 'Paper · chunk generation · REMEDIATION.md#io',
@@ -46,6 +52,7 @@ export const PAPER_RULES: Rule[] = [
         title: 'Region file I/O on a tick thread',
         tags: ['minecraft', 'paper'],
         trace: /^net\.minecraft\.world\.level\.chunk\.storage\.(RegionFile|RegionFileStorage)#|^ca\.spottedleaf\.moonrise\.patches\.chunk_system\.io\.MoonriseRegionFileIO#/,
+        under: TICK_FRAME,
         why: 'Reading or writing an .mca region means a real disk seek plus zlib inflate or deflate, and RegionFileStorage serialises access per region file. On a tick thread the whole region stalls for the latency of the device.',
         fix: "This belongs on Moonrise's IO threads. If it is on a region thread, find the caller forcing it, usually a synchronous chunk load or a plugin walking chunk data. Also check the disk: this firing constantly on an HDD or a throttled network volume is an infrastructure problem, not a code one.",
         guide: 'Paper · chunk system I/O (Moonrise) · REMEDIATION.md#io',
@@ -65,7 +72,7 @@ export const PAPER_RULES: Rule[] = [
         id: 'nearby-entity-scan',
         title: 'AABB entity scan on a hot path',
         tags: ['minecraft', 'paper'],
-        trace: /^org\.bukkit\.craftbukkit\.CraftWorld#getNearbyEntities$|^net\.minecraft\.world\.level\.EntityGetter#getEntitiesOfClass$|^ca\.spottedleaf\.moonrise\.patches\.chunk_system\.level\.entity\.(EntityLookup|ChunkEntitySlices)#|^net\.minecraft\.world\.phys\.AABB#/,
+        trace: /^org\.bukkit\.craftbukkit\.CraftWorld#getNearbyEntities$|^net\.minecraft\.world\.level\.EntityGetter#getEntitiesOfClass$|^ca\.spottedleaf\.moonrise\.patches\.chunk_system\.level\.entity\.(EntityLookup|ChunkEntitySlices)#/,
         source: /getNearbyEntities\s*\(|getEntitiesByClass(es)?\s*\(|\.getEntities\s*\(\s*\)/,
         why: 'Every scan walks each entity section the box overlaps and allocates a fresh result list plus an AABB per call. Cost scales with the VOLUME of the box, so doubling the radius is roughly 8x the work, paid per caller, per tick.',
         fix: 'Shrink the box to the smallest that is correct, and prefer a typed scan so filtering happens during the walk. Better still, maintain your own index of the entities you care about, updated on spawn and death, and skip the scan entirely.',
@@ -128,7 +135,7 @@ export const PAPER_RULES: Rule[] = [
         tags: ['minecraft'],
         trace: /^net\.minecraft\.world\.entity\.ai\.goal\.GoalSelector#(tick|tickRunningGoals)$|^net\.minecraft\.world\.entity\.ai\.Brain#(tick|tickSensors|tickEachRunningBehavior)$|^net\.minecraft\.world\.entity\.ai\.behavior\.\w+#(tick|tickOrStop|tryStart)$/,
         why: 'Every mob re-evaluates its goal set each tick, and sensor-driven brains, villagers especially, run nearby-entity and POI scans as part of that. Cost is linear in mob count but each mob is individually expensive.',
-        fix: "Cut the population first: mobcaps, despawn ranges, culling stacked farm mobs. Paper's per-world activation range and `tick-inactive-villagers: false` cheaply suppress most of this; disable AI outright on decorative mobs.",
+        fix: "Cut the population first: mob caps, despawn ranges, fewer stacked farm mobs. Then reduce how often mobs think with Paper's entity activation range and villager tick rates, and disable AI on decorative mobs. Both settings change gameplay: far mobs react more slowly.",
         guide: 'Minecraft · entity AI (GoalSelector / Brain) · REMEDIATION.md#entities',
     },
     {
@@ -144,11 +151,13 @@ export const PAPER_RULES: Rule[] = [
     // ---- server plumbing ----
     {
         id: 'event-dispatch-hot',
-        title: 'Event dispatch cost on a high-frequency event',
+        title: 'Event listener on a high-frequency event',
         tags: ['paper'],
         trace: /^org\.bukkit\.plugin\.SimplePluginManager#callEvent$|^io\.papermc\.paper\.plugin\.manager\.(PaperPluginManagerImpl|PaperEventManager)#callEvent$|^org\.bukkit\.plugin\.RegisteredListener#callEvent$|^co\.aikar\.timings\.TimedEventExecutor#execute$|^io\.papermc\.paper\.event\.executor\.MethodHandleEventExecutorTemplate/,
+        // Further out than this, the cost belongs to the listener, not to the event.
+        maxDepth: 6,
         why: 'Dispatch walks every registered listener through a fixed chain: SimplePluginManager, PaperPluginManagerImpl, PaperEventManager, RegisteredListener, TimedEventExecutor. On PlayerMoveEvent or BlockPhysicsEvent that runs thousands of times a second, and the event object is allocated whether or not anyone acts on it.',
-        fix: 'The frame itself is not the bug, so read the listener above it. Return early on the cheapest possible check; on PlayerMoveEvent, bail unless the block coords changed. Do not register for an event you filter out 99% of; use a more specific event.',
+        fix: 'The dispatch frame is not the problem: the frame just below it names the listener. In that listener, return early on the cheapest possible check (on PlayerMoveEvent, unless the block coordinates changed), and do not register for an event you filter out almost every time.',
         guide: 'Paper · event dispatch (Timings is disabled, not removed, so the frame is still there)',
     },
     {
@@ -165,12 +174,12 @@ export const PAPER_RULES: Rule[] = [
         guide: 'Paper · profile lookups (GameProfileCache ≤1.21.8, CachedUserNameToIdResolver ≥1.21.9)',
     },
     {
-        // same id as the MCHub rule, so the MCHub pack overrides this with its
-        // own world.execute{} guidance when that pack is active
         id: 'bukkit-api-async',
         title: 'Bukkit API touched off its owning thread (AsyncCatcher)',
         tags: ['paper'],
-        trace: /^org\.spigotmc\.AsyncCatcher#catchOp$/,
+        // catchOp runs on every guarded call, so only its failure path counts.
+        trace: THROWN_OR_LOGGED,
+        under: /^org\.spigotmc\.AsyncCatcher#catchOp$/,
         why: 'AsyncCatcher#catchOp throws IllegalStateException when world or entity state is touched from a thread that does not own it. Under regionised threading "the main thread" is not one thread. Ownership is per-region, so code that was safe on vanilla Paper can trip here.',
         fix: 'This is a correctness bug, not a slow path. Do the I/O off-thread, then bounce back to the owning region via the entity or region scheduler before touching the world. A trace hit means it threw, so expect exception cost alongside the crash.',
         guide: 'Paper/Folia · thread ownership (AsyncCatcher#catchOp checks TickThread.isTickThread)',
@@ -203,6 +212,49 @@ export const PAPER_RULES: Rule[] = [
         why: 'The global region is a single thread shared by the entire server, the one place regionised threading does not scale. Work scheduled there runs while every region waits, so it becomes the bottleneck that regionising was meant to remove.',
         fix: 'Move world-scoped work to the region scheduler (RegionScheduler or EntityScheduler) so it runs on the owning region thread. Reserve the global scheduler for genuinely server-global state with no world or entity context.',
         guide: 'Folia · regionised threading (RegionizedServer) · REMEDIATION.md#folia',
+    },
+
+    // ---- packets ----
+    {
+        id: 'broadcast-all-players',
+        title: 'Packets sent to every online player',
+        tags: ['minecraft', 'paper'],
+        source: /Bukkit\.getOnlinePlayers\s*\(\s*\)/,
+        why: 'A loop over every online player costs more with each player who joins. Particles, sounds and display updates sent this way reach players far too away to see them.',
+        fix: 'Send cosmetic updates only to players near the source, and only when the value has changed.',
+        guide: 'Paper · packet broadcasting · REMEDIATION.md#packets',
+    },
+    {
+        id: 'chunk-object-alloc',
+        title: 'Chunk looked up just to read its coordinates',
+        tags: ['minecraft', 'paper'],
+        source: /\.getChunk\s*\(\s*\)\s*\.\s*get[XZ]\s*\(|\.chunk\.[xz]\b/,
+        why: 'Getting a Chunk object to read its X or Z looks the chunk up, and loads it if it is not already loaded.',
+        fix: 'Compute the chunk coordinates from the block coordinates: `x >> 4` and `z >> 4`.',
+        guide: 'Paper · block access',
+    },
+
+    // ---- storage ----
+    {
+        id: 'database-on-tick',
+        title: 'Database call on a tick thread',
+        tags: ['minecraft', 'paper'],
+        trace: /^(com\.mongodb\.|dev\.morphia\.|io\.lettuce\.|redis\.clients\.jedis\.|com\.zaxxer\.hikari\.|org\.mariadb\.jdbc\.|com\.mysql\.|org\.postgresql\.|org\.sqlite\.)/,
+        under: TICK_FRAME,
+        why: 'The tick waits for the whole round trip to the database, so one slow query or a network hiccup becomes a lag spike.',
+        fix: 'Run the query off the tick thread and hand the result back to the server scheduler. For writes made on every block break or kill, collect the changes in memory and save them in one batch every few seconds and on logout.',
+        guide: 'JVM · blocking I/O off the tick thread · REMEDIATION.md#io',
+    },
+
+    // ---- commands ----
+    {
+        id: 'command-tree-resend',
+        title: 'Command list rebuilt and sent to players',
+        tags: ['minecraft', 'paper'],
+        trace: /^net\.minecraft\.commands\.Commands#(sendCommands|sendAsync)$|^org\.bukkit\.craftbukkit\.entity\.CraftPlayer#updateCommands$/,
+        why: 'Every send walks the whole command tree and checks permissions for each entry, once per player. It costs more with every plugin command.',
+        fix: "Call updateCommands only for the player whose permissions changed, not for everyone on a timer. Hide large admin command trees behind a permission so most players never receive them.",
+        guide: 'Paper · command tree',
     },
 
     // ---- text ----

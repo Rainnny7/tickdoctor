@@ -1,4 +1,4 @@
-import type { Rule } from './shared.ts';
+import { THROWN_OR_LOGGED, type Rule } from './shared.ts';
 
 /**
  * Folia-specific costs and correctness traps under regionised threading.
@@ -59,12 +59,13 @@ export const FOLIA_RULES: Rule[] = [
     // (TickThread.ensureTickThread) with no false positives.
     {
         id: 'folia-region-ownership-violation',
-        title: 'Region thread-ownership check firing (cross-region access)',
+        title: 'Region thread-ownership check failed (cross-region access)',
         tags: ['folia', 'paper'],
-        // Low sample probability, since the check is cheap and usually throws
-        // rather than spins, so treat a hit as a best-effort correctness signal.
-        trace: /^ca\.spottedleaf\.moonrise\.common\.util\.TickThread#(?:ensureTickThread|isTickThreadFor)$|^io\.papermc\.paper\.threadedregions\.RegionizedServer#ensureGlobalTickThread$/,
-        why: "These are Folia's region-ownership gates, the region-threading analog of AsyncCatcher#catchOp. TickThread.ensureTickThread throws when you touch an entity or chunk owned by a different region thread; RegionizedServer.ensureGlobalTickThread guards global-only state such as weather, time and force-loaded chunks. A frame here means code is reaching across region boundaries.",
+        // The ownership checks run constantly and pass, so only the failure path
+        // (building the exception or logging it) is a violation.
+        trace: THROWN_OR_LOGGED,
+        under: /^ca\.spottedleaf\.moonrise\.common\.util\.TickThread#ensureTickThread$|^io\.papermc\.paper\.threadedregions\.RegionizedServer#ensureGlobalTickThread$/,
+        why: "These are Folia's region-ownership gates, the region-threading analog of AsyncCatcher#catchOp. TickThread.ensureTickThread throws when you touch an entity or chunk owned by a different region thread; RegionizedServer.ensureGlobalTickThread guards global-only state such as weather, time and force-loaded chunks. An error raised inside one of them means code is reaching across region boundaries.",
         fix: 'Move the offending access onto the owning region via the right scheduler before touching the state, RegionScheduler for a location and EntityScheduler for an entity, and hand results back through the scheduler rather than a captured reference. Read the caller above this frame: it captured an entity or location on one region and used it on another.',
         guide: 'Folia · thread ownership (TickThread.ensureTickThread, Moonrise) · REMEDIATION.md#folia',
     },

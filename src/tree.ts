@@ -1,5 +1,5 @@
-import { resolveWaiting } from './idle.ts';
 import type { Frame, Model, Node, RawThreadNode, SamplerData, Thread } from './types.ts';
+import { classifyThread } from './waits/classify.ts';
 
 /**
  * Rebuilds spark's flattened call tree and computes per-window self time.
@@ -26,22 +26,32 @@ function addInto(target: Float64Array, src: ArrayLike<number> | undefined): Floa
 /**
  * JVM hidden classes carry a per-definition address suffix. Paper generates
  * event executors this way since 1.21.4, so `MethodHandleEventExecutorTemplate`
- * appears as `.../0x00007f2a1c3d4e50` with a DIFFERENT address per registered
- * listener and per restart. Aggregating on the raw name shatters one logical
- * frame into hundreds. Lambdas ($$Lambda$123) have the same problem.
+ * appears with a DIFFERENT address per registered listener and per restart.
+ * Aggregating on the raw name shatters one logical frame into hundreds: 961
+ * classes read as 2,345 on one report. Lambdas have the same problem.
+ *
+ * The JVM writes `Foo/0x00007f2a1c3d4e50`. async-profiler reports have
+ * `Foo.0x...`, because spark turns every slash in a class name into a dot. No
+ * package segment can start with a digit, so the dot form is just as certain.
  */
-const HIDDEN_CLASS = /\/0x[0-9a-f]+/gi;
-const LAMBDA_SUFFIX = /\$\$Lambda(\$\d+)?(\/0x[0-9a-f]+)?/gi;
+const HIDDEN_CLASS = /[./+]0x[0-9a-f]+/gi;
+/** `$$Lambda`, then a counter, then on Java 8 a decimal id where newer JVMs put the address. */
+const LAMBDA_SUFFIX = /\$\$Lambda(\$\d+)?([./]\d+)?/g;
 
+/** The class name without the parts the JVM makes up per run. */
 export function canonicalClass(className: string): string {
-    return className.replace(HIDDEN_CLASS, '').replace(LAMBDA_SUFFIX, '$$Lambda');
+    if (!className.includes('0x') && !className.includes('$$Lambda')) {
+        return className;
+    }
+    // `$$` in a replacement string prints one dollar, hence four
+    return className.replace(HIDDEN_CLASS, '').replace(LAMBDA_SUFFIX, '$$$$Lambda');
 }
 
 export function frameKey(className: string, methodName: string): string {
     return `${canonicalClass(className)}#${methodName}`;
 }
 
-function walkThread(thread: RawThreadNode, windowCount: number): Thread {
+function walkThread(thread: RawThreadNode, windowCount: number, mode: string): Thread {
     const pool = thread.children ?? [];
     const nodes: Node[] = pool.map((n) => ({
         className: canonicalClass(n.class_name ?? ''),
@@ -91,8 +101,8 @@ function walkThread(thread: RawThreadNode, windowCount: number): Thread {
         node.selfTimes = self;
     }
 
-    // after parent linking, so the ancestor walk can resolve caller-dependent waits
-    for (const node of nodes) node.state = resolveWaiting(nodes, node) ? 'idle' : 'running';
+    // after parent linking, because a wait is explained by the frames above it
+    classifyThread(nodes, mode);
 
     const totalByWindow = addInto(zeros(windowCount), Float64Array.from(thread.times ?? []));
     // older data can omit the thread's own times, so fall back to summing roots
@@ -112,16 +122,18 @@ function walkThread(thread: RawThreadNode, windowCount: number): Thread {
 export function buildModel(data: SamplerData, opts: { threadFilter?: (name: string) => boolean } = {}): Model {
     const windows = [...(data.time_windows ?? [])];
     const windowCount = windows.length;
+    const mode = data.metadata?.sampler_mode ?? 'EXECUTION';
     const threads = (data.threads ?? [])
         .filter((t) => (opts.threadFilter ? opts.threadFilter(t.name ?? '') : true))
-        .map((t) => walkThread(t, windowCount));
+        .map((t) => walkThread(t, windowCount, mode));
 
     // Aggregate self time per unique frame across every call path and thread.
     // Self time is the safe thing to aggregate this way; inclusive time would
     // double-count under recursion.
-    // Waiting nodes are left out so the frame table sums to active time. One
-    // frame key can be both: libc read is a hotspot under a region file and idle
-    // under the console, and only the console nodes drop.
+    // Idle nodes are left out so the frame table sums to active time. One frame key
+    // can be both: libc read is a stall under a region file and idle under the
+    // console, and only the console nodes drop. Blocked time stays, on the native
+    // leaf it was sampled at; blame.ts moves it to the method that waited.
     const frames = new Map<string, Frame>();
     for (const thread of threads) {
         for (const node of thread.nodes) {
@@ -160,7 +172,7 @@ export function buildModel(data: SamplerData, opts: { threadFilter?: (name: stri
         frames,
         totalByWindow,
         total: totalByWindow.reduce((a, b) => a + b, 0),
-        mode: data.metadata?.sampler_mode ?? 'EXECUTION',
+        mode,
         metadata: data.metadata ?? {},
         windowStats: data.time_window_statistics ?? {},
         classSources: data.class_sources ?? {},

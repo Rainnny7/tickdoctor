@@ -368,3 +368,95 @@ test('flag recommendations follow the evidence, and say so when there is none', 
     assert.equal(blind.recommended.length, 0);
     assert.equal(blind.changes.length, 0, 'nothing is recommended without knowing the flags');
 });
+
+/** A day-long server with the given collectors and flags, everything else made up and unremarkable. */
+function withCollectors(gc: Record<string, { total: number; avg_time: number; avg_frequency: number }>, vmArgs: string) {
+    return {
+        system_statistics: { uptime: 100_000, java: { version: '21.0.5', vm_args: vmArgs }, gc },
+        platform_statistics: {
+            memory: { heap: { used: 2 * 1024 ** 3, committed: 30 * 1024 ** 3, max: 30 * 1024 ** 3 } },
+            tps: { last1m: 12, last5m: 15, last15m: 18, game_target_tps: 20 },
+            mspt: {
+                last1m: { mean: 80, median: 70, percentile95: 120, max: 400 },
+                last5m: { mean: 20, median: 10, percentile95: 40, max: 300 },
+                game_max_ideal_mspt: 50,
+            },
+        },
+    };
+}
+
+const G1_FLAGS = '-Xms30G -Xmx30G -XX:+AlwaysPreTouch -XX:MaxGCPauseMillis=200 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M';
+
+test('keeps the GC interval when collecting takes more than 20% of uptime', async () => {
+    const { describeEnvironment } = await import('../src/environment.ts');
+    // 10 collections of 3000ms in 100000ms is 30% of it, leaving (100000-30000)/10 = 7000 between them
+    const env = describeEnvironment(
+        withCollectors({ 'G1 Old Generation': { total: 10, avg_time: 3000, avg_frequency: 7000 } }, ''),
+        { hasNativeSymbols: true, engine: 'ASYNC' },
+    )!;
+    assert.equal(env.gc[0]?.everyMs, 7000);
+});
+
+test('long full collections are a finding, short ones are not', async () => {
+    const { describeEnvironment } = await import('../src/environment.ts');
+    const ids = (avg: number) =>
+        describeEnvironment(
+            withCollectors({ 'G1 Old Generation': { total: 12, avg_time: avg, avg_frequency: 100_000 / 12 - avg } }, ''),
+            { hasNativeSymbols: true, engine: 'ASYNC' },
+        )!.findings;
+    const long = ids(2500).find((finding) => finding.id === 'old-gc-long-pauses');
+    assert.equal(long?.level, 'high');
+    assert.match(long!.title, /2\.5s/);
+    assert.equal(ids(300).find((finding) => finding.id === 'old-gc-long-pauses')?.level, 'note');
+    assert.ok(!ids(20).some((finding) => finding.id === 'old-gc-long-pauses'));
+});
+
+test('a concurrent cycle is not a pause, and G1 advice stays with G1', async () => {
+    const { describeEnvironment, pauseCollector } = await import('../src/environment.ts');
+    const { recommendFlags } = await import('../src/flags.ts');
+    const zgc = describeEnvironment(
+        withCollectors(
+            {
+                // cycles come first by count, and are long enough to have "explained" the 300ms worst tick
+                'ZGC Minor Cycles': { total: 50, avg_time: 500, avg_frequency: 1500 },
+                'ZGC Minor Pauses': { total: 40, avg_time: 0.03, avg_frequency: 2500 },
+                'ZGC Major Cycles': { total: 5, avg_time: 5000, avg_frequency: 15_000 },
+            },
+            `-XX:+UseZGC ${G1_FLAGS}`,
+        ),
+        { hasNativeSymbols: true, engine: 'ASYNC' },
+    )!;
+    assert.equal(zgc.collector, 'zgc');
+    assert.deepEqual(
+        zgc.gc.map((stats) => `${stats.name}:${stats.kind}`),
+        ['ZGC Minor Cycles:concurrent', 'ZGC Minor Pauses:pause', 'ZGC Major Cycles:concurrent'],
+    );
+    assert.equal(pauseCollector(zgc.gc)?.name, 'ZGC Minor Pauses');
+    assert.deepEqual(zgc.findings, []);
+    assert.deepEqual(recommendFlags({ env: zgc, gcShareOfActive: null }).changes, []);
+
+    // the same command line under G1 gets the G1 findings and advice
+    const g1 = describeEnvironment(
+        withCollectors({ 'G1 Young Generation': { total: 10, avg_time: 20, avg_frequency: 9980 } }, G1_FLAGS),
+        { hasNativeSymbols: true, engine: 'ASYNC' },
+    )!;
+    assert.equal(g1.collector, 'g1');
+    assert.ok(g1.findings.some((finding) => finding.id === 'young-gen-oversized'));
+    assert.ok(recommendFlags({ env: g1, gcShareOfActive: null }).changes.some((c) => c.id === 'young-gen-pinned-large'));
+
+    const shenandoah = describeEnvironment(
+        withCollectors({ 'Shenandoah Cycles': { total: 2, avg_time: 900, avg_frequency: 49_100 } }, ''),
+        { hasNativeSymbols: true, engine: 'ASYNC' },
+    )!;
+    assert.equal(shenandoah.gc[0]?.kind, 'concurrent');
+    assert.equal(pauseCollector(shenandoah.gc), null);
+});
+
+test('exposes TPS and tick times over both periods', async () => {
+    const { describeEnvironment } = await import('../src/environment.ts');
+    const env = describeEnvironment(withCollectors({}, ''), { hasNativeSymbols: true, engine: 'ASYNC' })!;
+    assert.deepEqual(env.tps, { last1m: 12, last5m: 15, last15m: 18, target: 20 });
+    assert.deepEqual(env.mspt, { mean: 20, median: 10, p95: 40, max: 300, ideal: 50 });
+    assert.deepEqual(env.msptLast1m, { mean: 80, median: 70, p95: 120, max: 400 });
+    assert.equal(env.collector, null);
+});
