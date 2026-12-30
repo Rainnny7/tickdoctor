@@ -155,6 +155,19 @@ export interface HeapData {
 
 export type SparkType = 'sampler' | 'heap' | 'health';
 
+/**
+ * What a thread was doing when it was sampled.
+ *
+ *   idle     nothing to do, such as a worker waiting for its next task
+ *   blocked  had work, but was stuck behind a lock, a chunk, a future or I/O
+ *   unclear  waiting, but the frames do not show which of the two it was
+ *   running  using the CPU
+ *
+ * Idle and blocked often end in the same native call, so telling them apart needs
+ * the calling frames. See idle.ts.
+ */
+export type ThreadState = 'idle' | 'blocked' | 'unclear' | 'running';
+
 /** A node in the rebuilt call tree. */
 export interface Node {
     className: string;
@@ -168,7 +181,9 @@ export interface Node {
     parent: number;
     depth: number;
     /** Resolved in tree.ts, where the parent chain is available. See idle.ts. */
-    waiting: boolean;
+    state: ThreadState;
+    /** Index of the frame that started the wait, or -1 when running or idle. */
+    waitFrame: number;
 }
 
 export interface Thread {
@@ -204,7 +219,7 @@ export interface Model {
 
 /**
  * A codebase we own and can map frames back into. Nothing about this is
- * MCHub-specific. Point it at any repo with any package prefixes.
+ * specific to one server. Point it at any repo with any package prefixes.
  */
 export interface Codebase {
     name: string;
@@ -216,8 +231,8 @@ export interface Codebase {
     /**
      * Prefixes to NOT claim, even when they match `packages`. For monorepos that
      * shade or vendor third-party code under their own namespace. For example,
-     * relocated libraries under `com.zedarmc.balance.deps.` sit inside the owned
-     * `com.zedarmc.` root but are not code you'd optimise. A more specific
+     * relocated libraries under `com.example.core.libs.` sit inside the owned
+     * `com.example.` root but are not code you'd optimise. A more specific
      * exclude wins over a broader include.
      */
     exclude?: string[];

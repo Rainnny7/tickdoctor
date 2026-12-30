@@ -159,7 +159,7 @@ export interface TimeSplit {
     jit: number;
 }
 
-const isWaitingNode = (n: Node) => n.waiting;
+const isWaitingNode = (n: Node) => n.state === 'idle';
 
 export interface ThreadTime {
     name: string;

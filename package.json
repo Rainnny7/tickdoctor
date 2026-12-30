@@ -1,7 +1,7 @@
 {
   "name": "spark-reader",
   "version": "0.1.0",
-  "description": "Decode spark profiler/heap data and map hot frames onto the MCHub codebase.",
+  "description": "Reads spark reports from Minecraft servers and proxies and says what to fix.",
   "type": "module",
   "bin": {
     "spark-reader": "src/cli.ts"
@@ -13,7 +13,7 @@
     "test": "node test/support/fixture.ts && node --test \"test/*.test.ts\""
   },
   "dependencies": {
-    "protobufjs": "^7.4.0"
+    "protobufjs": "^7.6.6"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",
@@ -24,6 +24,6 @@
   },
   "license": "MIT",
   "allowScripts": {
-    "protobufjs@7.6.5": true
+    "protobufjs@7.6.6": true
   }
 }

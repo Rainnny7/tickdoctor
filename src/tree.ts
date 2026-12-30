@@ -54,7 +54,8 @@ function walkThread(thread: RawThreadNode, windowCount: number): Thread {
         selfTimes: zeros(windowCount),
         parent: -1,
         depth: 0,
-        waiting: false,
+        state: 'running',
+        waitFrame: -1,
     }));
 
     // Link parents and depth with an explicit stack. A 1-hour profile nests
@@ -91,7 +92,7 @@ function walkThread(thread: RawThreadNode, windowCount: number): Thread {
     }
 
     // after parent linking, so the ancestor walk can resolve caller-dependent waits
-    for (const node of nodes) node.waiting = resolveWaiting(nodes, node);
+    for (const node of nodes) node.state = resolveWaiting(nodes, node) ? 'idle' : 'running';
 
     const totalByWindow = addInto(zeros(windowCount), Float64Array.from(thread.times ?? []));
     // older data can omit the thread's own times, so fall back to summing roots
@@ -124,7 +125,7 @@ export function buildModel(data: SamplerData, opts: { threadFilter?: (name: stri
     const frames = new Map<string, Frame>();
     for (const thread of threads) {
         for (const node of thread.nodes) {
-            if (node.waiting) continue;
+            if (node.state === 'idle') continue;
             const key = frameKey(node.className, node.methodName);
             let f = frames.get(key);
             if (!f) {
