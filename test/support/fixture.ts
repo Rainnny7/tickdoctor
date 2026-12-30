@@ -5,15 +5,15 @@
  *
  * The tree is written in spark's real wire shape, a flat node pool plus
  * children_refs, so this exercises the pool walk, not a convenient fiction.
- * Class names are real mchub2 classes so source resolution is exercised too.
+ * The owned classes exist in test/project, so source resolution is exercised too.
  *
  * Ground truth planted here:
  *   - window index 4 is the bad one (mspt_max 180, tps 12)
- *   - scripts.shared.utils.CustomMenuUtils.buildLore goes 4.8% -> 37.5% there
+ *   - com.example.menu.MenuUtils.buildLore goes 4.8% -> 37.5% there
  *   - it runs .each{} over lore and re-parses MiniMessage inside the closure
  *
  * Expected: the tool ranks window 4 worst, names buildLore the top regression,
- * maps it to CustomMenuUtils.groovy:198, and fires groovy-closure-hot-path and
+ * maps it to MenuUtils.groovy:11, and fires groovy-closure-hot-path and
  * minimessage-per-tick.
  */
 import protobuf from 'protobufjs';
@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join } from 'node:path';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PROTO_DIR = join(HERE, '..', 'proto');
+const PROTO_DIR = join(HERE, '..', '..', 'proto');
 
 const BASE_WINDOW = Math.floor(Date.UTC(2026, 6, 17, 14, 0, 0) / 60_000);
 const WINDOWS = [0, 1, 2, 3, 4, 5].map((i) => BASE_WINDOW + i);
@@ -43,16 +43,16 @@ const POOL = [
         children_refs: [],
     },
     /* 2 */ {
-        class_name: 'scripts.shared.utils.CustomMenuUtils$_buildLore_closure3',
+        class_name: 'com.example.menu.MenuUtils$_buildLore_closure3',
         method_name: 'doCall',
-        line_number: 199,
+        line_number: 12,
         times: [4, 4, 4, 4, 55, 4],
         children_refs: [0, 1],
     },
     /* 3 */ {
-        class_name: 'scripts.shared.utils.CustomMenuUtils',
+        class_name: 'com.example.menu.MenuUtils',
         method_name: 'buildLore',
-        line_number: 198,
+        line_number: 11,
         times: [5, 5, 5, 5, 60, 5],
         children_refs: [2],
     },
@@ -161,10 +161,10 @@ async function writeHeap(root: protobuf.Root): Promise<void> {
         { order: 1, instances: 4_200_000, size: 268_000_000, type: 'byte[]' },
         { order: 2, instances: 1_800_000, size: 86_000_000, type: 'java.lang.String' },
         { order: 3, instances: 900_000, size: 43_000_000, type: 'java.util.HashMap$Node' },
-        { order: 4, instances: 640_000, size: 30_720_000, type: 'scripts.shared.utils.CustomMenuUtils$_buildLore_closure3' },
-        { order: 5, instances: 310_000, size: 14_880_000, type: 'scripts.shared.features.pve.entities.SpawnedMob' },
+        { order: 4, instances: 640_000, size: 30_720_000, type: 'com.example.menu.MenuUtils$_buildLore_closure3' },
+        { order: 5, instances: 310_000, size: 14_880_000, type: 'com.example.mobs.SpawnedMob' },
         { order: 6, instances: 12_000, size: 9_600_000, type: 'net.minecraft.world.level.chunk.LevelChunk' },
-        { order: 7, instances: 2_400, size: 1_200_000, type: 'com.ngxdev.arkgroovy.helper.scheduler.HelperTask' },
+        { order: 7, instances: 2_400, size: 1_200_000, type: 'com.example.scheduler.RepeatingTask' },
     ];
 
     const message = HeapData.fromObject({

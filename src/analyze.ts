@@ -214,10 +214,20 @@ export async function analyse(
     const attributedList = attributeFrames(model, classifier);
     const attributed = new Map(attributedList.map((f) => [f.key, f]));
 
-    const build = async (deltas: FrameDelta[], sort: (a: Hotspot, b: Hotspot) => number, cap: number) => {
-        const groups = collapse(attributed, deltas);
-        const spots = await Promise.all(groups.map((g) => toHotspot(config, index, rules, g)));
-        return spots.filter((h) => (opts.onlyOurs ? h.blame !== null : true)).sort(sort).slice(0, cap);
+    // Rank on the cheap sums first. Rules and source lookups are the expensive
+    // part, so only the groups that survive the cap pay for them.
+    type Rank = Pick<Hotspot, 'badShare' | 'deltaShare'>;
+    const build = async (deltas: FrameDelta[], sort: (a: Rank, b: Rank) => number, cap: number) => {
+        const ranked = collapse(attributed, deltas)
+            .filter((group) => !opts.onlyOurs || group.blame !== null)
+            .map((group) => ({
+                group,
+                badShare: group.deltas.reduce((total, delta) => total + delta.badShare, 0),
+                deltaShare: group.deltas.reduce((total, delta) => total + delta.deltaShare, 0),
+            }))
+            .sort(sort)
+            .slice(0, cap);
+        return Promise.all(ranked.map(({ group }) => toHotspot(config, index, rules, group)));
     };
 
     // micro mode drops the noise floor: on a wall-clock profile our code is a
