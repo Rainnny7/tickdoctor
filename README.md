@@ -13,18 +13,26 @@ link it gives you. For spikes, proxies and memory see
 
 ## Run it as a command
 
-You need [Node.js](https://nodejs.org/) 22.1 or newer. Nothing else has to be installed:
+You need [Node.js](https://nodejs.org/) 22.1 or newer. This installs the command, and running
+it again updates it:
 
 ```bash
-npx tickdoctor https://spark.lucko.me/YOUR_CODE
+npm install -g https://github.com/Rainnny7/tickdoctor/releases/latest/download/tickdoctor.tgz
+```
+
+Then give it a report:
+
+```bash
+tickdoctor https://spark.lucko.me/YOUR_CODE
 ```
 
 A link, the code on its own, or a downloaded file all work, and no config is needed.
-`npm install -g tickdoctor` keeps the command `tickdoctor`, which the examples below use.
 
-Without npm, download `tickdoctor.mjs` from the
+To install nothing, download `tickdoctor.mjs` from the
 [latest release](https://github.com/Rainnny7/tickdoctor/releases/latest). It is the whole
 program in one file: `node tickdoctor.mjs YOUR_CODE`.
+
+TickDoctor is not on npm under its name. A package called that there is not this one.
 
 ## What you get
 
@@ -164,13 +172,13 @@ agent's MCP settings:
 ```json
 {
   "mcpServers": {
-    "tickdoctor": { "command": "npx", "args": ["-y", "tickdoctor", "mcp"] }
+    "tickdoctor": { "command": "tickdoctor", "args": ["mcp"] }
   }
 }
 ```
 
-On Windows some agents cannot start `npx` directly: use `"command": "cmd"` with
-`["/c", "npx", "-y", "tickdoctor", "mcp"]`.
+On Windows some agents cannot start it directly: use `"command": "cmd"` with
+`["/c", "tickdoctor", "mcp"]`.
 
 Then ask it about a spark link or a downloaded report. More in
 [docs/result.md](docs/result.md#for-ai-agents).

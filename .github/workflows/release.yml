@@ -1,4 +1,5 @@
-# Makes a release from a tag such as v1.0.0, with the program as one file.
+# Makes a release from a tag such as v1.0.0: the program as one file, and as a
+# package that npm installs from the address of the release.
 name: Release
 
 on:
@@ -24,9 +25,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build
-      - run: sha256sum tickdoctor.mjs > tickdoctor.mjs.sha256
+      # packing builds it first. The name has no version, so that one address always gives the latest
+      - run: npm pack && mv tickdoctor-*.tgz dist/tickdoctor.tgz
+      - run: sha256sum tickdoctor.mjs tickdoctor.tgz > sha256sums.txt
         working-directory: dist
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "TickDoctor $GITHUB_REF_NAME" --generate-notes dist/tickdoctor.mjs dist/tickdoctor.mjs.sha256
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "TickDoctor $GITHUB_REF_NAME" --generate-notes dist/tickdoctor.mjs dist/tickdoctor.tgz dist/sha256sums.txt
         env:
           GH_TOKEN: ${{ github.token }}

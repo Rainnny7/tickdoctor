@@ -1,6 +1,6 @@
 {
   "name": "tickdoctor",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Reads spark reports from Minecraft servers and proxies and says what to fix.",
   "keywords": [
     "minecraft",
