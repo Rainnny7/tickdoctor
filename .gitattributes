@@ -1,0 +1,2 @@
+# the tests compare generated files byte by byte, and the analysis hash is made of file contents
+* text=auto eol=lf
