@@ -3,20 +3,12 @@ import type { Analysis, Hotspot } from '../core/details/analyze.ts';
 import type { Classifier } from '../core/classify/attribute.ts';
 import type { Environment } from '../core/runtime/environment.ts';
 import { renderProblems, type FindingsResult } from '../core/findings/index.ts';
-import type { FlagAdvice } from '../core/runtime/flags.ts';
 import { byOwner, type HeapReport } from '../core/details/heap.ts';
 import { parseThreadLabel } from '../core/classify/threads.ts';
 import type { Model, SamplerMetadata } from '../core/format/types.ts';
 import type { WaitKind } from '../core/classify/waits/classify.ts';
 import { aggregationMode, profileDurationMs } from '../core/tree/windows.ts';
-
-const useColour = process.stdout.isTTY && !process.env['NO_COLOR'];
-const c = (code: string) => (s: string) => (useColour ? `\x1b[${code}m${s}\x1b[0m` : s);
-const bold = c('1');
-const dim = c('2');
-const red = c('31');
-const yellow = c('33');
-const cyan = c('36');
+import { bold, bytes, cyan, dim, red, wrap, yellow } from './style.ts';
 
 const BARS = '▁▂▃▄▅▆▇█';
 
@@ -63,33 +55,6 @@ function labeled(indent: string, label: string, value: string): string {
 }
 
 const ms = (v: number) => `${v.toFixed(2)}ms`;
-
-/** Wrap prose to a width. Only the runtime findings need it; everything else is tabular. */
-function wrap(text: string, width: number, indent: string): string[] {
-    const out: string[] = [];
-    let line = '';
-    for (const word of text.split(' ')) {
-        if (line && line.length + word.length + 1 > width) {
-            out.push(indent + line);
-            line = word;
-        } else {
-            line = line ? `${line} ${word}` : word;
-        }
-    }
-    if (line) out.push(indent + line);
-    return out;
-}
-
-function bytes(n: number): string {
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let v = n;
-    let i = 0;
-    while (v >= 1024 && i < units.length - 1) {
-        v /= 1024;
-        i++;
-    }
-    return `${v.toFixed(i === 0 ? 0 : 1)}${units[i]}`;
-}
 
 const clock = (d: Date) => `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 
@@ -213,81 +178,6 @@ function runtime(env: Environment | null): string[] {
         out.push(...wrap(f.detail, 84, '    ').map(dim));
     }
     return out;
-}
-
-/** `wholeLine` says that `env` holds all startup arguments, and not only the flags that are safe to show. */
-export function renderFlags(advice: FlagAdvice, env: Environment, wholeLine: boolean): string {
-    const out: string[] = [];
-    const push = (lines: string[]) => out.push(...lines, '');
-
-    push([
-        bold('JVM flags'),
-        dim('Derived from this profile. Every recommendation names the number behind it, and'),
-        dim('a check with no evidence in the profile prints nothing at all.'),
-    ]);
-
-    if (advice.blind) {
-        push([
-            yellow('This report lists no memory or garbage collector flags, so nothing here can be'),
-            dim('checked against them. Nothing to recommend.'),
-        ]);
-        return out.join('\n');
-    }
-
-    const facts = [
-        env.jdk ? `${env.jdk.build || env.jdk.vendor} (Java ${env.jdk.version})` : null,
-        advice.heapBytes ? `${bytes(advice.heapBytes)} heap` : null,
-        env.cpu ? `${env.cpu.threads} threads` : null,
-        env.os ? `${env.os.name} ${env.os.arch}`.trim() : null,
-    ].filter((s): s is string => s !== null);
-    push([`  ${dim('running')}  ${facts.join(' · ')}`]);
-
-    if (!advice.changes.length) {
-        push([
-            bold('Nothing to change'),
-            dim('No check found evidence in this profile for a different flag. That is a statement'),
-            dim('about what this profile shows, not a blessing of the whole command line.'),
-        ]);
-    }
-
-    // label on the first line, continuations flush under the text, not the label
-    const field = (label: string, text: string): string[] =>
-        wrap(text, 80, '').map((line, i) => (i === 0 ? `    ${dim(label.padEnd(4))} ${line}` : dim(`         ${line}`)));
-
-    for (const c of advice.changes) {
-        const tag = c.level === 'change' ? red('●') : yellow('○');
-        out.push(`  ${tag} ${bold(c.title)}`);
-        out.push(`    ${cyan(c.edit)}${c.applied ? '' : dim('   (not applied to the line below)')}`);
-        out.push(...field('why', c.why));
-        out.push(...field('cost', c.cost));
-        out.push('');
-    }
-
-    if (advice.recommended.length) {
-        push([
-            bold(wholeLine ? 'Recommended command line' : 'Recommended memory and collector flags'),
-            ...(wholeLine ? [
-                dim('Your line with the applied changes above folded in. Everything unrelated is kept.'),
-                yellow('It repeats your startup arguments. Check it for passwords before you share it.'),
-            ] : [
-                dim('Your flags with the applied changes above folded in. Keep the other arguments of your'),
-                dim('command line, which are not shown here. --include-private shows the whole line.'),
-            ]),
-            dim('Change one thing at a time and re-profile; a line pasted whole teaches you nothing.'),
-            '',
-            advice.recommended.join(' '),
-        ]);
-    }
-
-    if (advice.kept.length) {
-        const width = Math.max(...advice.kept.map((k) => k.flag.length));
-        push([
-            bold('Left alone deliberately'),
-            ...advice.kept.map((k) => `  ${cyan(k.flag.padEnd(width))}  ${dim(k.why)}`),
-        ]);
-    }
-
-    return out.join('\n');
 }
 
 /**

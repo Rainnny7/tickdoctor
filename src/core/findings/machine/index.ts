@@ -5,12 +5,13 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { Environment, GcStats } from '../runtime/environment.ts';
-import { isGameClient } from '../classify/threads.ts';
-import type { Model } from '../format/types.ts';
-import { sparkCommand } from './capture.ts';
+import type { Environment, GcStats } from '../../runtime/environment.ts';
+import { isGameClient } from '../../classify/threads.ts';
+import type { Model } from '../../format/types.ts';
+import { sparkCommand } from '../capture.ts';
 import { findStall, type Stall } from './stall.ts';
-import type { MachineCause, Verdict } from './types.ts';
+import type { Verdict } from '../types.ts';
+import type { MachineCause } from './types.ts';
 
 /** Mean pause that costs several ticks at once. */
 const LONG_FULL_MS = 200;

@@ -19,7 +19,7 @@ import { describeProblems } from './describe.ts';
 import { buildForest, type Forest } from './forest.ts';
 import { createFrameTable, type FrameTable } from './frames.ts';
 import { openSettings } from './settings/files.ts';
-import { findMachineCauses } from './machine.ts';
+import { findMachineCauses } from './machine/index.ts';
 import { pickProblems, type Pick } from './pick.ts';
 import { findSuspect } from './spikes.ts';
 import type { Answerable, FindingsResult, Measure, Problem, ProblemGroup, Suspect, Verdict } from './types.ts';

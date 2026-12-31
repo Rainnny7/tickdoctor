@@ -7,6 +7,7 @@
  * @author Braydon (Rainnny)
  */
 import type { ThreadRole } from '../classify/threads.ts';
+import type { MachineCause } from './machine/types.ts';
 
 /** What the numbers of a report measure. Time, lock waits and bytes answer different questions. */
 export type Measure = 'time' | 'lock-wait' | 'allocation';
@@ -256,16 +257,6 @@ export interface ProblemGroup {
     problems: Problem[];
     unexplained: { percent: number; largest: Array<{ name: string; percent: number }> };
     notes: string[];
-}
-
-/** A cause that never shows up in a call stack. */
-export interface MachineCause {
-    id: 'process-stopped' | 'memory-short' | 'full-collections' | 'long-pauses' | 'frequent-pauses' | 'heap-nearly-full' | 'heap-rising' | 'cpu-busy' | 'few-cores';
-    title: string;
-    detail: string;
-    advice: string;
-    /** More likely than anything in the list to be behind the verdict. */
-    likelyCause: boolean;
 }
 
 /** A wait in the list that is large enough to be behind slow ticks that keep coming. */

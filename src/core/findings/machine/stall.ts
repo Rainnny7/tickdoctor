@@ -7,10 +7,10 @@
  *
  * @author Braydon (Rainnny)
  */
-import { parseThreadLabel, threadRole } from '../classify/threads.ts';
-import type { Model } from '../format/types.ts';
-import { aggregationMode } from '../tree/windows.ts';
-import { minutePeaks } from './spikes.ts';
+import { parseThreadLabel, threadRole } from '../../classify/threads.ts';
+import type { Model } from '../../format/types.ts';
+import { aggregationMode } from '../../tree/windows.ts';
+import { minutePeaks } from '../spikes.ts';
 
 /** Shorter ticks can lose their samples to chance. */
 const VERY_LONG_MS = 1000;
