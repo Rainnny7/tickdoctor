@@ -43,10 +43,12 @@ const IN_FIGURES = /^[\d.]+ ticks per second, target \d+$|^a normal tick takes .
 
 const capture = (next: Capture | null): Child => next && h('div', { class: 'next' }, h('p', {}, prose(next.why)), command(next.command));
 
-function numbers({ tps1m, targetTps, medianMs, p95Ms, maxMs, worstWindowMs, idealMs }: VerdictNumbers): Child {
+function numbers({ tps1m, tps5m, targetTps, medianMs, p95Ms, maxMs, worstWindowMs, idealMs }: VerdictNumbers): Child {
+    // the longer average first, like the verdict
+    const tps = tps5m ?? tps1m;
     const slowest = Math.max(maxMs ?? 0, worstWindowMs ?? 0);
     const figures: Array<[string, string, string] | false> = [
-        tps1m !== null && ['Ticks per second', tps1m.toFixed(1), targetTps !== null ? `${targetTps} is the target` : ''],
+        tps !== null && ['Ticks per second', tps.toFixed(1), targetTps !== null ? `${targetTps} is the target` : ''],
         medianMs !== null && ['A normal tick', ms(medianMs), idealMs !== null ? `may take ${idealMs} ms` : ''],
         p95Ms !== null && ['Slow ticks', ms(p95Ms), '1 in 20 takes longer'],
         slowest > 0 && ['Slowest tick', ms(slowest), ''],
