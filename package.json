@@ -1,33 +1,59 @@
 {
-  "name": "spark-reader",
+  "name": "tickdoctor",
   "version": "0.1.0",
   "description": "Reads spark reports from Minecraft servers and proxies and says what to fix.",
+  "keywords": [
+    "minecraft",
+    "spark",
+    "profiler",
+    "performance",
+    "lag",
+    "tps",
+    "paper",
+    "velocity",
+    "fabric",
+    "mcp"
+  ],
+  "license": "GPL-3.0-or-later",
+  "homepage": "https://rainnny7.github.io/tickdoctor/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rainnny7/tickdoctor.git"
+  },
   "type": "module",
   "bin": {
-    "spark-reader": "src/cli/cli.ts"
+    "tickdoctor": "dist/tickdoctor.mjs"
+  },
+  "files": [
+    "dist/tickdoctor.mjs",
+    "docs",
+    "rules",
+    "config.json.example",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22.1"
   },
   "scripts": {
     "start": "node src/cli/cli.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "build": "node build/cli.ts",
     "schema": "node test/support/schema.ts",
     "result-schema": "node test/support/result-schema.ts",
     "fixture": "node test/support/fixture.ts",
-    "test": "node test/support/fixture.ts && node --test \"test/*.test.ts\""
-  },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.3",
-    "protobufjs": "^7.6.6",
-    "yaml": "^2.9.1"
+    "test": "node test/support/fixture.ts && node --test \"test/*.test.ts\"",
+    "build:web": "node build/web.ts",
+    "prepack": "npm run build"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/node": "^22.20.1",
     "ajv": "^8.21.0",
-    "typescript": "^5.8.2"
+    "esbuild": "^0.28.2",
+    "protobufjs": "^7.6.6",
+    "typescript": "^5.8.2",
+    "yaml": "^2.9.1"
   },
-  "engines": {
-    "node": ">=23.6"
-  },
-  "license": "MIT",
   "allowScripts": {
     "protobufjs@7.6.6": true
   }

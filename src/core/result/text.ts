@@ -24,7 +24,7 @@ const isPlain = (name: string): boolean =>
     name.length <= PLAIN_LENGTH && name.replace(/\s*\([^)]*\)$/, '').split(/[\s,.;:!?]+(?=\S*[a-z])/i).length <= PLAIN_WORDS;
 
 /**
- * Makes the function that marks sentences by spark-reader. Its sentences quote names
+ * Makes the function that marks sentences by TickDoctor. Its sentences quote names
  * of plugins, the server software and the like. One that could be a sentence of its
  * own is left out there, and only stands in the field that holds the name. `others`
  * are names from elsewhere in the report.

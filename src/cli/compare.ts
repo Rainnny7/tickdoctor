@@ -14,8 +14,8 @@ import { bold, dim, wrap } from './style.ts';
 const WIDTH = 96;
 const CHANGES_SHOWN = 20;
 
-const USAGE = `spark-reader compare <before> <after>                      one report on each side
-spark-reader compare --before a --before b --after c --after d   several, which can prove smaller changes
+const USAGE = `tickdoctor compare <before> <after>                      one report on each side
+tickdoctor compare --before a --before b --after c --after d   several, which can prove smaller changes
   --json    the same as data, see docs/result.md
 Each is a spark code, a link, a downloaded report, a result from --json, or saved:<server>/<id>.`;
 
@@ -40,7 +40,7 @@ export function renderComparison(comparison: Comparison): string {
     ].join('\n');
 }
 
-/** Runs `spark-reader compare`. `args` are those after the word `compare`. */
+/** Runs `tickdoctor compare`. `args` are those after the word `compare`. */
 export async function runCompare(args: string[]): Promise<string> {
     const { values, positionals } = parseArgs({
         args,

@@ -38,9 +38,9 @@ interface InForce extends Omit<WorldValue, 'value'> {
 }
 
 const REASONS: Record<string, string> = {
-    'setting unknown': 'spark-reader does not know this setting',
+    'setting unknown': 'TickDoctor does not know this setting',
     'version unknown': 'the report does not name its Minecraft version',
-    'version not covered': 'spark-reader does not know where this Minecraft version keeps it',
+    'version not covered': 'TickDoctor does not know where this Minecraft version keeps it',
     'platform unknown': 'the report does not name its server software',
 };
 
@@ -105,7 +105,7 @@ function valuesOf(id: string, context: SettingsContext): Values | SettingAdvice[
     }
 
     if (shared.value === null) {
-        const reason = content.shared === null ? `${shared.file} in the report does not have this key` : 'its value in the report is not one spark-reader can read';
+        const reason = content.shared === null ? `${shared.file} in the report does not have this key` : 'its value in the report is not one TickDoctor can read';
         return [notChecked(setting, id, place, reason)];
     }
     const different = worlds.filter((world) => world.value !== null && world.value !== 'default' && world.value !== shared.value);
@@ -183,7 +183,7 @@ function judge(setting: Setting, place: SettingPlace, dial: Dial | null, { world
     };
 
     if (!dial) {
-        return advice('shown', null, 'spark-reader does not know which value costs less.');
+        return advice('shown', null, 'TickDoctor does not know which value costs less.');
     }
     if (typeof dial.less === 'object') {
         return value === dial.less.value ? advice('low', null, 'It is already set to the choice that saves work.')

@@ -31,7 +31,7 @@ let folder: string;
 let made = 0;
 const openReport = createReports({ maxBytes: 0 });
 beforeAll(async () => {
-    folder = await mkdtemp(join(tmpdir(), 'spark-reader-'));
+    folder = await mkdtemp(join(tmpdir(), 'tickdoctor-'));
 });
 afterAll(() => rm(folder, { recursive: true, force: true }));
 
@@ -347,7 +347,7 @@ test('a saved result gives the same comparison as its report, and follows the sc
     const direct = JSON.parse(await runCompare([...paths, '--json'])) as Comparison;
     assert.deepEqual(JSON.parse(await runCompare([...saved, '--json'])), direct);
     assert.deepEqual(JSON.parse(await runCompare(['--before', saved[0], '--after', paths[1], '--json'])), direct);
-    assert.deepEqual(JSON.parse(await runCompare([await save(JSON.stringify({ format: 'spark-reader-history', version: 1, savedAt: '', result: results[0] })), paths[1], '--json'])), direct);
+    assert.deepEqual(JSON.parse(await runCompare([await save(JSON.stringify({ format: 'tickdoctor-history', version: 1, savedAt: '', result: results[0] })), paths[1], '--json'])), direct);
 
     const schema = JSON.parse(await readFile(new URL('../docs/result.schema.json', import.meta.url), 'utf8')) as { $defs: object };
     const validate = new Ajv2020({ allowUnionTypes: true }).compile({ $defs: schema.$defs, $ref: '#/$defs/Comparison' });
@@ -363,7 +363,7 @@ test('a saved result is as untrusted as a report', async () => {
     assert.ok(verdict);
     for (const [content, reason] of [
         ['{"password": "hunter2"', /it is not valid JSON/],
-        ['{"password": "hunter2"}', /spark-reader did not write it/],
+        ['{"password": "hunter2"}', /TickDoctor did not write it/],
         [JSON.stringify({ ...good, version: 2, comment: 'hunter2' }), /another version/],
         [JSON.stringify({ ...good, report: 'hunter2' }), /missing or damaged/],
         [JSON.stringify({ ...good, findings: withoutVerdict }), /missing or damaged/],
@@ -382,7 +382,7 @@ test('a saved result is as untrusted as a report', async () => {
     assert.doesNotMatch(text.replace(/\u001b\[\d+m/g, ''), /[\u0000-\u0009\u000b-\u001f\u202e]|owned|planted/);
 });
 
-test('results judged by different states of spark-reader are not compared', async () => {
+test('results judged by different states of TickDoctor are not compared', async () => {
     const [before, after] = await all([{ day: 0 }, { day: 1, shop: 0.5 }]) as [ReportResult, ReportResult];
     assert.deepEqual(compareResults([before], [after]).refused, []);
     for (const analysis of ['another', null]) {

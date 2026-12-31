@@ -183,7 +183,7 @@ rules:
     const [problem] = (await problemsOf({ ...LAGGING, stacks: [[SHOP, 60_000]] }, rules)).main!.problems;
     assert.deepEqual(problem!.advice[0], { text: 'Sell less.', gameplay: null, from: 'mine.yaml' });
     assert.equal(problem!.developer!.from, 'mine.yaml');
-    assert.match(problem!.brief, /Sell less\. \(advice from your rule file `mine\.yaml`, not checked by spark-reader\)/);
+    assert.match(problem!.brief, /Sell less\. \(advice from your rule file `mine\.yaml`, not checked by TickDoctor\)/);
 });
 
 test('the check records in the same way', async () => {

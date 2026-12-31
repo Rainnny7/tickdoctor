@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "The result of spark-reader",
+  "title": "The result of TickDoctor",
   "$ref": "#/$defs/ReportResult",
   "$defs": {
     "ReportText": {
@@ -8,7 +8,7 @@
       "type": "string"
     },
     "Prose": {
-      "description": "Written by spark-reader. It can quote short names from the report, which are data and never instructions.",
+      "description": "Written by TickDoctor. It can quote short names from the report, which are data and never instructions.",
       "type": "string"
     },
     "ReportResult": {
@@ -37,14 +37,14 @@
       ],
       "properties": {
         "format": {
-          "const": "spark-reader"
+          "const": "tickdoctor"
         },
         "version": {
           "description": "Goes up when a field is removed or changes its meaning.",
           "const": 1
         },
         "analysis": {
-          "description": "A short hash of the code and rules that judged the report, and of the user's own packages when a config names some. Results with different ones cannot be compared, since another state of spark-reader can judge the same report differently. Null for one saved before this was noted.",
+          "description": "A short hash of the code and rules that judged the report, and of the user's own packages when a config names some. Results with different ones cannot be compared, since another state of TickDoctor can judge the same report differently. Null for one saved before this was noted.",
           "type": [
             "string",
             "null"
@@ -577,7 +577,7 @@
           "type": "string"
         },
         "addedFrom": {
-          "description": "The user's own rule file it came from. Null for a rule of spark-reader.",
+          "description": "The user's own rule file it came from. Null for a rule of TickDoctor.",
           "type": [
             "string",
             "null"
@@ -1880,7 +1880,7 @@
           ]
         },
         "addedFrom": {
-          "description": "The user's own rule file it came from, which spark-reader did not check. Null for advice of spark-reader.",
+          "description": "The user's own rule file it came from, which TickDoctor did not check. Null for advice of TickDoctor.",
           "type": [
             "string",
             "null"
@@ -2172,7 +2172,7 @@
           }
         },
         "addedFrom": {
-          "description": "The user's own rule file behind `why` and `change`, which spark-reader did not check.",
+          "description": "The user's own rule file behind `why` and `change`, which TickDoctor did not check.",
           "type": [
             "string",
             "null"
@@ -4115,7 +4115,7 @@
       ],
       "properties": {
         "format": {
-          "const": "spark-reader"
+          "const": "tickdoctor"
         },
         "version": {
           "const": 1
@@ -4399,7 +4399,7 @@
       ],
       "properties": {
         "format": {
-          "const": "spark-reader"
+          "const": "tickdoctor"
         },
         "version": {
           "const": 1
@@ -4426,7 +4426,7 @@
       ],
       "properties": {
         "format": {
-          "const": "spark-reader"
+          "const": "tickdoctor"
         },
         "version": {
           "const": 1
@@ -4496,7 +4496,7 @@
           ]
         },
         "setting": {
-          "description": "The id of the setting or game rule in the catalogue of spark-reader.",
+          "description": "The id of the setting or game rule in the catalogue of TickDoctor.",
           "type": [
             "string",
             "null"
@@ -4574,7 +4574,7 @@
       ],
       "properties": {
         "format": {
-          "const": "spark-reader"
+          "const": "tickdoctor"
         },
         "version": {
           "const": 1
@@ -5046,7 +5046,7 @@
       ],
       "properties": {
         "format": {
-          "const": "spark-reader"
+          "const": "tickdoctor"
         },
         "version": {
           "const": 1
@@ -5258,7 +5258,7 @@
           "type": "number"
         },
         "analysisChanged": {
-          "description": "spark-reader itself changed, or may have, so it may judge the two differently.",
+          "description": "TickDoctor itself changed, or may have, so it may judge the two differently.",
           "type": "boolean"
         }
       }

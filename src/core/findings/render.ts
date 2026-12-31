@@ -63,7 +63,7 @@ function costText({ cost }: Problem, { slowTicksOverMs }: ProblemGroup, measure:
     return cost.msPerTick !== null ? `${amount(cost.msPerTick)} ms per ${tick}` : '';
 }
 
-/** Advice in one line, saying whose it is when spark-reader did not write it. */
+/** Advice in one line, saying whose it is when TickDoctor did not write it. */
 const adviceText = ({ text, from }: Advice): string => `${firstStep(text)}${from ? ` (from your ${from})` : ''}`;
 
 /** What the settings say that is no advice: those that are low already, and those nobody could check. */

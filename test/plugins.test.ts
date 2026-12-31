@@ -4,11 +4,11 @@
  *
  * @author Braydon (Rainnny)
  */
+import { readOverlapGroups } from '../src/rules/builtin.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { findOverlaps, parseOverlapGroups } from '../src/core/plugins/overlaps.ts';
 import { RuleFileError } from '../src/core/rules/yaml.ts';
-import { readOverlapGroups } from '../src/plugins/overlaps.ts';
 
 const sources = (...names: string[]) => Object.fromEntries(names.map((name) => [name, { name, version: '1.0' }]));
 

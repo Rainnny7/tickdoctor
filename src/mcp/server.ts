@@ -4,15 +4,16 @@
  *
  * @author Braydon (Rainnny)
  */
-import { readFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { compareResults } from '../core/compare/index.ts';
 import { MAX_REPORTS } from '../core/compare/comparable.ts';
 import type { Comparison, Diagnosis, Explanation, HistoryAnswer, PathsAnswer, Prose, Problem, ProblemGroup, ReportResult } from '../core/result/index.ts';
+import { readShipped } from '../files/shipped.ts';
 import { historyAnswer } from '../history/answer.ts';
-import { createReports, type OpenReport } from './reports.ts';
+import type { OpenReport } from '../report/judge.ts';
+import { createReports } from './reports.ts';
 import { comparisonText, diagnosisText, explanationText, historyText, pathsText } from './text.ts';
 
 const HEAP_TYPES = 15;
@@ -26,7 +27,7 @@ const MAX_SERVER_NAME = 40;
 
 type Json = Record<string, unknown>;
 
-const readJson = (path: string): Json => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')) as Json;
+const readJson = (path: string): Json => JSON.parse(readShipped(path)) as Json;
 
 /** One type of the published schema, with only the types it uses and the descriptions that keep an agent safe. */
 function outputSchema(definitions: Json, name: string): Tool['outputSchema'] {
@@ -109,7 +110,7 @@ const groupsOf = ({ findings }: ReportResult): ProblemGroup[] => (findings ? [fi
 function diagnosisOf(result: ReportResult): Diagnosis {
     const { report, findings, rules, heap, runtime } = result;
     return {
-        format: 'spark-reader',
+        format: 'tickdoctor',
         version: 1,
         report: { kind: report.kind, durationMs: report.durationMs, platform: report.platform, playerCount: runtime?.playerCount ?? null, ping: runtime?.ping ?? null },
         verdict: findings?.verdict ?? null,
@@ -163,10 +164,10 @@ function find({ result }: OpenReport, id: string): { group: ProblemGroup; proble
 
 /** The server, ready to be connected to a transport. */
 export function createServer(): Server {
-    const tools = toolsOf(readJson('../../docs/result.schema.json')['$defs'] as Json);
+    const tools = toolsOf(readJson('docs/result.schema.json')['$defs'] as Json);
     const openReport = createReports();
     const server = new Server(
-        { name: 'spark-reader', version: String(readJson('../../package.json')['version']) },
+        { name: 'tickdoctor', version: String(readJson('package.json')['version']) },
         { capabilities: { tools: {} }, instructions: `Finds performance problems in spark reports. Call diagnose first, then explain_problem or call_paths with an id from it. After a fix, compare_reports says whether it worked. server_history lists results saved earlier. ${UNTRUSTED}` },
     );
 
@@ -178,7 +179,7 @@ export function createServer(): Server {
         }
         const { group, problem } = find(opened, id);
         if (name === 'explain_problem') {
-            const structured: Explanation = { format: 'spark-reader', version: 1, group: group.title, problem };
+            const structured: Explanation = { format: 'tickdoctor', version: 1, group: group.title, problem };
             return { text: explanationText(structured), structured };
         }
         const paths = await opened.pathsOf(id);
@@ -186,7 +187,7 @@ export function createServer(): Server {
             throw new Error('this is a saved result, which holds no call paths. Give the original report instead');
         }
         const structured: PathsAnswer = {
-            format: 'spark-reader', version: 1, problem: problem.id, title: problem.title,
+            format: 'tickdoctor', version: 1, problem: problem.id, title: problem.title,
             onlyWaiting: opened.result.report.kind === 'lock-wait',
             paths,
         };

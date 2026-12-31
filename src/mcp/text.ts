@@ -194,7 +194,7 @@ export function historyText({ servers, trend, skipped }: HistoryAnswer): string 
             `- ${from} to ${to}:`,
             ...changes.map((change) => `  - ${changeText(change, (text) => quote(text as ReportText))}`),
             ...(moreChanges ? [`  - and ${moreChanges} more`] : []),
-            ...(analysisChanged ? ['  - spark-reader itself changed, or may have, so these two cannot be compared as saved results'] : []),
+            ...(analysisChanged ? ['  - TickDoctor itself changed, or may have, so these two cannot be compared as saved results'] : []),
         ]) : ['- nothing that the reports show']));
         out.push('', ...trend.notes, 'This is no comparison: nothing here proves that something got better or worse, or why. compare_reports can.');
     } else {

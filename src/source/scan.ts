@@ -36,9 +36,9 @@ export interface ScanRuleResult {
 export interface ScanReport {
     filesScanned: number;
     codebases: string[];
-    packs: string[];
+    packs: readonly string[];
     ruleCount: number;
-    /** Matches silenced by an inline `spark-reader:ignore` comment. */
+    /** Matches silenced by an inline `tickdoctor:ignore` comment. */
     suppressed: number;
     results: ScanRuleResult[];
 }
@@ -46,11 +46,11 @@ export interface ScanReport {
 /**
  * Inline suppression for intentional patterns the rules can't reason about (a
  * documented-by-design AtomicInteger, an API helper that IS the global-scope
- * wrapper). A comment `spark-reader:ignore` silences ALL rules; add rule ids to
- * scope it: `// spark-reader:ignore atomic-contention, folia-...`. It covers the
+ * wrapper). A comment `tickdoctor:ignore` silences ALL rules; add rule ids to
+ * scope it: `// tickdoctor:ignore atomic-contention, folia-...`. It covers the
  * comment's own line (trailing) and the next line (comment-above-the-code).
  */
-const IGNORE_DIRECTIVE = /spark-reader:ignore\b[ \t]*([a-z0-9,\- \t]*)/i;
+const IGNORE_DIRECTIVE = /tickdoctor:ignore\b[ \t]*([a-z0-9,\- \t]*)/i;
 const RULE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/;
 
 function parseIgnores(lines: string[]): Map<number, Set<string> | 'all'> {
@@ -85,7 +85,7 @@ function appliesTo(rule: Rule, file: string): boolean {
     return true;
 }
 
-export async function scanCodebase(config: Config, rules: Rule[], packs: string[], opts: { limitPerRule?: number } = {}): Promise<ScanReport> {
+export async function scanCodebase(config: Config, rules: Rule[], packs: readonly string[], opts: { limitPerRule?: number } = {}): Promise<ScanReport> {
     const scannable = rules.filter((r) => r.scan);
     const acc = new Map<string, { rule: Rule; matches: ScanMatch[]; files: Set<string> }>();
     for (const r of scannable) acc.set(r.id, { rule: r, matches: [], files: new Set() });

@@ -13,7 +13,7 @@ test('static scan reads the codebase and flags anti-patterns, language-gated', a
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { scanCodebase } = await import('../src/source/scan.ts');
-    const { resolveRules } = await import('../src/rules/index.ts');
+    const { resolveRules } = await import('../src/rules/builtin.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-scan-'));
     try {
@@ -41,11 +41,11 @@ test('static scan reads the codebase and flags anti-patterns, language-gated', a
     }
 });
 
-test('scan suppresses via spark-reader:ignore and respects source precision', async () => {
+test('scan suppresses via tickdoctor:ignore and respects source precision', async () => {
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { scanCodebase } = await import('../src/source/scan.ts');
-    const { resolveRules } = await import('../src/rules/index.ts');
+    const { resolveRules } = await import('../src/rules/builtin.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-sup-'));
     try {
@@ -56,7 +56,7 @@ test('scan suppresses via spark-reader:ignore and respects source precision', as
                 'package d',
                 'fun a(uuid: UUID) { val n = Bukkit.getOfflinePlayer(uuid).name }', // safe UUID overload, must NOT flag
                 'fun b() { Bukkit.getOfflinePlayer("Notch") }', // real blocking name lookup, must flag
-                '// spark-reader:ignore player-name-lookup',
+                '// tickdoctor:ignore player-name-lookup',
                 'fun c() { Bukkit.getOfflinePlayer("Herobrine") }', // silenced by the comment above
             ].join('\n'),
         );
@@ -68,7 +68,7 @@ test('scan suppresses via spark-reader:ignore and respects source precision', as
         // exactly one match: line 3 (the "Notch" literal); NOT the uuid overload, NOT the silenced line
         assert.equal(pn.totalMatches, 1, 'uuid overload and ignored line are both excluded');
         assert.ok(pn.matches[0]!.text.includes('Notch'));
-        assert.equal(report.suppressed, 1, 'one match silenced by spark-reader:ignore');
+        assert.equal(report.suppressed, 1, 'one match silenced by tickdoctor:ignore');
     } finally {
         await rm(dir, { recursive: true, force: true });
     }

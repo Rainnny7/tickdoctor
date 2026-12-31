@@ -22,7 +22,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 async function home(context: TestContext): Promise<string> {
     const folder = await mkdtemp(join(tmpdir(), 'spark-history-'));
-    process.env['SPARK_READER_HOME'] = folder;
+    process.env['TICKDOCTOR_HOME'] = folder;
     context.after(() => rm(folder, { recursive: true, force: true }));
     return folder;
 }
@@ -68,7 +68,7 @@ test('a broken or foreign file is named and skipped, cleaned on reading, and nev
     const folder = join(historyFolder(), 'lobby');
     await writeFile(join(folder, '20260103-100000-time.json'), '{"format":');
     await writeFile(join(folder, 'notes.txt'), 'mine');
-    await writeFile(join(folder, '20260104-100000-time.json'), '{"format":"spark-reader-history","version":1,"savedAt":"","analysis":"","result":{"format":"spark-reader","version":1}}');
+    await writeFile(join(folder, '20260104-100000-time.json'), '{"format":"tickdoctor-history","version":1,"savedAt":"","analysis":"","result":{"format":"tickdoctor","version":1}}');
     await writeFile(file, (await readFile(file, 'utf8')).replace('"A"', '"A\\u001b[31m\\u202e"'));
 
     const history = (await readServer('lobby'))!;
@@ -79,7 +79,7 @@ test('a broken or foreign file is named and skipped, cleaned on reading, and nev
     assert.doesNotMatch(history.notes.join('\n'), /spark-history-/, 'no path of this computer');
     assert.match(await runHistory(['lobby']), /skipped lobby\/20260103-100000-time\.json: it is not valid JSON/);
 
-    await assert.rejects(deleteResult('lobby', '20260103-100000-time'), /not written by spark-reader/);
+    await assert.rejects(deleteResult('lobby', '20260103-100000-time'), /not written by TickDoctor/);
     const { removed, left } = await deleteServer('lobby');
     assert.equal(removed.length, 2, 'the entry with a damaged result is still one of the store');
     assert.equal(left.length, 2);
@@ -110,7 +110,7 @@ test('the command lists, shows and deletes', async (context) => {
     assert.match(text, /Players ranged from 4 to 50/);
     assert.match(text, /About tick\/a +█▅ +2 to 4 ms/);
     assert.ok(text.split('\n').every((line) => line.length <= 100 || line.startsWith('Compare two: ')))
-    assert.match(text, /\nCompare two: node src\/cli\/cli\.ts compare saved:lobby\/20260101-100000-time saved:lobby\/20260102-100000-time$/);
+    assert.match(text, /\nCompare two: tickdoctor compare saved:lobby\/20260101-100000-time saved:lobby\/20260102-100000-time$/);
     const answer = JSON.parse(await runHistory(['lobby', '--json'])) as HistoryAnswer;
     assert.deepEqual([answer.servers[0]!.results, answer.trend!.points.length], [2, 2]);
     assert.equal((JSON.parse(await runHistory(['--json'])) as HistoryAnswer).trend, null);

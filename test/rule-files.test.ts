@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { findSetting, matchesStack, MAX_FILE_LENGTH, outcomesOf, parseRulePack, RuleFileError, selectRules, targetOf, type Platform, type Target } from '../src/core/rules/index.ts';
-import { PACKS, readRuleFiles, readSettings, resolveRules } from '../src/rules/index.ts';
+import { readRuleFiles } from '../src/rules/added.ts';
+import { PACKS, readSettings, resolveRules } from '../src/rules/builtin.ts';
 import { madeUp } from './support/madeup.ts';
 
 const RULE = `
@@ -41,7 +42,7 @@ const target = (changes: Partial<Target>): Target => ({ platform: 'paper', minec
 
 test('every built-in rule is valid, unique, linked, dated and shown to match and to miss', () => {
     const ids = new Set<string>();
-    for (const pack of Object.keys(PACKS)) {
+    for (const pack of PACKS) {
         for (const rule of resolveRules([pack])) {
             assert.ok(!ids.has(rule.id), `${rule.id} is in two packs`);
             ids.add(rule.id);
@@ -145,7 +146,7 @@ test('a rule from a file is labelled with it and replaces the built-in one', () 
 });
 
 test('each rule says whether it was found, not found, or could not be checked and why', () => {
-    const rules = resolveRules(Object.keys(PACKS));
+    const rules = resolveRules(PACKS);
     const reasonFor = (id: string, changes: Partial<Target>): string | undefined => {
         const outcome = outcomesOf(selectRules(rules, target(changes)), ['chunk-load-on-tick']).find((entry) => entry.id === id)!;
         return outcome.result === 'could not check' ? outcome.reason : outcome.result;

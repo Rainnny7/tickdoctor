@@ -6,7 +6,6 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,21 +15,21 @@ import { buildClassifier } from '../src/core/classify/attribute.ts';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PROFILE = join(ROOT, 'test', 'support', 'fixture.sparkprofile');
 
-/** Runs the real command with no config variable set. */
+/** Runs the real command with no config set, not even that of whoever runs the tests. */
 function cli(args: string[], env: Record<string, string> = {}) {
     const environment = { ...process.env };
-    delete environment['SPARK_READER_CONFIG'];
-    return spawnSync(process.execPath, [join(ROOT, 'src', 'cli', 'cli.ts'), ...args], { encoding: 'utf8', env: { ...environment, ...env } });
+    delete environment['TICKDOCTOR_CONFIG'];
+    return spawnSync(process.execPath, [join(ROOT, 'src', 'cli', 'cli.ts'), ...args], { encoding: 'utf8', env: { ...environment, TICKDOCTOR_HOME: join(ROOT, 'no-such-home'), ...env } });
 }
 
-test('a report is analysed with no config file', { skip: existsSync(join(ROOT, 'config.json')) }, () => {
+test('a report is analysed with no config file', () => {
     const run = cli([PROFILE, '--json']);
     assert.equal(run.status, 0, run.stderr);
     assert.ok(JSON.parse(run.stdout).details.methods.length > 0);
     assert.equal(run.stderr.split('\n').filter((line) => line.includes('no source configured')).length, 1);
 });
 
-test('the verdict comes before the details, and the JSON carries the same findings', { skip: existsSync(join(ROOT, 'config.json')) }, () => {
+test('the verdict comes before the details, and the JSON carries the same findings', () => {
     const text = cli([PROFILE]).stdout;
     const verdict = text.search(/^\[(OK|SPIKES|OVERLOADED|UNKNOWN)\]/m);
     assert.ok(verdict >= 0 && verdict < text.indexOf('\nDetails\n'), text.slice(0, 800));
@@ -42,7 +41,7 @@ test('the verdict comes before the details, and the JSON carries the same findin
 
 test('a config file the user named has to exist', () => {
     const missing = join(ROOT, 'no-such-config.json');
-    for (const run of [cli([PROFILE, '--config', missing]), cli([PROFILE], { SPARK_READER_CONFIG: missing })]) {
+    for (const run of [cli([PROFILE, '--config', missing]), cli([PROFILE], { TICKDOCTOR_CONFIG: missing })]) {
         assert.equal(run.status, 1);
         assert.match(run.stderr, /cannot read config at .*no-such-config\.json/);
     }

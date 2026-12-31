@@ -547,7 +547,7 @@ export interface ProfileInput {
     updates?: PluginUpdate[] | undefined;
     analysis?: Analysis;
     allocation?: AllocReport;
-    /** Which state of spark-reader judges the report. Core cannot read the files that say so. */
+    /** Which state of TickDoctor judges the report. Core cannot read the files that say so. */
     digest: string;
     /** Given only when private data was asked for. */
     private?: { code: string };
@@ -559,7 +559,7 @@ export function profileResult({ model, findings, rules, state, updates, analysis
     const mark = proseFor(metadata, classSources, [...namesIn(findings, state), ...versionsIn(updates)]);
     const environment = modelEnvironment(model);
     return {
-        format: 'spark-reader',
+        format: 'tickdoctor',
         version: 1,
         analysis: digest,
         report: describeReport(model),
@@ -602,7 +602,7 @@ const describeMoment = (kind: 'heap' | 'health', metadata: SamplerMetadata, made
 
 /** What comes from outside, and what a user can ask for beside a heap summary or health report. */
 export interface Extra {
-    /** Which state of spark-reader judges the report. */
+    /** Which state of TickDoctor judges the report. */
     digest: string;
     updates?: PluginUpdate[] | undefined;
     /** Adds the private parts. Pass it only for the owner's own eyes. */
@@ -613,7 +613,7 @@ export interface Extra {
 export function healthResult({ model, environment, findings, disk, concerns, state }: HealthReport, generated: number | undefined, { updates, digest, private: owner }: Extra): Result.ReportResult {
     const mark = proseFor(model.metadata, {}, [...namesIn(findings, state), ...versionsIn(updates)]);
     return {
-        format: 'spark-reader',
+        format: 'tickdoctor',
         version: 1,
         analysis: digest,
         report: describeMoment('health', model.metadata, generated),
@@ -645,7 +645,7 @@ export function heapResult(data: HeapData, report: HeapReport, { updates, digest
     const row = ({ type, owner: whose, instances, size, share }: HeapRow): Result.HeapType =>
         ({ type: reportText(type), owner: reportText(whose), instances: round(instances), bytes: round(size), percent: percent(share) });
     return {
-        format: 'spark-reader',
+        format: 'tickdoctor',
         version: 1,
         analysis: digest,
         report: describeMoment('heap', metadata, data.metadata?.generated_time),

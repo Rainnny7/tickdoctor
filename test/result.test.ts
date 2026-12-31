@@ -20,8 +20,7 @@ import { callPaths, heapResult, problemIds, profileResult, safeReport, type Call
 import { selectRules, targetOf } from '../src/core/rules/index.ts';
 import { modelEnvironment } from '../src/core/runtime/environment.ts';
 import { buildModel } from '../src/core/tree/tree.ts';
-import { readOverlapGroups } from '../src/plugins/overlaps.ts';
-import { PACKS, readSettings, resolveRules } from '../src/rules/index.ts';
+import { PACKS, readOverlapGroups, readSettings, resolveRules } from '../src/rules/builtin.ts';
 import { sourceLookup } from '../src/source/source.ts';
 import { madeUpReport, PARK, SHOP, TICK, ZOMBIE, type MadeUp, type Stack } from './support/madeup.ts';
 import { encode, type RawReport } from './support/raw.ts';
@@ -39,7 +38,7 @@ async function open(report: RawReport): Promise<{ result: ReportResult; pathsOf:
     assert.ok(decoded.type === 'sampler');
     const model = buildModel(decoded.data);
     const classifier = buildClassifier(CONFIG, model.classSources);
-    const rules = selectRules(resolveRules(Object.keys(PACKS)), targetOf(model));
+    const rules = selectRules(resolveRules(PACKS), targetOf(model));
     const input: FindingsInput = { model, environment: modelEnvironment(model), classifier, rules: rules.rules, settings };
     const lookup = sourceLookup(CONFIG, new Map());
     const findings = await findProblems(input);
@@ -202,7 +201,7 @@ test('the result says which rules fired, and why others could not be looked for'
     assert.ok(rules!.found.some(({ id, addedFrom }) => id === 'lock-contention' && addedFrom === null), JSON.stringify(rules!.found));
     assert.ok(rules!.notFoundCount > 0);
     assert.ok(rules!.couldNotCheck.some(({ reason, ids }) => reason === 'native frames missing' && ids.length > 0));
-    const known = resolveRules(Object.keys(PACKS)).length;
+    const known = resolveRules(PACKS).length;
     assert.equal(rules!.found.length + rules!.notFoundCount + rules!.couldNotCheck.reduce((sum, { ids }) => sum + ids.length, 0), known);
 });
 

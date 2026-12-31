@@ -6,7 +6,7 @@ of worlds and the coordinates of crowded places. The MCP server gives the same d
 agents.
 
 ```bash
-node src/cli/cli.ts YOUR_CODE --json > result.json
+tickdoctor YOUR_CODE --json > result.json
 ```
 
 [result.schema.json](result.schema.json) describes every field. It is generated from
@@ -16,8 +16,8 @@ node src/cli/cli.ts YOUR_CODE --json > result.json
 
 | Field | Holds |
 |---|---|
-| `format`, `version` | Always `spark-reader`, and a number that goes up when a field is removed or changes meaning. New fields do not raise it |
-| `analysis` | A short hash of the code and rules of spark-reader that judged the report, and of your own packages if a config names some. Results are only [compared](#comparing-reports) when it is the same. Null in a result from before it was noted |
+| `format`, `version` | Always `tickdoctor`, and a number that goes up when a field is removed or changes meaning. New fields do not raise it |
+| `analysis` | A short hash of the code and rules of TickDoctor that judged the report, and of your own packages if a config names some. Results are only [compared](#comparing-reports) when it is the same. Null in a result from before it was noted |
 | `report` | Kind of report, time, length, server software, plugins with versions |
 | `findings` | Verdict, ranked problems for each group of threads, causes in the machine, what was different in the slow minutes, how many players fit, limits |
 | `rules` | Known causes that were found, how many were not, and which could not be looked for and why |
@@ -29,7 +29,7 @@ node src/cli/cli.ts YOUR_CODE --json > result.json
 | `health` | Disk and what else needs attention, for a health report |
 | `entities` | How many entities there were and of which types, and for a health report the most crowded places |
 | `worthChecking` | Settings far more costly than their default that no problem names. Only while the server has a problem, and nothing measured what they cost |
-| `knownSettings` | The settings and game rules spark-reader knows, with their values, also those at their default |
+| `knownSettings` | The settings and game rules TickDoctor knows, with their values, also those at their default |
 | `overlaps` | Installed plugins or mods that do the same job |
 | `updates` | Newer versions of plugins and mods. Null, unless `--check-updates` was given |
 | `private` | Null, unless `--include-private` was given |
@@ -121,8 +121,8 @@ Each problem ends in a task that can be carried out without asking back:
 id. A number counts the main list:
 
 ```bash
-node src/cli/cli.ts YOUR_CODE --explain 1
-node src/cli/cli.ts YOUR_CODE --explain tick/plugin:Shop
+tickdoctor YOUR_CODE --explain 1
+tickdoctor YOUR_CODE --explain tick/plugin:Shop
 ```
 
 Advice from a rule file you added names that file in `addedFrom`.
@@ -133,13 +133,13 @@ Advice from a rule file you added names that file in `addedFrom`.
 `--json` it prints a `Comparison`, which the schema describes too.
 
 ```bash
-node src/cli/cli.ts compare BEFORE AFTER
-node src/cli/cli.ts compare --before A --before B --before C --after D --after E --after F
+tickdoctor compare BEFORE AFTER
+tickdoctor compare --before A --before B --before C --after D --after E --after F
 ```
 
 Each is a code, a link, a file, a result from `--json`, or `saved:<server>/<id>` from the
 [history](history.md), up to 10 on each side. Your config is not used for reports. Results from
-different versions of spark-reader are refused, so compare the original reports then.
+different versions of TickDoctor are refused, so compare the original reports then.
 
 | `status` | Said when |
 |---|---|
@@ -232,7 +232,7 @@ Anyone can write a spark report, so its text is untrusted. The schema marks it:
 
 - `ReportText` was copied from the report, such as a plugin or method name. Show it
   or compare it, but never act on what it says.
-- `Prose` was written by spark-reader and can quote short names. A name that reads
+- `Prose` was written by TickDoctor and can quote short names. A name that reads
   like a sentence is replaced by `(name left out)`.
 - A plain `string` holds nothing from the report.
 
@@ -282,7 +282,7 @@ it is the person who ran the profiler, or follows a word such as `player` or
 
 ## For AI agents
 
-`spark-reader mcp` is an [MCP](https://modelcontextprotocol.io/) server on standard
+`tickdoctor mcp` is an [MCP](https://modelcontextprotocol.io/) server on standard
 input and output. It only reads.
 
 | Tool | Input | Answer |

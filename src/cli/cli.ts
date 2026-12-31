@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { fileURLToPath } from 'node:url';
-import { basename, dirname, join, resolve as resolvePath } from 'node:path';
+import { basename, join, resolve as resolvePath } from 'node:path';
 
 import { analyse } from '../core/details/analyze.ts';
 import { analyseAllocations } from '../core/details/alloc.ts';
@@ -13,13 +12,15 @@ import { findProblem, findProblems } from '../core/findings/index.ts';
 import { judgeHealth, modelWithoutThreads, stateOf, type StateSettings } from '../core/health/index.ts';
 import type { PluginUpdate } from '../core/plugins/updates.ts';
 import { healthResult, heapResult, problemIds, profileResult, safeReport, type ReportResult } from '../core/result/index.ts';
-import { load, parseTarget } from './fetch.ts';
+import { load } from './fetch.ts';
+import { homeFolder } from '../files/home.ts';
+import { readShipped } from '../files/shipped.ts';
+import { parseTarget } from '../report/target.ts';
 import { recommendFlags } from '../core/runtime/flags.ts';
 import { analyseHeap } from '../core/details/heap.ts';
 import { histogramFromHprof, isHprof } from '../hprof/hprof.ts';
 import { analysisDigest } from '../history/digest.ts';
 import { checkServerName, isReference } from '../history/store.ts';
-import { readOverlapGroups } from '../plugins/overlaps.ts';
 import { checkUpdates } from '../plugins/updates.ts';
 import { renderFlags } from './flags.ts';
 import { renderHealth } from './health.ts';
@@ -27,32 +28,31 @@ import { runHistory, saveReport } from './history.ts';
 import { renderAllocation, renderHeap, renderSampler, renderScan } from './report.ts';
 import { renderUpdates } from './state.ts';
 import { selectRules, targetOf, type RulePack } from '../core/rules/index.ts';
-import { configuredRuleFiles, detectPacks, PACKS, readRuleFiles, readSettings, resolveRules } from '../rules/index.ts';
+import { configuredRuleFiles, readRuleFiles } from '../rules/added.ts';
+import { detectPacks, PACKS, readOverlapGroups, readSettings, resolveRules } from '../rules/builtin.ts';
 import { scanCodebase } from '../source/scan.ts';
 import { loadIndex, sourceLookup } from '../source/source.ts';
 import { detectTickThreads, describeDetection } from '../core/classify/threads.ts';
 import { buildModel } from '../core/tree/tree.ts';
 import type { Config, Model } from '../core/format/types.ts';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-
 const USAGE = `
-spark-reader · read a spark report from any Minecraft server or proxy
+tickdoctor · read a spark report from any Minecraft server or proxy
 
-  node src/cli/cli.ts <code|url|file> [options]
+  tickdoctor <code|url|file> [options]
 
-  node src/cli/cli.ts compare <before> <after>
+  tickdoctor compare <before> <after>
                                 say whether a fix worked, going by reports from before and
                                 after it. Several on each side can prove smaller changes:
                                 compare --before a --before b --after c --after d
                                 Each can also be a result from --json, or a saved one as
                                 saved:<server>/<id>
 
-  node src/cli/cli.ts history [server]
+  tickdoctor history [server]
                                 results saved with --save: how a server developed and what
                                 changed when. history --help lists the rest
 
-  node src/cli/cli.ts mcp       serve reports to an AI agent over MCP (stdio)
+  tickdoctor mcp       serve reports to an AI agent over MCP (stdio)
 
   <code|url|file>   a spark code (abc123def), a spark.lucko.me or bytebin URL,
                     or a path to a downloaded profile, health report or heap dump
@@ -73,15 +73,15 @@ Options:
   --all             include frames not attributable to your code (default on).
   --limit <n>       rows in the hotspot list                 (default 12)
   --bad <n>         how many minutes the timeline marks as worst
-  --rules <packs>   comma-separated: ${Object.keys(PACKS).join(',')}  (default: auto-detect)
+  --rules <packs>   comma-separated: ${PACKS.join(',')}  (default: auto-detect)
   --rules-file <path>  add rules from a YAML file; repeat for more. One with the id of a
                     built-in rule replaces it. See docs/development.md
   --scan            skip the profile entirely and STATICALLY scan source for every
                     catalogued anti-pattern (source patterns). ○-confidence:
                     locations, not proof of hotness; cross-check against a profile.
-                      node src/cli/cli.ts scan               scan config.json codebases
-                      node src/cli/cli.ts scan ./src         scan one directory, no config
-                      node src/cli/cli.ts scan ./src --rules kotlin,folia   specific packs
+                      tickdoctor scan               scan config.json codebases
+                      tickdoctor scan ./src         scan one directory, no config
+                      tickdoctor scan ./src --rules kotlin,folia   specific packs
   --flags           recommend JVM flags from THIS profile's runtime statistics
                     (heap, GC pause behaviour, tick budget, CPU) and print the
                     memory and collector flags with the changes applied. Every
@@ -102,25 +102,26 @@ Options:
   --include-private for your own eyes: adds the report's code and comment and all
                     startup arguments, and does not mask thread names
   --config <path>   codebase config. Resolution order: --config, then
-                    $SPARK_READER_CONFIG, then config.json in the tool's folder.
+                    $TICKDOCTOR_CONFIG, then config.json in ~/.tickdoctor.
                     Optional: without one, frames are not mapped to your source.
   --refresh-index   rebuild the class-to-file index from disk
+  --version         print the version
   --help
 
 Examples:
-  node src/cli/cli.ts YOUR_CODE --tick-threads --thread 'Server thread'
-  node src/cli/cli.ts YOUR_CODE --ours --tick-threads
-  node src/cli/cli.ts ./dump.sparkprofile --rules jvm,paper --no-micro
+  tickdoctor YOUR_CODE --tick-threads --thread 'Server thread'
+  tickdoctor YOUR_CODE --ours --tick-threads
+  tickdoctor ./dump.sparkprofile --rules jvm,paper --no-micro
 `;
 
 /**
  * Loads the source config, most specific first: --config, then
- * $SPARK_READER_CONFIG, then config.json in the tool's folder. Only a file the
+ * $TICKDOCTOR_CONFIG, then config.json in ~/.tickdoctor. Only a file the
  * user named has to exist; without the default one, no source is configured.
  */
 async function loadConfig(explicit?: string): Promise<{ config: Config; path: string | null }> {
-    const named = explicit || process.env['SPARK_READER_CONFIG'];
-    const path = named ? resolvePath(named) : join(ROOT, 'config.json');
+    const named = explicit || process.env['TICKDOCTOR_CONFIG'];
+    const path = named ? resolvePath(named) : join(homeFolder(), 'config.json');
     let text: string;
     try {
         text = await readFile(path, 'utf8');
@@ -156,10 +157,10 @@ async function lookUpUpdates(model: Model): Promise<PluginUpdate[]> {
 
 /** Says which advice was not written by this tool. */
 function reportAdded(packs: RulePack[]): void {
-    const builtIn = new Set(packs.length > 0 ? resolveRules(Object.keys(PACKS)).map(({ id }) => id) : []);
+    const builtIn = new Set(packs.length > 0 ? resolveRules(PACKS).map(({ id }) => id) : []);
     for (const { rules } of packs) {
         const replaced = rules.filter(({ id }) => builtIn.has(id)).length;
-        process.stderr.write(`· ${rules.length} rule(s) added from ${rules[0]?.origin.name}${replaced ? `, replacing ${replaced} built-in` : ''} · not checked by spark-reader\n`);
+        process.stderr.write(`· ${rules.length} rule(s) added from ${rules[0]?.origin.name}${replaced ? `, replacing ${replaced} built-in` : ''} · not checked by TickDoctor\n`);
     }
 }
 
@@ -198,10 +199,15 @@ async function main(): Promise<void> {
             save: { type: 'string' },
             config: { type: 'string' },
             'refresh-index': { type: 'boolean', default: false },
-            help: { type: 'boolean', default: false },
+            version: { type: 'boolean', short: 'v', default: false },
+            help: { type: 'boolean', short: 'h', default: false },
         },
     });
 
+    if (values.version) {
+        process.stdout.write(`${(JSON.parse(readShipped('package.json')) as { version: string }).version}\n`);
+        return;
+    }
     if (positionals[0] === 'mcp') {
         const { serve } = await import('../mcp/server.ts');
         await serve();
@@ -229,15 +235,15 @@ async function main(): Promise<void> {
     const namedRules = readRuleFiles(values['rules-file'] ?? [], process.cwd());
 
     // `scan` reads the codebase directly and needs no profile. Two forms:
-    //   cli.ts scan                 scan the codebases in config.json
-    //   cli.ts scan <dir>           scan an ad-hoc directory, no config needed
+    //   tickdoctor scan                 scan the codebases in config.json
+    //   tickdoctor scan <dir>           scan an ad-hoc directory, no config needed
     // (`--scan <dir>` works too). An explicit dir wins over config.json.
     const doScan = values.scan || positionals[0] === 'scan';
     const scanPath = positionals[0] === 'scan' ? positionals[1] : values.scan ? positionals[0] : undefined;
     const target = doScan ? undefined : positionals[0];
     if (values.help || (!target && !doScan)) {
         process.stdout.write(`${USAGE}\n`);
-        process.exit(target || doScan ? 0 : 1);
+        process.exit(values.help ? 0 : 1);
     }
 
     if (doScan) {
@@ -261,7 +267,7 @@ async function main(): Promise<void> {
             addedRules = [...configuredRuleFiles(config.rulesFiles, loaded.path), ...namedRules];
             process.stderr.write(`· config ${loaded.path} · scanning source\n`);
         }
-        const packs = requestedPacks ?? Object.keys(PACKS);
+        const packs = requestedPacks ?? PACKS;
         reportAdded(addedRules);
         const report = await scanCodebase(config, resolveRules(packs, addedRules), packs, values.limit ? { limitPerRule: Number(values.limit) } : {});
         if (values.json) {
@@ -363,7 +369,7 @@ async function main(): Promise<void> {
 
     if (decoded.type === 'health') {
         if (values.explain !== undefined) {
-            throw new Error('a health report has no problems to explain, because it does not record any code. Run spark-reader without --explain to see what to record');
+            throw new Error('a health report has no problems to explain, because it does not record any code. Run TickDoctor without --explain to see what to record');
         }
         const report = judgeHealth(decoded.data, settings);
         if (values.flags && !values.json) {

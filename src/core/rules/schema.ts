@@ -13,7 +13,7 @@ import { printable, readYaml, RuleFileError, type Value } from './yaml.ts';
 
 /** Rules one file may hold. */
 export const MAX_RULES = 500;
-/** Ids are also written in `spark-reader:ignore` comments, which need the hyphen to tell them from plain words. */
+/** Ids are also written in `tickdoctor:ignore` comments, which need the hyphen to tell them from plain words. */
 const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/;
 const WAITS: WaitKind[] = ['lock', 'chunk', 'future', 'database', 'network', 'file', 'other'];
 

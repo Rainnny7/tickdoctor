@@ -1,4 +1,4 @@
-# spark-reader
+# TickDoctor
 
 Reads a [spark](https://spark.lucko.me/) report from a Minecraft server or proxy
 and tells you whether there is a problem and what to fix first: what is slow, how
@@ -9,15 +9,15 @@ much it costs, which plugin or part of the server it belongs to, and what to try
 You need [Node.js](https://nodejs.org/) 23.6 or newer.
 
 ```bash
-git clone https://github.com/Rainnny7/spark-reader.git
-cd spark-reader
+git clone https://github.com/Rainnny7/tickdoctor.git
+cd tickdoctor
 npm install
 ```
 
 ## Run
 
 ```bash
-node src/cli/cli.ts https://spark.lucko.me/YOUR_CODE
+tickdoctor https://spark.lucko.me/YOUR_CODE
 ```
 
 A link, the code on its own, or a downloaded file all work. No config file is
@@ -102,7 +102,7 @@ Run these in game or in the console. Capture while the problem is happening.
 | `--rules <packs>` | Choose rule packs: `jvm`, `kotlin`, `groovy`, `paper`, `folia` (chosen automatically by default) |
 | `--rules-file <path>` | Add your own rules from a YAML file ([how to write one](docs/development.md#rules)) |
 
-`node src/cli/cli.ts --help` lists the rest.
+`tickdoctor --help` lists the rest.
 
 The longer explanation of each fix is in [REMEDIATION.md](REMEDIATION.md).
 
@@ -112,7 +112,7 @@ Compare a report from before the fix with one from after it, recorded with about
 players:
 
 ```bash
-node src/cli/cli.ts compare BEFORE_CODE AFTER_CODE
+tickdoctor compare BEFORE_CODE AFTER_CODE
 ```
 
 It says for the server, for each problem and for the methods of each plugin whether it was fixed, got
@@ -122,7 +122,7 @@ A server nobody changed is never the same twice, so one report on each side only
 problem or a method is nearly gone. Three or more on each side, from different times, prove smaller changes:
 
 ```bash
-node src/cli/cli.ts compare --before A --before B --before C --after D --after E --after F
+tickdoctor compare --before A --before B --before C --after D --after E --after F
 ```
 
 So record a few reports before you change anything. How it decides is in
@@ -133,8 +133,8 @@ So record a few reports before you change anything. How it decides is in
 Save results under a name for each server, and see figures, costs and what changed when:
 
 ```bash
-node src/cli/cli.ts YOUR_CODE --save survival
-node src/cli/cli.ts history survival
+tickdoctor YOUR_CODE --save survival
+tickdoctor history survival
 ```
 
 It ends with a command that compares two of them. Nothing is saved without `--save`, and nothing
@@ -155,33 +155,32 @@ Newer does not mean faster. Read what changed in a version before you update.
 
 If you develop plugins, the tool can point at the file and line in your code.
 
-```bash
-cp config.json.example config.json   # then edit the paths
-```
+Copy [config.json.example](config.json.example) to `.tickdoctor/config.json` in your
+home folder and edit the paths.
 
 `config.json` lists your projects and the package names that belong to them. The
 comments in [config.json.example](config.json.example) explain each field. Use
-`--config <path>` or `$SPARK_READER_CONFIG` to keep it elsewhere.
+`--config <path>` or `$TICKDOCTOR_CONFIG` to keep it elsewhere.
 
 You can also search source for known problem patterns without any report:
 
 ```bash
-node src/cli/cli.ts scan ./src
+tickdoctor scan ./src
 ```
 
-A match is a place to look, not proof it is slow. Put `spark-reader:ignore` in a
+A match is a place to look, not proof it is slow. Put `tickdoctor:ignore` in a
 comment on the line, or the line above, to silence one.
 
 ## Use it from an AI agent
 
-`spark-reader mcp` is an MCP server with five tools that only read: `diagnose`,
+`tickdoctor mcp` is an MCP server with five tools that only read: `diagnose`,
 `explain_problem`, `call_paths`, `compare_reports` and `server_history`. Add it to your
 agent's MCP settings:
 
 ```json
 {
   "mcpServers": {
-    "spark-reader": { "command": "node", "args": ["/path/to/spark-reader/src/cli/cli.ts", "mcp"] }
+    "tickdoctor": { "command": "node", "args": ["/path/to/tickdoctor/src/cli/cli.ts", "mcp"] }
   }
 }
 ```

@@ -7,10 +7,10 @@
  */
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cleanText } from '../core/result/clean.ts';
 import type { ReportResult } from '../core/result/types.ts';
+import { homeFolder } from '../files/home.ts';
 import { FORMAT, isOwnFile, readEntry, type SavedResult } from './entry.ts';
 
 export type { SavedResult } from './entry.ts';
@@ -46,8 +46,8 @@ export interface Removed {
     left: string[];
 }
 
-/** Where the history is. SPARK_READER_HOME moves it. */
-export const historyFolder = (): string => resolve(process.env['SPARK_READER_HOME'] || join(homedir(), '.spark-reader'), 'history');
+/** Where the history is. */
+export const historyFolder = (): string => join(homeFolder(), 'history');
 
 /** Throws unless the name can be the folder of a server on every system. */
 export function checkServerName(name: string): void {
@@ -124,7 +124,7 @@ export async function saveResult(name: string, result: ReportResult): Promise<Sa
     await mkdir(folder, { recursive: true });
     const kind = await kindOf(file);
     if (kind !== null && (kind !== 'file' || !isOwnFile(await readFile(file)))) {
-        throw new Error(`${file} exists and spark-reader did not write it, so it is not overwritten. Nothing was saved.`);
+        throw new Error(`${file} exists and TickDoctor did not write it, so it is not overwritten. Nothing was saved.`);
     }
     // written beside it first, so that an interrupted save leaves no broken entry
     const unfinished = `${file}.${randomUUID()}.tmp`;
@@ -153,7 +153,7 @@ export async function readServer(name: string): Promise<ServerHistory | null> {
         const id = fileName.replace(/\.json$/, '');
         try {
             if (id === fileName || !ID.test(id) || await kindOf(path) !== 'file') {
-                throw new Error('spark-reader did not write it');
+                throw new Error('TickDoctor did not write it');
             }
             entries.push(readEntry(id, await readFile(path)));
         } catch (error) {
@@ -177,7 +177,7 @@ export async function readReference(reference: string): Promise<ReportResult> {
     const { server, folder, exists } = await folderOf(name);
     const file = join(folder, `${id}.json`);
     if (!exists || !ID.test(id) || await kindOf(file) !== 'file') {
-        throw new Error(`${server} has no saved result ${cleanText(id, 60)}. See: node src/cli/cli.ts history ${server}`);
+        throw new Error(`${server} has no saved result ${cleanText(id, 60)}. See: tickdoctor history ${server}`);
     }
     try {
         return readEntry(id, await readFile(file)).result;
@@ -223,10 +223,10 @@ export async function deleteResult(name: string, id: string): Promise<string> {
     const { server, folder, exists } = await folderOf(name);
     const file = join(folder, `${id}.json`);
     if (!exists || !ID.test(id) || await kindOf(file) === null) {
-        throw new Error(`${server} has no saved result ${cleanText(id, 60)}. See: node src/cli/cli.ts history ${server}`);
+        throw new Error(`${server} has no saved result ${cleanText(id, 60)}. See: tickdoctor history ${server}`);
     }
     if (!await removeIfOwn(file)) {
-        throw new Error(`${file} was not written by spark-reader, so it is not removed`);
+        throw new Error(`${file} was not written by TickDoctor, so it is not removed`);
     }
     await removeIfEmpty(folder);
     return file;

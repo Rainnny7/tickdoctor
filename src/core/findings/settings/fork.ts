@@ -1,7 +1,7 @@
 /**
  * Finds the setting that may belong to a feature of a server fork, by its name.
  *
- * spark-reader does not know the files of forks. A class called `EntityGuard` and
+ * TickDoctor does not know the files of forks. A class called `EntityGuard` and
  * a key called `entity-guard.enabled` are likely about the same thing, but only
  * the names say so, and the result has to be told that way.
  *

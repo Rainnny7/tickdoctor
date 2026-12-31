@@ -120,7 +120,7 @@ export interface Advice {
     text: string;
     /** Set when the change is felt by players. */
     gameplay: { effect: string; undo: string } | null;
-    /** The file of the rule this comes from when a user added it. Null for advice of spark-reader itself. */
+    /** The file of the rule this comes from when a user added it. Null for advice of TickDoctor itself. */
     from: string | null;
 }
 

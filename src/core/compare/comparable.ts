@@ -90,7 +90,7 @@ export function refusals(before: ReportResult[], after: ReportResult[]): string[
     }
     // no state is known to be the same as one that was not noted
     if (all.some(({ analysis }) => analysis === null) || new Set(all.map(({ analysis }) => analysis)).size > 1) {
-        out.push('The results were not all judged by the same state of spark-reader and its config, or one does not say, so a difference between them can come from that. Compare the original reports instead of saved results.');
+        out.push('The results were not all judged by the same state of TickDoctor and its config, or one does not say, so a difference between them can come from that. Compare the original reports instead of saved results.');
     }
     return out;
 }

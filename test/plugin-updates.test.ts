@@ -71,7 +71,7 @@ test('only names leave the machine, under the tool name, and redirects are refus
         assert.ok(['api.modrinth.com', 'hangar.papermc.io'].includes(url.host));
         assert.doesNotMatch(decodeURIComponent(url.href), /9\.8\.7|1\.21\.8|someone|secret|java|paper(?!mc)/i);
         assert.equal(init.redirect, 'error');
-        assert.deepEqual(init.headers, { 'user-agent': 'spark-reader', accept: 'application/json' });
+        assert.deepEqual(init.headers, { 'user-agent': 'tickdoctor', accept: 'application/json' });
     }
 });
 

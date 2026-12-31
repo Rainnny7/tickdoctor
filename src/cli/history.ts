@@ -19,13 +19,13 @@ const CHANGES_SHOWN = 15;
 const BLOCKS = '▁▂▃▄▅▆▇█';
 const LABEL = 44;
 
-const USAGE = `node src/cli/cli.ts history                               servers with saved results
-node src/cli/cli.ts history <server>                      how it developed, and what changed when
-node src/cli/cli.ts history <server> --json               the same as data, with every report
-node src/cli/cli.ts history <server> --delete <id>        removes one saved result
-node src/cli/cli.ts history <server> --delete-all         removes all of a server
-To save a result:  node src/cli/cli.ts <code|url|file> --save <server>
-To compare two:    node src/cli/cli.ts compare saved:<server>/<id> saved:<server>/<id>`;
+const USAGE = `tickdoctor history                               servers with saved results
+tickdoctor history <server>                      how it developed, and what changed when
+tickdoctor history <server> --json               the same as data, with every report
+tickdoctor history <server> --delete <id>        removes one saved result
+tickdoctor history <server> --delete-all         removes all of a server
+To save a result:  tickdoctor <code|url|file> --save <server>
+To compare two:    tickdoctor compare saved:<server>/<id> saved:<server>/<id>`;
 
 const day = (time: string | null | undefined): string => (time ? time.slice(0, 10) : '?');
 const cut = (text: string, width: number): string => (text.length > width ? `${text.slice(0, width - 1)}…` : text);
@@ -99,7 +99,7 @@ function renderChanges({ steps }: Trend): string[] {
             `  ${from} -> ${to}`,
             ...changes.map((change) => `    ${cleanText(changeText(change, (text) => text), WIDTH - 4)}`),
             ...(moreChanges ? [`    and ${moreChanges} more, see --json`] : []),
-            ...(analysisChanged ? wrap('spark-reader itself changed between these two, or may have, so a different verdict or cost can come from that.', WIDTH - 4, '    ') : []),
+            ...(analysisChanged ? wrap('TickDoctor itself changed between these two, or may have, so a different verdict or cost can come from that.', WIDTH - 4, '    ') : []),
         ];
     });
     if (!steps.length) {
@@ -108,14 +108,14 @@ function renderChanges({ steps }: Trend): string[] {
     return ['', bold('What changed between the reports'), ...(shown.length ? shown : lines('Nothing that the reports show.'))];
 }
 
-/** How to compare two of the reports. They are the newest neighbours of one kind that the same spark-reader judged, when there are any. */
+/** How to compare two of the reports. They are the newest neighbours of one kind that the same TickDoctor judged, when there are any. */
 function renderHint(server: string, { points, steps }: Trend): string[] {
     if (points.length < 2) {
         return [];
     }
     const at = steps.findLastIndex(({ analysisChanged }, i) => !analysisChanged && points[i]!.kind === points[i + 1]!.kind && points[i]!.kind !== 'heap');
     const [before, after] = at < 0 ? ['<id>', '<id>'] : [points[at]!.id, points[at + 1]!.id];
-    return ['', `Compare two: node src/cli/cli.ts compare saved:${server}/${before} saved:${server}/${after}`];
+    return ['', `Compare two: tickdoctor compare saved:${server}/${before} saved:${server}/${after}`];
 }
 
 const renderSkipped = (skipped: string[]): string[] => (skipped.length ? ['', ...skipped.map((note) => `  ! ${note}`)] : []);
@@ -139,7 +139,7 @@ function renderList({ servers, skipped }: HistoryAnswer): string {
     return [
         ...(rows.length
             ? [dim(`  ${'server'.padEnd(40)}${'results'.padStart(8)}  ${'first'.padEnd(10)}  last`), ...rows]
-            : ['No results are saved. Save one with: node src/cli/cli.ts <code|url|file> --save <server>']),
+            : ['No results are saved. Save one with: tickdoctor <code|url|file> --save <server>']),
         ...renderSkipped(skipped),
     ].join('\n');
 }
@@ -150,7 +150,7 @@ export async function saveReport(name: string, result: ReportResult): Promise<st
     return `${replaced ? `Replaced the earlier entry of this report in the history of ${server}` : `Saved to the history of ${server}`} as ${id}\n  ${file}`;
 }
 
-/** Runs `spark-reader history`. `args` are those after the word `history`. */
+/** Runs `tickdoctor history`. `args` are those after the word `history`. */
 export async function runHistory(args: string[]): Promise<string> {
     const { values, positionals } = parseArgs({
         args,
@@ -174,7 +174,7 @@ export async function runHistory(args: string[]): Promise<string> {
         return [
             `Removed ${removed.length} file(s) from the history in ${historyFolder()}`,
             ...removed.map((path) => `  ${path}`),
-            ...(left.length ? ['Left alone, because spark-reader did not write them:', ...left.map((path) => `  ${path}`)] : []),
+            ...(left.length ? ['Left alone, because TickDoctor did not write them:', ...left.map((path) => `  ${path}`)] : []),
         ].join('\n');
     }
 

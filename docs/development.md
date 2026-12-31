@@ -1,6 +1,7 @@
 # Development
 
-There is no build step: Node runs the TypeScript directly by stripping types.
+Node 23.6 or newer runs the TypeScript directly by stripping types, so there is
+nothing to build while you work.
 
 ```bash
 npm run typecheck
@@ -21,14 +22,18 @@ known problem planted in them. Real reports are never committed.
 | `src/core/trends/` | How a server developed over many results |
 | `src/core/plugins/` | Plugins that do the same job, and comparing versions |
 | `rules/` | The rule packs, the settings catalogue and the plugin groups, as YAML |
-| `src/rules/` | Reading those files and the ones a user adds |
-| `src/plugins/` | Reading the plugin groups, and asking Modrinth and Hangar for versions. Only `--check-updates` does |
+| `src/files/` | The only code that reads the program's own files, and where the home folder is |
+| `src/report/` | From a link and the bytes behind it to a judged result. Runs in a browser too |
+| `src/rules/` | Reading the built-in rules, settings and plugin groups, and the rule files a user adds |
+| `src/plugins/` | Asking Modrinth and Hangar for versions. Only `--check-updates` does |
 | `src/core/result/` | Cleaning a report, and the [JSON result](result.md) |
 | `src/history/` | The [saved results](history.md): writing, reading back and deleting them, and the hash of the code that judged one |
 | `src/cli/` | Arguments, downloads and text output |
 | `src/mcp/` | The MCP server for AI agents |
 | `src/source/` | Finding and reading your own source code |
 | `src/hprof/` | Reading Java heap dumps |
+| `web/` | The web page |
+| `build/` | Making the single file that people install, and the web page |
 
 ## How attribution works
 

@@ -50,7 +50,7 @@ test('player counts far apart are pointed out, and close ones are not', () => {
     assert.deepEqual(trendOf(inputs({ players: 1 }, { players: 3 })).notes, []);
 });
 
-test('a change across a report that holds less is still found, and a newer spark-reader is marked', () => {
+test('a change across a report that holds less is still found, and a newer TickDoctor is marked', () => {
     const { steps } = trendOf(inputs({ java: '21' }, { kind: 'heap' }, { java: '25', analysis: 'b' }));
     assert.deepEqual(steps.map(({ changes, analysisChanged }) => [changes.map(({ what }) => what), analysisChanged]), [[[], false], [['java-version'], true]]);
     assert.equal(trendOf(inputs({ analysis: null }, { analysis: null })).steps[0]!.analysisChanged, true, 'two unknown states may differ');

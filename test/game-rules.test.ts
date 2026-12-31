@@ -9,8 +9,7 @@ import test from 'node:test';
 import type { SettingAdvice } from '../src/core/findings/index.ts';
 import type { WorldStatistics } from '../src/core/format/types.ts';
 import { stateOf } from '../src/core/health/index.ts';
-import { readOverlapGroups } from '../src/plugins/overlaps.ts';
-import { readSettings } from '../src/rules/index.ts';
+import { readOverlapGroups, readSettings } from '../src/rules/builtin.ts';
 import { madeUp, madeUpWorld, problemsOf, SHOP, TICK, ZOMBIE, type MadeUp } from './support/madeup.ts';
 
 type Rules = NonNullable<WorldStatistics['game_rules']>;
@@ -53,7 +52,7 @@ test('a game rule that is not there or not readable could not be checked', async
         ['could-not-check', 'the report lists no game rules'],
         ['could-not-check', 'the report does not list this game rule'],
         ['could-not-check', 'the report does not say what its default is'],
-        ['could-not-check', 'the report lists no value of it that spark-reader can read'],
+        ['could-not-check', 'the report lists no value of it that TickDoctor can read'],
     ]);
 });
 

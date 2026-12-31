@@ -7,7 +7,7 @@
 import { buildClassifier } from '../../src/core/classify/attribute.ts';
 import { describeEnvironment } from '../../src/core/runtime/environment.ts';
 import { findProblems, type FindingsResult } from '../../src/core/findings/index.ts';
-import { PACKS, readSettings, resolveRules } from '../../src/rules/index.ts';
+import { PACKS, readSettings, resolveRules } from '../../src/rules/builtin.ts';
 import type { HealthData, Model, PluginOrMod, WorldStatistics } from '../../src/core/format/types.ts';
 import type { Rule } from '../../src/core/rules/index.ts';
 import { modelOf, type RawReport, type RawThread } from './raw.ts';
@@ -162,7 +162,7 @@ export function problemsOf(options: MadeUp, added: Rule[] = []): Promise<Finding
         model,
         environment: describeEnvironment(model.metadata, { hasNativeSymbols: true, engine: options.engine ?? 'ASYNC' }),
         classifier: buildClassifier({ codebases: [] }, model.classSources),
-        rules: [...resolveRules(Object.keys(PACKS)), ...added],
+        rules: [...resolveRules(PACKS), ...added],
         settings: { catalogue: readSettings(), files: model.metadata.server_configurations },
     });
 }

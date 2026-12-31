@@ -97,7 +97,7 @@ export function compareResults(before: ReportResult[], after: ReportResult[]): C
     const refused = refusals(before, after);
     const [old, now] = [inOrder(before), inOrder(after)];
     const answer: Comparison = {
-        format: 'spark-reader', version: 1, refused,
+        format: 'tickdoctor', version: 1, refused,
         before: old.map(figuresOf), after: now.map(figuresOf),
         load: null, server: null, problems: [], changes: [], limits: [], next: null,
     };

@@ -1,7 +1,7 @@
 {
   "_help": [
-    "Optional: spark-reader works without a config. To map frames to your source,",
-    "copy this file to config.json (gitignored) and point it at your repos.",
+    "Optional: TickDoctor works without a config. To map frames to your source,",
+    "copy this file to .tickdoctor/config.json in your home folder and point it at your repos.",
     "Each entry in 'codebases' is one project the tool can map stack frames back to.",
     "Keys starting with _ are ignored. They're just documentation.",
     "",

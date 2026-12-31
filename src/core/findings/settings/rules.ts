@@ -44,7 +44,7 @@ export function readGameRule(rules: GameRules, name: string): GameRule | string 
         return value === null || typeof value !== typeof usual ? [] : [{ world, value }];
     });
     if (!worlds.length) {
-        return 'the report lists no value of it that spark-reader can read';
+        return 'the report lists no value of it that TickDoctor can read';
     }
     const counts = new Map<RuleValue, number>();
     for (const { value } of worlds) {

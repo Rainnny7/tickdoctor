@@ -12,7 +12,7 @@ import { createFrameTable } from '../src/core/findings/frames.ts';
 import { createInspector, RULE_COVERAGE } from '../src/core/findings/inspect.ts';
 import { pickProblems } from '../src/core/findings/pick.ts';
 import type { Rule } from '../src/core/rules/index.ts';
-import { detectPacks, PACKS, resolveRules } from '../src/rules/index.ts';
+import { detectPacks, PACKS, resolveRules } from '../src/rules/builtin.ts';
 import { madeUp } from './support/madeup.ts';
 import { modelOf as buildModel } from './support/raw.ts';
 
@@ -112,7 +112,7 @@ function firedOn(keys: string[]): string[] {
     }
     const pick = { key: 'test', kind: wait?.kind ?? 'server' as const, cost: 10_000, samples: [sample], anchors: [0], plugin: -1, area: null, context: null, subject: null };
     const { frames } = inspector.breakdown(pick);
-    return resolveRules(Object.keys(PACKS)).filter((rule) => inspector.coverage(pick, rule, frames) >= RULE_COVERAGE).map((rule) => rule.id);
+    return resolveRules(PACKS).filter((rule) => inspector.coverage(pick, rule, frames) >= RULE_COVERAGE).map((rule) => rule.id);
 }
 
 const SERVER_TICK = 'net.minecraft.server.level.ServerLevel#tick';

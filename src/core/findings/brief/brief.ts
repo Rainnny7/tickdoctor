@@ -102,7 +102,7 @@ function ownerPart(problem: Problem, { settingsChecked, client, proxy }: BriefCo
         if ((gameplay && settingTexts) || (problem.owner.type === 'yours' && problem.developer && !gameplay)) {
             continue;
         }
-        const label = from ? ` (advice from your rule file ${quote(from)}, not checked by spark-reader)` : '';
+        const label = from ? ` (advice from your rule file ${quote(from)}, not checked by TickDoctor)` : '';
         out.push(`${++step}. ${sentence(plain(text))}${label}`);
         if (gameplay) {
             out.push(`   Players notice: ${sentence(gameplay.effect)} To undo, ${sentence(gameplay.undo)}`);
@@ -137,7 +137,7 @@ function developerPart({ developer, evidence, owner }: Problem): string[] {
         out.push(owner.type === 'plugin' || owner.type === 'yours' ? `Reached through: ${list(evidence.callers)}` : `Called by: ${list(evidence.callers)}`);
     }
     if (why) {
-        out.push(`Known pattern${from ? ` (from your rule file ${quote(from)}, not checked by spark-reader)` : ''}: ${sentence(plain(why))}`);
+        out.push(`Known pattern${from ? ` (from your rule file ${quote(from)}, not checked by TickDoctor)` : ''}: ${sentence(plain(why))}`);
     }
     out.push(why ? 'Change:' : 'Change (general steps, since no rule knows this code):', ...change.map((step, i) => `${i + 1}. ${sentence(plain(step))}`));
     out.push('Must keep working:', ...keep.map((point) => `- ${point}`));

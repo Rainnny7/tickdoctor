@@ -3,6 +3,7 @@ import { readFile, readdir, stat, mkdir, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { NO_SOURCE, type SourceLine, type SourceLookup } from '../core/format/source.ts';
 import type { Codebase, Config } from '../core/format/types.ts';
+import { homeFolder } from '../files/home.ts';
 
 /**
  * Resolves a runtime class name to a file on disk.
@@ -112,7 +113,7 @@ export async function buildIndex(config: Config): Promise<SourceIndex> {
     return index;
 }
 
-const CACHE = join(process.cwd(), '.cache', 'source-index.json');
+const cacheFile = (): string => join(homeFolder(), 'source-index.json');
 
 /** Cheap enough to recompute every run: path, size and mtime of every file across the roots, in scan order. */
 async function signature(config: Config): Promise<string> {
@@ -130,7 +131,7 @@ export async function loadIndex(config: Config, opts: { refresh?: boolean } = {}
     const sig = await signature(config);
     if (!opts.refresh) {
         try {
-            const cached = JSON.parse(await readFile(CACHE, 'utf8')) as {
+            const cached = JSON.parse(await readFile(cacheFile(), 'utf8')) as {
                 signature: string;
                 entries: Array<[string, Location]>;
             };
@@ -141,8 +142,8 @@ export async function loadIndex(config: Config, opts: { refresh?: boolean } = {}
     }
     const index = await buildIndex(config);
     try {
-        await mkdir(join(process.cwd(), '.cache'), { recursive: true });
-        await writeFile(CACHE, JSON.stringify({ signature: sig, entries: [...index] }));
+        await mkdir(homeFolder(), { recursive: true });
+        await writeFile(cacheFile(), JSON.stringify({ signature: sig, entries: [...index] }));
     } catch {
         // the cache is an optimisation, not a requirement
     }

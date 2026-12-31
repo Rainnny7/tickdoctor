@@ -25,7 +25,7 @@ export interface Made {
     /** All that plugins cost on the tick threads: id, percent. */
     pluginCosts?: Array<[id: string, percent: number]>;
     slowTicksOverMs?: number;
-    /** Which state of spark-reader judged it. */
+    /** Which state of TickDoctor judged it. */
     analysis?: string | null;
 }
 
@@ -67,7 +67,7 @@ function complete(value: unknown, schema: Schema): unknown {
 
 export function made({ startedAt = '2026-01-01T10:00:00.000Z', kind = 'time', plugins = [], pluginCount, settings, flags = [], maxHeap, java, cpu, software = 'Paper', version = '1', players, problems, pluginCosts = [], slowTicksOverMs, analysis = 'a' }: Made = {}): ReportResult {
     const result = {
-        format: 'spark-reader',
+        format: 'tickdoctor',
         version: 1,
         analysis,
         report: {

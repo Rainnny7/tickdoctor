@@ -56,7 +56,7 @@ export function createClient({ fetch: request, deadline, spacing = {} }: ClientO
             let text: string;
             try {
                 response = await request(url, {
-                    headers: { 'user-agent': 'spark-reader', accept: 'application/json' },
+                    headers: { 'user-agent': 'tickdoctor', accept: 'application/json' },
                     redirect: 'error',
                     signal: AbortSignal.timeout(Math.max(1, Math.min(REQUEST_MS, deadline - Date.now()))),
                 });

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildClassifier } from '../src/core/classify/attribute.ts';
 import { findProblems, ownCostText, renderProblems, type FindingsResult, type ProblemGroup } from '../src/core/findings/index.ts';
-import { PACKS, resolveRules } from '../src/rules/index.ts';
+import { PACKS, resolveRules } from '../src/rules/builtin.ts';
 import { buildIndex, sourceLookup } from '../src/source/source.ts';
 import { ENTITIES, IDLE, madeUp, PARK, problemsOf, SHOP, TICK, ZOMBIE, type Stack } from './support/madeup.ts';
 import { projectConfig } from './support/profiles.ts';
@@ -333,7 +333,7 @@ test('only your own code gets a fix in code', async () => {
     const stacks: Stack[] = [[[...TICK, 'net.minecraft.world.level.Level#getText', parse], 10_000]];
     const server = (await problemsOf({ stacks })).main!.problems[0]!;
     const plugin = (await problemsOf({ stacks: [[[...SHOP, parse], 10_000]] })).main!.problems[0]!;
-    const { fixes, why } = resolveRules(Object.keys(PACKS)).find((rule) => rule.id === 'minimessage-per-tick')!;
+    const { fixes, why } = resolveRules(PACKS).find((rule) => rule.id === 'minimessage-per-tick')!;
     for (const problem of [server, plugin]) {
         assert.equal(problem.rule, 'minimessage-per-tick');
         assert.ok(!problem.advice.some(({ text }) => text.includes(fixes.developer!)) && problem.explanation !== why);
@@ -372,7 +372,7 @@ test('your own code comes with file and line, and the rule that explains it', as
     const result = await findProblems({
         model, environment: null,
         classifier: buildClassifier(config, model.classSources),
-        rules: resolveRules(Object.keys(PACKS)),
+        rules: resolveRules(PACKS),
         source: sourceLookup(config, await buildIndex(config)),
     });
     const [problem] = result.main!.problems;

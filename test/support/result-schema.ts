@@ -85,7 +85,7 @@ export async function resultSchema(): Promise<string> {
     }
     return `${JSON.stringify({
         $schema: 'https://json-schema.org/draft/2020-12/schema',
-        title: 'The result of spark-reader',
+        title: 'The result of TickDoctor',
         $ref: '#/$defs/ReportResult',
         $defs: definitions,
     }, null, 2)}\n`;

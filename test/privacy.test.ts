@@ -123,7 +123,7 @@ function report(mode: string, plant: Plant): Uint8Array {
 }
 
 const run = promisify(execFile);
-const cli = async (file: string, args: string[]): Promise<string> => (await run(process.execPath, [CLI, file, ...args], { maxBuffer: 1e8 })).stdout;
+const cli = async (file: string, args: string[]): Promise<string> => (await run(process.execPath, [CLI, file, ...args], { maxBuffer: 1e8, env: { ...process.env, TICKDOCTOR_HOME: join(folder, 'home') } })).stdout;
 
 /** Everything the tool can say about some reports, with the way it was asked. */
 async function everyOutput(name: string, plant: Plant, extra: string[] = []): Promise<Array<[way: string, output: string]>> {

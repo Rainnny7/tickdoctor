@@ -13,8 +13,9 @@ import type { Config } from '../src/core/format/types.ts';
 test('the index cache survives a run with no codebases and notices a file swapped for an older one', async () => {
     const { mkdtemp, rm, stat, utimes, writeFile } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
-    const cache = join(process.cwd(), '.cache', 'source-index.json');
     const dir = await mkdtemp(join(tmpdir(), 'spark-index-'));
+    process.env['TICKDOCTOR_HOME'] = join(dir, '.home');
+    const cache = join(dir, '.home', 'source-index.json');
     try {
         const file = join(dir, 'A.java');
         await writeFile(file, 'package d;\nclass A {}\n');

@@ -1,10 +1,10 @@
 node_modules/
-.cache/
+dist/
 *.sparkprofile
 *.sparkheap
 *.sparkhealth
 *.log
 
-# per-user; copy config.json.example to config.json and set your own repo paths
+# per-user, holds the paths of your own projects
 config.json
 .claude

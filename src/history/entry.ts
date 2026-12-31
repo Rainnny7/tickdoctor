@@ -6,17 +6,17 @@
  *
  * @author Braydon (Rainnny)
  */
-import { readFileSync } from 'node:fs';
 import { cleanText } from '../core/result/clean.ts';
 import type { ReportResult } from '../core/result/types.ts';
+import { readShipped } from '../files/shipped.ts';
 
 /** Marks a file as one the store wrote. */
-export const FORMAT = 'spark-reader-history';
+export const FORMAT = 'tickdoctor-history';
 /** Many times the size of the largest result seen. */
 const MAX_BYTES = 32 * 1024 * 1024;
 /** Longer than any text of a result. */
 const LONGEST_LINE = 20_000;
-/** Far more than spark-reader ever lists, so that a made-up file cannot keep it busy. */
+/** Far more than TickDoctor ever lists, so that a made-up file cannot keep it busy. */
 const MAX_GROUPS = 20;
 const MAX_ROWS = 200;
 
@@ -41,14 +41,14 @@ type Definitions = Record<string, Schema>;
 
 let published: Definitions | undefined;
 const definitionsOf = (): Definitions =>
-    (published ??= (JSON.parse(readFileSync(new URL('../../docs/result.schema.json', import.meta.url), 'utf8')) as { $defs: Definitions }).$defs);
+    (published ??= (JSON.parse(readShipped('docs/result.schema.json')) as { $defs: Definitions }).$defs);
 
 const typeOf = (value: unknown): string => (value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value);
 
 /** Marks a value that does not fit, since null is one that can. */
 const WRONG = Symbol('wrong');
 
-/** What stands for a field that an older spark-reader did not write yet: null, or an empty list. */
+/** What stands for a field that an older TickDoctor did not write yet: null, or an empty list. */
 function absent(schema: Schema, definitions: Definitions): unknown {
     const empty = fit(null, schema, definitions);
     return empty === WRONG ? fit([], schema, definitions) : empty;
@@ -118,11 +118,11 @@ function parse(buffer: Buffer): Parsed {
 }
 
 function resultIn(saved: Parsed): ReportResult {
-    if (saved.format !== 'spark-reader') {
-        throw new Error('spark-reader did not write it');
+    if (saved.format !== 'tickdoctor') {
+        throw new Error('TickDoctor did not write it');
     }
     if (saved.version !== 1) {
-        throw new Error('another version of spark-reader wrote it, and this one cannot read it');
+        throw new Error('another version of TickDoctor wrote it, and this one cannot read it');
     }
     const definitions = definitionsOf();
     const result = fit(saved, definitions['ReportResult']!, definitions) as ReportResult | typeof WRONG;
@@ -131,7 +131,7 @@ function resultIn(saved: Parsed): ReportResult {
     }
     const groups = result.findings ? [result.findings.main, ...result.findings.others].filter((group) => group !== null) : [];
     if (groups.length > MAX_GROUPS || groups.some(({ problems, unlisted, plugins }) => [problems, unlisted, plugins, ...plugins.map(({ methods }) => methods)].some((rows) => rows.length > MAX_ROWS))) {
-        throw new Error('it lists more problems than spark-reader ever does');
+        throw new Error('it lists more problems than TickDoctor ever does');
     }
     return result;
 }
@@ -152,10 +152,10 @@ export function isOwnFile(buffer: Buffer): boolean {
 export function readEntry(id: string, buffer: Buffer): SavedResult {
     const { format, version, savedAt, result } = parse(buffer);
     if (format !== FORMAT) {
-        throw new Error('spark-reader did not write it');
+        throw new Error('TickDoctor did not write it');
     }
     if (version !== 1 || typeof savedAt !== 'string') {
-        throw new Error('another version of spark-reader wrote it, or it was changed');
+        throw new Error('another version of TickDoctor wrote it, or it was changed');
     }
     return { id, savedAt: cleanText(savedAt), result: resultIn(Object(result) as Parsed) };
 }

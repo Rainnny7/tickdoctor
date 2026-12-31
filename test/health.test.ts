@@ -18,8 +18,7 @@ import { decode } from '../src/core/format/decode.ts';
 import type { SystemStatistics } from '../src/core/format/types.ts';
 import { judgeHealth, type HealthReport } from '../src/core/health/index.ts';
 import { healthResult, safeReport, type ReportResult } from '../src/core/result/index.ts';
-import { readOverlapGroups } from '../src/plugins/overlaps.ts';
-import { readSettings } from '../src/rules/index.ts';
+import { readOverlapGroups, readSettings } from '../src/rules/builtin.ts';
 import { madeUpHealth, madeUpReport, madeUpWorld, SHOP, type MadeUp } from './support/madeup.ts';
 import { encode } from './support/raw.ts';
 
@@ -124,7 +123,7 @@ test('a report without statistics is answered and not guessed', () => {
 
 // ---- the command line ----
 
-const folder = await mkdtemp(join(tmpdir(), 'spark-reader-'));
+const folder = await mkdtemp(join(tmpdir(), 'tickdoctor-'));
 after(() => rm(folder, { recursive: true, force: true }));
 const HEALTH = join(folder, 'health');
 const PROFILE = join(folder, 'profile');

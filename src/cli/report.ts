@@ -580,13 +580,13 @@ export function renderScan(report: import('../source/scan.ts').ScanReport): stri
             labeled('    ', 'why ', r.rule.why),
             ...(r.rule.fixes.developer ? [labeled('    ', 'developer ', r.rule.fixes.developer)] : []),
             ...(r.rule.fixes.owner ? [labeled('    ', 'owner ', r.rule.fixes.owner)] : []),
-            ...(r.rule.origin.builtIn ? [] : [dim(`    rule from ${r.rule.origin.name}, not checked by spark-reader`)]),
+            ...(r.rule.origin.builtIn ? [] : [dim(`    rule from ${r.rule.origin.name}, not checked by TickDoctor`)]),
             ...r.matches.map((m) => `    ${cyan(`${m.repoPath}:${m.line}`)}  ${dim(m.text.length > 100 ? `${m.text.slice(0, 100)}…` : m.text)}`),
         ]);
     }
 
     const total = report.results.reduce((a, r) => a + r.totalMatches, 0);
-    const supNote = report.suppressed ? ` · ${report.suppressed} silenced by spark-reader:ignore` : '';
+    const supNote = report.suppressed ? ` · ${report.suppressed} silenced by tickdoctor:ignore` : '';
     push([dim(`${total} total matches across ${report.results.length} rules${supNote}. Run a profile to see which of these actually ran hot.`)]);
     return out.join('\n');
 }

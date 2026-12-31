@@ -27,8 +27,8 @@ const CLI = fileURLToPath(new URL('../src/cli/cli.ts', import.meta.url));
 let folder: string;
 let client: Client;
 before(async () => {
-    folder = await mkdtemp(join(tmpdir(), 'spark-reader-'));
-    process.env['SPARK_READER_HOME'] = join(folder, 'home');
+    folder = await mkdtemp(join(tmpdir(), 'tickdoctor-'));
+    process.env['TICKDOCTOR_HOME'] = join(folder, 'home');
     client = await connect();
 });
 after(async () => {
@@ -275,7 +275,7 @@ test('an agent can look at saved results and use them as reports, and can neithe
     assert.match((await ask(client, 'diagnose', { report: 'saved:shop/../../to-save' })).text, /is named saved:/);
 });
 
-test('`spark-reader mcp` speaks the protocol and offers tools that only read', async () => {
+test('`tickdoctor mcp` speaks the protocol and offers tools that only read', async () => {
     const child = new Client({ name: 'test', version: '1.0.0' });
     await child.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'] }));
     const { tools } = await child.listTools();
