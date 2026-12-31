@@ -50,11 +50,20 @@ export function aggregationMode(metadata: SamplerMetadata): AggregationMode {
     if (aggregator?.type !== 'TICKED') {
         return { kind: 'all' };
     }
-    return {
-        kind: 'ticks-over',
-        thresholdMs: (aggregator.tick_length_threshold ?? 0) / 1000,
-        includedTicks: aggregator.number_of_included_ticks ?? 0,
-    };
+    const thresholdMs = (aggregator.tick_length_threshold ?? 0) / 1000;
+    const includedTicks = aggregator.number_of_included_ticks ?? 0;
+    return keptEveryTick(metadata, thresholdMs, includedTicks) ? { kind: 'all' } : { kind: 'ticks-over', thresholdMs, includedTicks };
+}
+
+/**
+ * Whether a recording that was meant to keep only slow ticks kept them all, as spark's
+ * Java sampler has been seen to do. When a normal tick is faster than the threshold, no
+ * more than about half of the ticks can be over it.
+ */
+function keptEveryTick({ start_time: start, end_time: end, platform_statistics: statistics }: SamplerMetadata, thresholdMs: number, includedTicks: number): boolean {
+    const medianMs = statistics?.mspt?.last5m?.median ?? statistics?.mspt?.last1m?.median;
+    const tps = statistics?.tps?.last5m ?? statistics?.tps?.last1m;
+    return Boolean(start && end && tps && medianMs) && medianMs! < thresholdMs && includedTicks > (0.9 * tps! * (end! - start!)) / 1000;
 }
 
 /**
@@ -212,4 +221,22 @@ export function hottest(frames: Iterable<SelfSeries>, all: WindowInfo[], limit =
             selfTotal: frame.selfTotal,
             threads: [...frame.threads],
         }));
+}
+
+/**
+ * Players on average over the minutes, or at the end where the minutes do not say.
+ * Minutes that all say 0 beside players at the end come from a version of spark
+ * that did not count them.
+ */
+export function averagePlayers({ metadata, windowStats }: Model): number | null {
+    const counts = Object.values(windowStats).flatMap(({ players }) => players ?? []);
+    const atEnd = metadata.platform_statistics?.player_count ?? null;
+    return counts.some((count) => count > 0) || (counts.length > 0 && !atEnd)
+        ? counts.reduce((sum, count) => sum + count, 0) / counts.length : atEnd;
+}
+
+/** What a server counts every minute, on average over them. Null when none says. */
+export function averageOf({ windowStats }: Model, count: 'entities' | 'chunks'): number | null {
+    const counts = Object.values(windowStats).flatMap((stats) => stats[count] ?? []);
+    return counts.some((each) => each > 0) ? counts.reduce((sum, each) => sum + each, 0) / counts.length : null;
 }

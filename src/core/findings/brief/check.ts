@@ -5,14 +5,12 @@
  * @author Braydon (Rainnny)
  */
 import type { SamplerMetadata } from '../../format/types.ts';
+import { claimLimit, countingError, measuredCost, problemUsual, provablePart, SERVER_USUAL, shareLeft, STRICT, UNSEEN_SAMPLES } from '../../compare/chance.ts';
 import { aggregationMode } from '../../tree/windows.ts';
 import { repeatCommand } from '../capture.ts';
-import type { Check, Cost, DeveloperTask, ProblemKind, SettingAdvice } from '../types.ts';
+import { shortName, stableName } from '../../tree/names.ts';
+import type { Check, Cost, DeveloperTask, Deviation, MethodCheck, PluginCost, ProblemKind, SettingAdvice } from '../types.ts';
 
-/** Two recordings of an unchanged server differ by less than this many standard errors, 19 times in 20. */
-const CHANCE = 2 * Math.SQRT2;
-/** Players never do the same twice, so a smaller part of the row than this proves nothing, however many samples there are. */
-const SMALLEST_CHANGE = 0.1;
 /** Below this percent a row is lost among the others. */
 const SMALLEST_PERCENT = 0.5;
 
@@ -22,9 +20,20 @@ export interface CheckContext {
     seconds: number | null;
     onlyTickThreads: boolean;
     client: boolean;
+    /** On average over the recording, as a comparison counts them. */
     players: number | null;
     /** Whether the server keeps up, by its own measurements. */
     healthy: boolean;
+}
+
+/** What the problems of one group of threads are checked with besides. */
+export interface GroupCheck {
+    /** How many costs of the report a comparison would judge, which share the chance of a false claim. */
+    tested: number;
+    /** A smaller change does not matter, in percent of the group. */
+    smallestPercent: number;
+    /** Whether spark's Java sampler recorded the time, which puts it on the wrong methods of a thread. */
+    misplaced: boolean;
 }
 
 /** What is known about one problem. */
@@ -32,10 +41,11 @@ export interface CheckSubject {
     kind: ProblemKind;
     cost: Cost;
     samples: number | null;
-    /** See Inspector.unevenness. */
-    unevenness: number | null;
+    deviation: Deviation | null;
     settings: SettingAdvice[];
     developer: DeveloperTask | null;
+    /** All costs of the plugin the problem belongs to. Null for other owners. */
+    plugin: PluginCost | null;
 }
 
 const WAITS: ReadonlySet<ProblemKind> = new Set<ProblemKind>(['chunk', 'database', 'network', 'file', 'future']);
@@ -65,33 +75,75 @@ function remaining({ kind, settings, developer }: CheckSubject): { part: number;
     return null;
 }
 
+/** Waits the Java sampler sees for what they are. */
+const CLEAR_WAITS: ReadonlySet<string> = new Set([...WAITS, 'other-wait']);
+
+const SAMPLER = "spark's Java sampler puts time on the wrong methods of a thread. Only whole plugins and waits can be compared with it, so record with the async sampler if the system allows it (Linux or macOS).";
+
+/** The part of a cost that one new recording may still show for the fall to be proven. Null when none would do. */
+function provable({ percent, samples, deviation }: { percent: number; samples: number | null; deviation: Deviation | null }, context: CheckContext, { tested, smallestPercent }: GroupCheck): number | null {
+    const now = measuredCost(1, samples, deviation?.ratePercent ?? null, (context.seconds ?? 0) * 1000);
+    // the new recording can hold a cost or two more to judge
+    const part = provablePart(now, samples, problemUsual(context.client ? null : context.players), claimLimit(tested + 2));
+    return part !== null && percent * (1 - part) >= smallestPercent && 100 * shareLeft(percent / 100, part) >= SMALLEST_PERCENT ? part : null;
+}
+
+/** The check for the plugin's own method the developer is sent to, which a comparison judges on its own. */
+function methodCheck({ kind, cost, developer, plugin }: CheckSubject, context: CheckContext, group: GroupCheck): MethodCheck | null {
+    const waitsFor = kind === 'plugin' ? null : kind;
+    const start = developer?.start && stableName(developer.start.method);
+    const found = plugin?.methods.find((method) => shortName(method.method) === start && (method.waitsFor === waitsFor || (kind === 'plugin' && method.waitsFor !== null)));
+    if (!found) {
+        return null;
+    }
+    const msPerTick = cost.msPerTick === null ? null : (cost.msPerTick * found.percent) / cost.percent;
+    const part = group.misplaced && !CLEAR_WAITS.has(found.waitsFor ?? '') ? null : provable(found, context, group);
+    return {
+        method: found.method,
+        waitsFor: found.waitsFor,
+        now: { percent: found.percent, msPerTick },
+        clearlyBelowPercent: part === null ? null : 100 * shareLeft(found.percent / 100, part),
+        clearlyBelowMsPerTick: part === null || msPerTick === null ? null : msPerTick * part,
+    };
+}
+
+/** Why a comparison never judges this row by itself. Null when it does. */
+function notJudged({ kind, cost, plugin }: CheckSubject, { misplaced }: GroupCheck): string | null {
+    if (misplaced && kind !== 'plugin' && !CLEAR_WAITS.has(kind)) {
+        return SAMPLER;
+    }
+    return kind === 'plugin' && plugin && plugin.percent > cost.percent * 1.05
+        ? 'A comparison counts the waits of this plugin or mod with it, so look at its methods there.' : null;
+}
+
 /** Works out the check for one problem. */
-export function checkFor(subject: CheckSubject, context: CheckContext): Check {
-    const { cost, samples, unevenness } = subject;
+export function checkFor(subject: CheckSubject, context: CheckContext, group: GroupCheck): Check {
+    const { cost } = subject;
     const share = cost.percent / 100;
-    const counting = samples !== null && samples > 0 && share > 0 ? 100 * share * Math.sqrt(Math.max(0, 1 - share) / samples) : null;
-    const known = [counting, unevenness].filter((value) => value !== null);
-    const noise = Math.max(known.length ? CHANCE * Math.max(...known) : cost.percent / 4, cost.percent * SMALLEST_CHANGE, SMALLEST_PERCENT);
-    const below = cost.percent - noise;
+    const never = notJudged(subject, group);
+    const part = never ? null : provable({ percent: cost.percent, samples: subject.samples, deviation: subject.deviation }, context, group);
 
     const left = remaining(subject);
-    const keep = left && (share * left.part) / (1 - share * (1 - left.part));
+    const keep = left && shareLeft(share, left.part);
     const { command, notes } = repeatCommand(context.metadata, context.seconds, context.onlyTickThreads);
     const mode = aggregationMode(context.metadata);
-    // counts of rare events differ by about their square root
-    const enough = mode.kind === 'ticks-over' ? mode.includedTicks - CHANCE * Math.sqrt(mode.includedTicks) : 0;
+    const slow = mode.kind === 'ticks-over' ? mode.includedTicks : 0;
+    const enough = slow > UNSEEN_SAMPLES ? slow * (provablePart({ value: 1, counted: countingError(slow), uneven: null }, slow, SERVER_USUAL, STRICT) ?? 0) : 0;
     const per10Minutes = context.seconds ? 600 / context.seconds : 1;
     return {
         command,
         conditions: [
             context.client ? 'Play in the same place, with the same settings.'
-                : context.players ? `Record with about as many players as now (${context.players}), doing about the same.`
+                : context.players && context.players >= 0.5 ? `Record with about as many players as in this report (${Math.round(context.players)} on average), doing about the same.`
                     : 'Record with about as many players as in this report, doing about the same.',
             'Change one thing at a time.',
             ...notes,
         ],
         now: { percent: cost.percent, msPerTick: cost.msPerTick },
-        clearlyBelowPercent: below >= SMALLEST_PERCENT ? below : null,
+        clearlyBelowPercent: part === null ? null : 100 * shareLeft(share, part),
+        clearlyBelowMsPerTick: part === null || cost.msPerTick === null ? null : cost.msPerTick * part,
+        notJudged: never,
+        method: methodCheck(subject, context, group),
         expected: left && keep !== null ? { percent: keep * 100, msPerTick: cost.msPerTick === null ? null : cost.msPerTick * left.part, when: left.when } : null,
         slowTicks: mode.kind === 'ticks-over' ? {
             overMs: mode.thresholdMs,
@@ -106,13 +158,18 @@ const percent = (value: number): string => `${value.toFixed(value < 10 ? 1 : 0)}
 const milliseconds = (value: number): string => `${value.toFixed(value < 10 ? 2 : 0)} ms`;
 
 /** The target in words, for a row called `title`. */
-export function targetText({ now, clearlyBelowPercent, expected, slowTicks }: Check, title: string): string[] {
+export function targetText({ now, clearlyBelowPercent, clearlyBelowMsPerTick, notJudged: never, method, expected, slowTicks }: Check, title: string): string[] {
     const tick = slowTicks ? 'recorded slow tick' : 'tick';
     const both = (share: number, ms: number | null): string => `${percent(share)}${ms === null ? '' : ` (${milliseconds(ms)} per ${tick})`}`;
     const out = [`The row "${title}" is at ${both(now.percent, now.msPerTick)} now.`];
-    out.push(clearlyBelowPercent === null
-        ? 'It is too small or too uneven for one new recording to prove a change. Compare several, or a longer one.'
-        : `Below ${percent(clearlyBelowPercent)} it has really fallen. Anything above that can be chance.`);
+    out.push(never ?? (clearlyBelowPercent === null
+        ? 'It is too small or too uneven for one new recording to prove a change. Compare several from before the fix with several from after it.'
+        : `With as many players, one new recording proves a fall only below ${both(clearlyBelowPercent, clearlyBelowMsPerTick)}. Anything above that can be chance. Several recordings from before and after the fix can prove a smaller one: see \`compare\`.`));
+    if (method) {
+        out.push(`${shortName(method.method)} alone ${method.waitsFor ? 'waits for' : 'is at'} ${both(method.now.percent, method.now.msPerTick)}. ${method.clearlyBelowPercent === null
+            ? 'One new recording cannot prove a fall of it by itself.'
+            : `A fall of it is proven below ${both(method.clearlyBelowPercent, method.clearlyBelowMsPerTick)}, whatever the rest of the row does.`}`);
+    }
     if (expected) {
         out.push(expected.percent < SMALLEST_PERCENT
             ? `If ${expected.when}, the row all but disappears.`

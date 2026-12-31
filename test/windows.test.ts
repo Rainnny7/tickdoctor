@@ -114,6 +114,10 @@ test('time per tick divides by the ticks the samples actually came from', () => 
     assert.equal(java.whole, 135);
     assert.equal(java.oneWindow, 135);
     assert.deepEqual(aggregationMode(java.model.metadata), { kind: 'ticks-over', thresholdMs: 100, includedTicks: 20 });
+    // meant to keep slow ticks only, but it holds all of them, although most were fast
+    const all = { ...java.model.metadata, start_time: 1000, end_time: 61_000, platform_statistics: { tps: { last1m: 20 }, mspt: { last1m: { median: 25 } } } };
+    const kept = (number_of_included_ticks: number): string => aggregationMode({ ...all, data_aggregator: { ...all.data_aggregator, number_of_included_ticks } }).kind;
+    assert.deepEqual([kept(1200), kept(300)], ['all', 'ticks-over']);
 
     // async counts all 1200 ticks per window but kept 20 overall: 2700 / 20,
     // and no single window can say how many of the 20 were its own

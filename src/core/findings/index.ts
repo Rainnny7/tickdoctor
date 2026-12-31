@@ -12,10 +12,13 @@ import type { Environment } from '../runtime/environment.ts';
 import { targetOf, type Rule, type Setting } from '../rules/index.ts';
 import { NO_SOURCE, type SourceLookup } from '../format/source.ts';
 import { isGameClient, parseThreadLabel, RENDER_THREAD, threadRole, type ThreadRole } from '../classify/threads.ts';
+import { SMALLEST_CHANGE } from '../compare/chance.ts';
 import type { Model, Thread } from '../format/types.ts';
-import { aggregationMode, profileDurationMs } from '../tree/windows.ts';
+import { aggregationMode, averagePlayers, profileDurationMs } from '../tree/windows.ts';
 import { modeFlags, profilerCommand } from './capture.ts';
 import { describeProblems } from './describe.ts';
+import { createInspector } from './inspect.ts';
+import { pluginCosts } from './methods.ts';
 import { buildForest, type Forest } from './forest.ts';
 import { createFrameTable, type FrameTable } from './frames.ts';
 import { openSettings } from './settings/files.ts';
@@ -297,12 +300,14 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     const seconds = durationMs ? durationMs / 1000 : null;
     const platform = metadata.platform_metadata;
     // the ticks of a game client say nothing about how smoothly it draws
-    const check = { metadata, seconds, onlyTickThreads: model.threads.every((thread) => threadRole(thread) === 'tick'), client, players, healthy: keepsUp && !client };
+    const check = { metadata, seconds, onlyTickThreads: model.threads.every((thread) => threadRole(thread) === 'tick'), client, players: averagePlayers(model), healthy: keepsUp && !client };
     let suspect: Suspect | null = null;
     let slowdown: Slowdown | null = null;
     let capacity: PlayerCapacity | null = null;
+    const busyThreads = (group: ThreadGroup, forest: Forest): number | null =>
+        (measure === 'time' && durationMs ? (group.role === 'tick' ? forest.total : forest.working) / durationMs : null);
     const describe = async ({ group, forest }: (typeof built)[number], limit: number): Promise<ProblemGroup> => {
-        const { picks, unexplained, leftovers, sparkCost } = pickProblems(forest, table, limit, load && holdUpOf(group.role, load));
+        const { picks, unexplained, leftovers, sparkCost, unlisted, ownership } = pickProblems(forest, table, limit, load && holdUpOf(group.role, load));
         const share = (cost: number): number => (forest.total > 0 ? (cost / forest.total) * 100 : 0);
         const notes: string[] = [];
         if (share(sparkCost) >= 1 && !picks.some((pick) => pick.key.toLowerCase() === 'plugin:spark')) {
@@ -335,11 +340,24 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
             const single = group.threadCount === 1;
             notes.push(`${single ? 'This thread runs' : 'These threads run'} beside the tick and ${single ? 'does' : 'do'} not slow it directly, unless the machine runs out of processor time.`);
         }
+        const perTick = measure !== 'allocation' && ticks !== null && !mismatch;
+        // how many ticks of a minute were kept is not known when only slow ones were
+        const lengths = mode.kind === 'ticks-over' ? [] : model.windows.map((id) => model.windowStats[String(id)]?.[perTick ? 'ticks' : 'duration'] ?? 0);
+        const inspector = createInspector(forest, table, model.windowCount, samplesPerCost, lengths);
+        const plugins = pluginCosts(forest, table, ownership, inspector, samplesPerCost);
+        const smallest = measure === 'allocation' ? forest.total * 0.01 : perTick ? SMALLEST_CHANGE.msPerTick * ticks : SMALLEST_CHANGE.msPerSecond * (seconds ?? 0);
+        const costs = [...picks.filter(({ kind, plugin }) => plugin < 0 || kind === 'lock').map(({ cost }) => cost),
+            ...plugins.flatMap(({ percent, methods }) => [percent, ...methods.map((method) => method.percent)]).map((percent) => (percent / 100) * forest.total)];
         const problems = await describeProblems(picks, {
-            forest, table, measure, samplesPerCost, rules,
+            plugins,
+            groupCheck: {
+                tested: Math.max(1, costs.filter((cost) => cost >= smallest).length) * (1 + heavy.length),
+                smallestPercent: share(smallest),
+                misplaced: measure === 'time' && metadata.sampler_engine === 'JAVA',
+            },
+            forest, table, measure, samplesPerCost, rules, inspector,
             ticks: mismatch ? null : ticks,
             seconds,
-            windowCount: model.windowCount,
             javaEngine: metadata.sampler_engine === 'JAVA',
             onTick: isTick,
             addon: mods ? 'mod' : 'plugin',
@@ -375,9 +393,12 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
             total: forest.total,
             slowTicksOverMs: mode.kind === 'ticks-over' ? mode.thresholdMs : null,
             samples: samplesPerCost > 0 ? Math.round(forest.total * samplesPerCost) : null,
-            averageBusyThreads: measure === 'time' && durationMs ? (isTick ? forest.total : forest.working) / durationMs : null,
+            averageBusyThreads: busyThreads(group, forest),
             problems,
             unexplained: { percent: share(unexplained), largest: leftovers.map(({ name, cost }) => ({ name, percent: share(cost) })) },
+            unlisted: unlisted.map(({ key, cost, within }) => ({ id: key, percent: share(cost), within: within.map((part) => ({ problem: part.pick, percent: share(part.cost) })) })),
+            plugins,
+            msPerTick: perTick ? forest.total / ticks : null,
             notes,
         };
         input.onGroup?.(found, { forest, table, picks });
@@ -415,7 +436,7 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     if (groups.length > 0 && groups.every((group) => group.role === 'tick') && measure === 'time') {
         limits.push('Only the tick was recorded or selected, so other threads are not judged. Add --thread * to the command to include them.');
     }
-    return { measure, verdict, suspect, slowdown, capacity, crowds, answerable, main: mainGroup, others, machine: findMachineCauses(model, environment, verdict), limits };
+    return { measure, verdict, suspect, slowdown, capacity, crowds, answerable, recorded: main && { total: main.forest.total, averageBusyThreads: busyThreads(main.group, main.forest) }, main: mainGroup, others, machine: findMachineCauses(model, environment, verdict), limits };
 }
 
 /** The problem a person or an agent asks for: by its number in the main list, its id, or `group/id`. */

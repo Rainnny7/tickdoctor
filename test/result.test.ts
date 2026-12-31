@@ -44,7 +44,7 @@ async function open(report: RawReport): Promise<{ result: ReportResult; pathsOf:
     const lookup = sourceLookup(CONFIG, new Map());
     const findings = await findProblems(input);
     const result = profileResult({
-        model, rules, findings,
+        model, rules, findings, digest: 'test',
         state: stateOf(model, findings, settings),
         ...(model.mode === 'ALLOCATION' ? { allocation: await analyseAllocations(model, lookup, classifier) } : { analysis: await analyse(model, CONFIG, lookup) }),
     });
@@ -96,7 +96,7 @@ test('the result of every kind of report follows the schema', async () => {
     const entries = [{ order: 1, instances: 10, size: 2000, type: 'com.shop.Price' }];
     const heap = safeReport(decode(encode('spark.HeapData', { metadata: { generated_time: 1_000_000 }, entries }), 'heap'));
     assert.ok(heap.type === 'heap');
-    const result = heapResult(heap.data, analyseHeap(heap.data, buildClassifier(CONFIG)));
+    const result = heapResult(heap.data, analyseHeap(heap.data, buildClassifier(CONFIG)), { digest: 'test' });
     assert.ok(validate(result), JSON.stringify(validate.errors));
     assert.deepEqual([result.report.kind, result.heap!.types[0]!.bytes], ['heap', 2000]);
 });

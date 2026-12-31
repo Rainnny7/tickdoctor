@@ -8,8 +8,9 @@
  * @author Braydon (Rainnny)
  */
 import { openSettings } from '../findings/settings/files.ts';
+import { knownSettings, type SettingsContext } from '../findings/settings/advice.ts';
 import { worthChecking } from '../findings/settings/worth.ts';
-import type { FindingsResult, SettingAdvice } from '../findings/types.ts';
+import type { FindingsResult, KnownSetting, SettingAdvice } from '../findings/types.ts';
 import type { Model } from '../format/types.ts';
 import { findOverlaps, type Overlap, type OverlapGroup } from '../plugins/overlaps.ts';
 import { targetOf, type Setting } from '../rules/index.ts';
@@ -21,6 +22,8 @@ export interface ServerState {
     worthChecking: SettingAdvice[];
     /** Installed plugins or mods that do the same job. */
     overlaps: Overlap[];
+    /** Every setting of the catalogue that the report has a value for. */
+    knownSettings: KnownSetting[];
 }
 
 /** The catalogues, and the settings files of the report as spark wrote them. */
@@ -48,14 +51,16 @@ export function stateOf(model: Model, findings: FindingsResult, settings: StateS
     // one freeze says nothing about the settings, and an unknown verdict shows no problem
     const slow = verdict.level === 'overloaded' || (verdict.level === 'spikes' && verdict.pattern?.kind !== 'once');
     const named = new Set([findings.main, ...findings.others].flatMap((group) => group?.problems ?? []).flatMap((problem) => problem.settings.map(({ id }) => id)));
+    const context: SettingsContext = {
+        catalogue: settings.catalogue,
+        files: openSettings(settings.files),
+        gameRules: model.metadata.platform_statistics?.world?.game_rules ?? [],
+        target,
+        healthy: false,
+    };
     return {
-        worthChecking: slow && !isGameClient(model) ? worthChecking({
-            catalogue: settings.catalogue,
-            files: openSettings(settings.files),
-            gameRules: model.metadata.platform_statistics?.world?.game_rules ?? [],
-            target,
-            healthy: false,
-        }, named) : [],
+        worthChecking: slow && !isGameClient(model) ? worthChecking(context, named) : [],
+        knownSettings: knownSettings(context),
         overlaps: findOverlaps(settings.overlapGroups, model.metadata.sources, target.platform, measuredPlugins(findings)),
     };
 }

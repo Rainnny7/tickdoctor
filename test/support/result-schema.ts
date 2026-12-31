@@ -55,6 +55,9 @@ export async function resultSchema(): Promise<string> {
         if (typescript.isArrayTypeNode(node)) {
             return { type: 'array', items: schemaOf(node.elementType) };
         }
+        if (typescript.isTypeReferenceNode(node) && node.typeName.getText() === 'Array' && node.typeArguments?.length === 1) {
+            return { type: 'array', items: schemaOf(node.typeArguments[0]!) };
+        }
         if (typescript.isTypeReferenceNode(node) && !node.typeArguments) {
             return { $ref: `#/$defs/${node.typeName.getText()}` };
         }

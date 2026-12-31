@@ -11,6 +11,7 @@ import type { Model } from '../format/types.ts';
 import { aggregationMode } from '../tree/windows.ts';
 import { profilerCommand } from './capture.ts';
 import { highest } from './extremes.ts';
+import { standardError } from './inspect.ts';
 import type { ProxyLoad } from './proxy/load.ts';
 import { judgeProxy } from './proxy/verdict.ts';
 import { spikePattern } from './spikes.ts';
@@ -44,15 +45,17 @@ function readNumbers(model: Model, environment: Environment | null): TickNumbers
     const targetTps = known(environment?.tps?.target) ?? DEFAULT_TPS;
     const mspt = environment?.mspt ?? null;
     const slowest = windowValues((window) => window.mspt_max);
+    const medians = windowValues((window) => window.mspt_median);
     return {
         tps1m: known(environment?.tps?.last1m),
         tps5m: known(environment?.tps?.last5m) ?? median(windowValues((window) => window.tps)),
         targetTps,
-        medianMs: known(mspt?.median) ?? median(windowValues((window) => window.mspt_median)),
+        medianMs: known(mspt?.median) ?? median(medians),
         p95Ms: known(mspt?.p95),
         maxMs: known(mspt?.max) ?? (slowest.length ? highest(slowest) : null),
         idealMs: known(mspt?.ideal) ?? 1000 / targetTps,
         worstWindowMs: slowest.length ? highest(slowest) : null,
+        medianDeviationMs: standardError(medians),
     };
 }
 

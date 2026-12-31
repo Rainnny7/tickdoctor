@@ -8,7 +8,7 @@
  * @author Braydon (Rainnny)
  */
 import { findSetting, type Setting, type SettingPlace, type Target } from '../../rules/index.ts';
-import type { SettingAdvice, SettingValue } from '../types.ts';
+import type { KnownSetting, SettingAdvice, SettingValue } from '../types.ts';
 import { dialOf, type Dial, type SettingUse } from './dials.ts';
 import { plainValue, type SettingsFiles, type WorldValue } from './files.ts';
 import { GAME_RULES, readGameRule, type GameRules } from './rules.ts';
@@ -53,8 +53,27 @@ export function adviseSettings(uses: SettingUse, percent: number, context: Setti
     return [...main, ...also].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
 }
 
+/** A setting with its values in force: that of all worlds first, then those of worlds that differ. */
+interface Values {
+    setting: Setting;
+    place: SettingPlace;
+    values: InForce[];
+}
+
 /** What one setting is set to: for all worlds first, then for those that differ. */
 export function adviseOne(id: string, percent: number, context: SettingsContext): SettingAdvice[] {
+    const read = valuesOf(id, context);
+    return Array.isArray(read) ? read : judgeAll(read.setting, read.place, dialOf(id), read.values, percent, context);
+}
+
+/** Every setting of the catalogue that the report has a value for, at the default or not. */
+export const knownSettings = (context: SettingsContext): KnownSetting[] => [...context.catalogue.keys()].flatMap((id) => {
+    const read = valuesOf(id, context);
+    return Array.isArray(read) ? [] : read.values.flatMap(({ world, key, value }) => (value === null ? [] : [{ id, world, key, now: value }]));
+});
+
+/** The values in force of one setting, or the advice that says why there are none. */
+function valuesOf(id: string, context: SettingsContext): Values | SettingAdvice[] {
     const { catalogue, files, target } = context;
     const lookup = findSetting(catalogue, id, target);
     if (!lookup.place) {
@@ -63,7 +82,7 @@ export function adviseOne(id: string, percent: number, context: SettingsContext)
     }
     const { setting, place } = lookup;
     if (place.file === GAME_RULES) {
-        return adviseGameRule(setting, place, percent, context);
+        return gameRuleValues(setting, place, context);
     }
     if (!files.any) {
         return [notChecked(setting, id, place, 'the report holds no settings files')];
@@ -90,17 +109,17 @@ export function adviseOne(id: string, percent: number, context: SettingsContext)
         return [notChecked(setting, id, place, reason)];
     }
     const different = worlds.filter((world) => world.value !== null && world.value !== 'default' && world.value !== shared.value);
-    return judgeAll(setting, place, dial, [shared, ...different], percent, context);
+    return { setting, place, values: [shared, ...different] };
 }
 
 /** A game rule is compared with the default that the server itself names, since mods and forks change them. */
-function adviseGameRule(setting: Setting, place: SettingPlace, percent: number, context: SettingsContext): SettingAdvice[] {
+function gameRuleValues(setting: Setting, place: SettingPlace, context: SettingsContext): Values | SettingAdvice[] {
     const rule = readGameRule(context.gameRules, place.path);
     if (typeof rule === 'string') {
         return [notChecked(setting, setting.id, place, rule)];
     }
     const inForce = [{ world: null, value: rule.shared }, ...rule.worlds].map((entry): InForce => ({ ...entry, file: place.file, key: place.path, note: null }));
-    return judgeAll(setting, { ...place, default: rule.usual }, dialOf(setting.id), inForce, percent, context);
+    return { setting, place: { ...place, default: rule.usual }, values: inForce };
 }
 
 function judgeAll(setting: Setting, place: SettingPlace, dial: Dial | null, values: InForce[], percent: number, context: SettingsContext): SettingAdvice[] {

@@ -116,6 +116,7 @@ export function judgeHealth(data: HealthData, settings: StateSettings): HealthRe
             message: 'A health report cannot say which code, plugin or mod is slow: it holds the figures of the server and no recording of what ran.',
             capture: nextRecording(metadata, judged),
         },
+        recorded: null,
         main: null,
         others: [],
         machine: findMachineCauses(model, environment, verdict),

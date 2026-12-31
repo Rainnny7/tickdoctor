@@ -31,7 +31,7 @@ export const MACHINE_FULL = 0.95;
 /** Judgement: this much of the machine used by others is worth telling. */
 const OTHERS_SHARE = 0.25;
 
-const NO_TICKS: VerdictNumbers = { tps1m: null, tps5m: null, targetTps: null, medianMs: null, p95Ms: null, maxMs: null, idealMs: null, worstWindowMs: null };
+const NO_TICKS: VerdictNumbers = { tps1m: null, tps5m: null, targetTps: null, medianMs: null, p95Ms: null, maxMs: null, idealMs: null, worstWindowMs: null, medianDeviationMs: null };
 
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;

@@ -27,6 +27,12 @@ export interface ReportResult {
     format: 'spark-reader';
     /** Goes up when a field is removed or changes its meaning. */
     version: 1;
+    /**
+     * A short hash of the code and rules that judged the report, and of the user's own packages when a config names some.
+     * Results with different ones cannot be compared, since another state of spark-reader can judge the same report
+     * differently. Null for one saved before this was noted.
+     */
+    analysis: string | null;
     report: ReportInfo;
     /** The verdict and what to fix. Null for a heap summary. */
     findings: Findings | null;
@@ -51,6 +57,8 @@ export interface ReportResult {
      * cost, so none of it is proven. Settings that a problem names are not repeated.
      */
     worthChecking: SettingAdvice[];
+    /** The known settings and game rules of the server with their values, those at their default too. Null for a heap summary, and when the report holds none. */
+    knownSettings: KnownSetting[] | null;
     /** Installed plugins or mods that do the same job, which is worth a look and no proof of a cost. */
     overlaps: Overlap[];
     /** Newer versions of the plugins or mods. Null unless `--check-updates` asked for the lookup. */
@@ -74,6 +82,14 @@ export interface ReportInfo {
     ticks: number | null;
     /** Set when only ticks longer than this were recorded. */
     slowTicksOverMs: number | null;
+    /** How many of those there were, which can be none. Null in every other recording. */
+    slowTicks: number | null;
+    /** Players on average over the minutes of the recording, or when the report was made if the minutes do not say. */
+    players: number | null;
+    /** Entities on average over the minutes of the recording. Null when the minutes do not say. */
+    entities: number | null;
+    /** Loaded chunks, in the same way. */
+    chunks: number | null;
     platform: Platform | null;
     /** Installed plugins or mods, by name. */
     plugins: Plugin[];
@@ -105,6 +121,8 @@ export interface Findings {
     /** Null for short recordings, servers nobody was on, and where several threads tick. */
     capacity: PlayerCapacity | null;
     answerable: Answerable;
+    /** How much was recorded on the threads of `main`. It is also there when that was too little to list anything. */
+    recorded: RecordedAmount | null;
     /** The threads that decide the tick, or the busiest ones where nothing ticks. */
     main: ProblemGroup | null;
     /** Other threads with a heavy load of their own. */
@@ -113,6 +131,12 @@ export interface Findings {
     machine: MachineCause[];
     /** What this report cannot prove. */
     limits: Prose[];
+}
+
+export interface RecordedAmount {
+    /** Busy ms, bytes, or ms of waiting for locks. */
+    total: number;
+    averageBusyThreads: number | null;
 }
 
 /** A cause that is not in the findings was either looked for in vain, or could not be looked for. */
@@ -185,6 +209,8 @@ export interface VerdictNumbers {
     idealMs: number | null;
     /** The slowest tick in any minute of the recording. */
     worstWindowMs: number | null;
+    /** Standard error of `medianMs`, from how much it differs between the minutes. */
+    medianDeviationMs: number | null;
 }
 
 export interface SpikePattern {
@@ -296,7 +322,56 @@ export interface ProblemGroup {
     /** What to fix first comes first. */
     problems: Problem[];
     unexplained: Unexplained;
+    /** Costs that were too small for `problems`, came after the last one, or are told as part of one. Down to 0.1 percent, at most 100. */
+    unlisted: UnlistedCost[];
+    /**
+     * What every plugin or mod costs here, whichever problems tell it, the largest first. Down to 0.1 percent, at most 100.
+     * Queueing for a lock and spark itself are left out. Empty in results that were saved before this was noted.
+     */
+    plugins: PluginCost[];
+    /** All of the group per tick. Null where that cannot be said. */
+    msPerTick: number | null;
     notes: Prose[];
+}
+
+/** All of one plugin: its own work, the server work it triggers and its waits. */
+export interface PluginCost {
+    /** The `id` of its problem when that is listed. */
+    id: ReportText;
+    /** Percent of the group's total. */
+    percent: number;
+    samples: number | null;
+    deviation: Deviation | null;
+    /** The largest first. Down to 0.1 percent of the group, at most 30. */
+    methods: MethodCost[];
+}
+
+/** What one of the plugin's own methods costs, itself or by what it called outside the plugin. */
+export interface MethodCost {
+    /** With its package. */
+    method: ReportText;
+    /** What it waits for. Null for work. A method that does both is there twice. */
+    waitsFor: 'chunk' | 'future' | 'database' | 'network' | 'file' | 'other-wait' | 'unclear-wait' | null;
+    /** Percent of the group's total. */
+    percent: number;
+    samples: number | null;
+    deviation: Deviation | null;
+}
+
+/** What became of a cost that is not in the list, so that one that fell out of it is not taken for gone. */
+export interface UnlistedCost {
+    /** The `id` it has when it is listed. */
+    id: ReportText;
+    /** Percent of the group's total. */
+    percent: number;
+    /** The listed problems whose cost holds it. */
+    within: UnlistedPart[];
+}
+
+export interface UnlistedPart {
+    problem: ReportText;
+    /** Percent of the group's total. */
+    percent: number;
 }
 
 /** The cost that no problem of the group covers. */
@@ -380,6 +455,16 @@ export interface Evidence {
     /** Percent that ran while the server waited for its next tick. */
     betweenTicksPercent: number | null;
     minutes: MinutesPresent | null;
+    /** How far chance within this recording can move the cost. Null with fewer than two minutes of enough data. */
+    deviation: Deviation | null;
+}
+
+/** Standard errors, from how much a cost differs between the minutes. Two recordings differ by more than their minutes do. */
+export interface Deviation {
+    /** Of the share, in points of percent. */
+    percent: number;
+    /** Of the cost per tick, or per second where there are no ticks, in percent of that cost. */
+    ratePercent: number;
 }
 
 export interface Part {
@@ -443,6 +528,16 @@ export interface SettingAdvice {
     source: string | null;
 }
 
+/** The value of one setting, whether or not a problem names it. */
+export interface KnownSetting {
+    id: string;
+    /** The world this value is for. Null for all worlds without one of their own. */
+    world: ReportText | null;
+    key: ReportText | null;
+    /** A number, a switch or one short word. */
+    now: ReportText | number | boolean;
+}
+
 export interface ForkSetting {
     file: ReportText;
     key: ReportText;
@@ -479,14 +574,30 @@ export interface Check {
     /** What to keep alike, and what the command cannot repeat. */
     conditions: Prose[];
     now: Level;
-    /** Only a share below this is more than chance. Null when the problem is too small or uneven to tell. */
+    /** In one new recording only a share below this is more than chance. Null when the problem is too small or uneven to tell. */
     clearlyBelowPercent: number | null;
+    /** The same as a cost per tick. */
+    clearlyBelowMsPerTick: number | null;
+    /** Why a comparison never judges this problem by itself. Null when it does. */
+    notJudged: Prose | null;
+    /** The same limits for the plugin's own method that the developer is sent to. A comparison judges it on its own. */
+    method: MethodCheck | null;
     /** What is left when one named thing is fixed and the rest stays unchanged. Never a promise. */
     expected: ExpectedLevel | null;
     /** For recordings of slow ticks only. */
     slowTicks: SlowTickCount | null;
     /** The server keeps up, so nothing has to be done. */
     optional: boolean;
+}
+
+export interface MethodCheck {
+    /** With its package. */
+    method: ReportText;
+    /** What it waits for. Null for work. */
+    waitsFor: 'chunk' | 'future' | 'database' | 'network' | 'file' | 'other-wait' | 'unclear-wait' | null;
+    now: Level;
+    clearlyBelowPercent: number | null;
+    clearlyBelowMsPerTick: number | null;
 }
 
 export interface Level {
@@ -1006,4 +1117,222 @@ export interface PathsAnswer {
     /** The report recorded only waiting for locks, so it cannot show who holds one. */
     onlyWaiting: boolean;
     paths: CallPaths;
+}
+
+/** One difference in how the server was set up. */
+export interface Change {
+    what: 'server-software' | 'server-version' | 'minecraft-version' | 'processor' | 'processor-threads' | 'java-version' | 'collector' | 'maximum-heap' | 'memory-flag' | 'plugin' | 'setting';
+    /** 'added' and 'removed' are only said of plugins and memory flags. */
+    kind: 'added' | 'removed' | 'changed';
+    /** The plugin or mod, the memory flag, or the key of a setting or game rule. Null otherwise. */
+    name: ReportText | null;
+    /** The id of the setting or game rule in the catalogue of spark-reader. */
+    setting: string | null;
+    /** The world of a setting. Null for all worlds without a value of their own. */
+    world: ReportText | null;
+    /** The old value: a version for a plugin, bytes for the maximum heap, the whole flag for a memory flag. Null when there was none or it is not listed. */
+    before: ReportText | number | boolean | null;
+    after: ReportText | number | boolean | null;
+    /** Whether the new version of a plugin is the newer one. Null when that cannot be told, and for everything else. */
+    newer: boolean | null;
+}
+
+/** Reports from before a fix against reports from after it: the answer of `compare` and of the MCP tool `compare_reports`. */
+export interface Comparison {
+    format: 'spark-reader';
+    version: 1;
+    /** Why nothing was judged. Empty when the reports can be compared. */
+    refused: string[];
+    /** In the order they were recorded. */
+    before: ComparedReport[];
+    after: ComparedReport[];
+    /** Null when the comparison was refused. */
+    load: LoadChange | null;
+    /** The server as a whole. Null when the comparison was refused. */
+    server: ServerChange | null;
+    /** The largest first. Costs that belong to no single problem are left out. */
+    problems: ProblemChange[];
+    /** What was set up differently, between the last recording before and the first one after. It stands beside what got better or worse and proves no cause. */
+    changes: Change[];
+    /** What this comparison cannot prove. */
+    limits: string[];
+    /** What to record to learn more. Null when nothing is open. */
+    next: NextRecording | null;
+}
+
+/** The figures of one report. */
+export interface ComparedReport {
+    startedAt: string | null;
+    durationMs: number | null;
+    players: number | null;
+    entities: number | null;
+    chunks: number | null;
+    tps: number | null;
+    medianMs: number | null;
+    p95Ms: number | null;
+}
+
+/** Averages of each side. Null where a report does not say. */
+export interface BeforeAfter {
+    before: number | null;
+    after: number | null;
+}
+
+export interface LoadChange {
+    /**
+     * 'different': player counts are too far apart to judge costs that depend on players. 'unknown': a report does not say
+     * how many there were. 'starting': only some of the recordings began right after the server started. 'not-needed': a
+     * game client.
+     */
+    status: 'alike' | 'different' | 'unknown' | 'starting' | 'not-needed';
+    players: BeforeAfter;
+    /** They never rule out a judgement, since fewer of them can be the fix itself. */
+    entities: BeforeAfter;
+    /** Loaded ones. */
+    chunks: BeforeAfter;
+}
+
+export interface ServerChange {
+    /** 'better' and 'worse' are only said of more than chance, and 'unchanged' only when a change that matters is very unlikely. */
+    status: 'better' | 'worse' | 'unchanged' | 'cannot-tell';
+    /** The figure that was judged. Null when the reports have none in common. */
+    judgedBy: 'median-tick' | 'slow-ticks' | 'busy-threads' | null;
+    text: string;
+    tps: BeforeAfter;
+    medianMs: BeforeAfter;
+    p95Ms: BeforeAfter;
+    /** For recordings of slow ticks only. */
+    slowTicksPer10Minutes: BeforeAfter;
+    /** Threads kept busy on average, where there is no tick time: Folia, proxies and clients. */
+    busyThreads: BeforeAfter;
+    /** For lock reports only: how long threads waited for locks. */
+    lockWaitMsPerSecond: BeforeAfter;
+}
+
+/**
+ * What became of one problem. A plugin or mod is one entry with all it costs, its waits too, and `methods` says what
+ * became of the parts. A method can be 'fixed' while nothing can be told about the plugin as a whole.
+ */
+export interface ProblemChange {
+    /** The `id` of the problem in the reports. A plugin's waits have ids of their own there, and stand under the plugin here. */
+    id: ReportText;
+    title: Prose;
+    /**
+     * 'fixed': a tenth of it is left at most. 'new': the reverse. 'better' and 'worse': more than chance. 'unchanged':
+     * a change that matters is very unlikely. 'cannot-tell': see `reason`.
+     */
+    status: 'fixed' | 'better' | 'worse' | 'new' | 'unchanged' | 'cannot-tell';
+    /**
+     * Why it cannot be told. 'load': see the status of `load`. 'chance': the server differs by as
+     * much by itself. 'share-disagrees': other costs moved along with it, or its share did not. 'not-found': one side
+     * does not list it, which does not prove it was gone. 'small': too small to matter on both sides. 'sampler': spark's
+     * Java sampler puts time on the wrong methods, so work that is not a whole plugin is not judged. 'fewer-slow-ticks':
+     * its cost per slow tick moved, but only because other ticks were recorded. Null otherwise.
+     */
+    reason: 'load' | 'chance' | 'share-disagrees' | 'not-found' | 'small' | 'sampler' | 'fewer-slow-ticks' | null;
+    text: string;
+    /** Percent of the group's total. Null where the side does not list it. */
+    percent: BeforeAfter;
+    cost: BeforeAfter;
+    unit: 'ms per tick' | 'ms per second' | 'MB per second';
+    /** With as many recordings as here, only a cost below this would have been a proven fall. Null when none would. */
+    clearlyBelow: number | null;
+    /** How many recordings on each side would prove a change this large, if it stays the same. Null when more than 10, or when that is not what is missing. */
+    recordingsNeeded: number | null;
+    /** The methods of a plugin or mod that cost enough to matter, the largest first. Empty for everything else. */
+    methods: MethodChange[];
+}
+
+/** The part of a plugin's cost that comes from one of its own methods. The fields mean the same as those of the plugin. */
+export interface MethodChange {
+    /** With its package. Null for all waits of this kind together, where several methods wait. */
+    method: ReportText | null;
+    /** What it waits for. Null for work. */
+    waitsFor: 'chunk' | 'future' | 'database' | 'network' | 'file' | 'other-wait' | 'unclear-wait' | null;
+    status: 'fixed' | 'better' | 'worse' | 'new' | 'unchanged' | 'cannot-tell';
+    reason: 'load' | 'chance' | 'share-disagrees' | 'not-found' | 'small' | 'sampler' | 'fewer-slow-ticks' | null;
+    text: string;
+    percent: BeforeAfter;
+    cost: BeforeAfter;
+    clearlyBelow: number | null;
+    recordingsNeeded: number | null;
+}
+
+export interface NextRecording {
+    why: string;
+    /** Null when there is no command for it. It can hold thread patterns of the report. */
+    command: Prose | null;
+}
+
+/** The saved results on this computer: the answer of `history` and of the MCP tool `server_history`. */
+export interface HistoryAnswer {
+    format: 'spark-reader';
+    version: 1;
+    /** Every server with saved results, or only the one that was asked for. */
+    servers: SavedServer[];
+    /** How that one server developed. Null for the list of servers. */
+    trend: Trend | null;
+    /** Files that could not be read, and why. */
+    skipped: Prose[];
+}
+
+export interface SavedServer {
+    /** The name its owner chose. A saved result is named `saved:<server>/<id>` where a report is asked for. */
+    server: string;
+    /** How many results could be read. */
+    results: number;
+    /** When the earliest and the latest recording began. */
+    first: string | null;
+    last: string | null;
+}
+
+/** Figures and changes side by side. Nothing here says that something got better or worse, or why. */
+export interface Trend {
+    /** The oldest first. */
+    points: TrendPoint[];
+    /** What lies between neighbours: one less than there are points. */
+    steps: TrendStep[];
+    /** The problems that matter most. */
+    series: ProblemSeries[];
+    /** Why figures may not be read as a trend. */
+    notes: string[];
+    /** Older reports that were left out of the above. */
+    olderCount: number;
+}
+
+/** One saved report. */
+export interface TrendPoint {
+    id: string;
+    /** When the recording began. */
+    time: string | null;
+    kind: 'time' | 'lock-wait' | 'allocation' | 'heap' | 'health' | 'unknown';
+    /** The average over the minutes of the recording, or the count at its end. */
+    players: number | null;
+    medianMs: number | null;
+    p95Ms: number | null;
+    tps: number | null;
+    level: 'healthy' | 'problem' | 'spikes' | 'overloaded' | 'unknown' | null;
+}
+
+/** What lies between a report and the one before it. */
+export interface TrendStep {
+    from: string;
+    to: string;
+    changes: Change[];
+    /** How many more there are than `changes` lists. */
+    moreChanges: number;
+    /** spark-reader itself changed, or may have, so it may judge the two differently. */
+    analysisChanged: boolean;
+}
+
+/** One problem over the reports of one kind of recording. */
+export interface ProblemSeries {
+    id: ReportText;
+    title: Prose;
+    kind: 'time' | 'lock-wait' | 'allocation' | 'heap' | 'health' | 'unknown';
+    /** Set for recordings of only the ticks over this many ms, whose costs are per slow tick. */
+    slowTicksOverMs: number | null;
+    unit: 'ms per tick' | 'MB per tick' | 'percent';
+    /** One for each point. Null where the report is of another kind or does not list the problem, which is not the same as no cost. */
+    values: Array<number | null>;
 }

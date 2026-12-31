@@ -17,10 +17,13 @@ import { load, parseTarget } from './fetch.ts';
 import { recommendFlags } from '../core/runtime/flags.ts';
 import { analyseHeap } from '../core/details/heap.ts';
 import { histogramFromHprof, isHprof } from '../hprof/hprof.ts';
+import { analysisDigest } from '../history/digest.ts';
+import { checkServerName, isReference } from '../history/store.ts';
 import { readOverlapGroups } from '../plugins/overlaps.ts';
 import { checkUpdates } from '../plugins/updates.ts';
 import { renderFlags } from './flags.ts';
 import { renderHealth } from './health.ts';
+import { runHistory, saveReport } from './history.ts';
 import { renderAllocation, renderHeap, renderSampler, renderScan } from './report.ts';
 import { renderUpdates } from './state.ts';
 import { selectRules, targetOf, type RulePack } from '../core/rules/index.ts';
@@ -37,6 +40,17 @@ const USAGE = `
 spark-reader · read a spark report from any Minecraft server or proxy
 
   node src/cli/cli.ts <code|url|file> [options]
+
+  node src/cli/cli.ts compare <before> <after>
+                                say whether a fix worked, going by reports from before and
+                                after it. Several on each side can prove smaller changes:
+                                compare --before a --before b --after c --after d
+                                Each can also be a result from --json, or a saved one as
+                                saved:<server>/<id>
+
+  node src/cli/cli.ts history [server]
+                                results saved with --save: how a server developed and what
+                                changed when. history --help lists the rest
 
   node src/cli/cli.ts mcp       serve reports to an AI agent over MCP (stdio)
 
@@ -83,6 +97,8 @@ Options:
                     people, addresses, disk paths, startup arguments or server configs.
                     It does hold world names and coordinates of crowded places.
                     See docs/result.md
+  --save <server>   also keep the JSON result on this computer, under a name you choose for
+                    the server. See docs/history.md
   --include-private for your own eyes: adds the report's code and comment and all
                     startup arguments, and does not mask thread names
   --config <path>   codebase config. Resolution order: --config, then
@@ -121,9 +137,15 @@ async function loadConfig(explicit?: string): Promise<{ config: Config; path: st
     }
 }
 
-const print = (result: ReportResult): void => {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-};
+/** Options whose output is not the whole result in its safe form, which is all that a history keeps. */
+const NOT_SAVED = [
+    ['thread', 'the result would hold only some of the threads'],
+    ['tick-threads', 'the result would hold only some of the threads'],
+    ['include-private', 'the result would hold private data and unmasked thread names'],
+    ['explain', 'it prints one problem and not the result'],
+    ['flags', 'it prints only advice on flags and not the result'],
+    ['scan', 'it reads source code and no report'],
+] as const;
 
 /** Looks for newer versions. Only for `--check-updates`, because it sends the names of the plugins away. */
 async function lookUpUpdates(model: Model): Promise<PluginUpdate[]> {
@@ -142,6 +164,16 @@ function reportAdded(packs: RulePack[]): void {
 }
 
 async function main(): Promise<void> {
+    if (process.argv[2] === 'compare') {
+        const { runCompare } = await import('./compare.ts');
+        process.stdout.write(`${await runCompare(process.argv.slice(3))}\n`);
+        return;
+    }
+    if (process.argv[2] === 'history') {
+        process.stdout.write(`${await runHistory(process.argv.slice(3))}\n`);
+        return;
+    }
+
     const { values, positionals } = parseArgs({
         allowPositionals: true,
         options: {
@@ -163,6 +195,7 @@ async function main(): Promise<void> {
             stacks: { type: 'boolean', default: false },
             json: { type: 'boolean', default: false },
             'include-private': { type: 'boolean', default: false },
+            save: { type: 'string' },
             config: { type: 'string' },
             'refresh-index': { type: 'boolean', default: false },
             help: { type: 'boolean', default: false },
@@ -173,6 +206,19 @@ async function main(): Promise<void> {
         const { serve } = await import('../mcp/server.ts');
         await serve();
         return;
+    }
+
+    if (values.save !== undefined) {
+        // before anything is fetched, so that no wait ends in a refusal
+        checkServerName(values.save);
+        const given = { ...values, scan: values.scan || positionals[0] === 'scan' };
+        const refused = NOT_SAVED.find(([option]) => given[option] !== undefined && given[option] !== false);
+        if (refused) {
+            throw new Error(`--save cannot be used with ${refused[0] === 'scan' ? 'scan' : `--${refused[0]}`}: ${refused[1]}`);
+        }
+    }
+    if (positionals[0] !== undefined && isReference(positionals[0])) {
+        throw new Error('a saved result can be compared, or read by an AI agent over MCP. To see everything about a report, open the report itself');
     }
 
     const requestedPacks = values.rules?.split(',').map((name) => name.trim());
@@ -286,6 +332,15 @@ async function main(): Promise<void> {
     const settingsFiles = decoded.data.metadata?.server_configurations;
     decoded = safeReport(decoded, { includePrivate });
     const owner = includePrivate ? { code } : undefined;
+    const digest = await analysisDigest(config.codebases);
+    /** Prints the result as JSON or as text, and saves it when that was asked for. */
+    const finish = async (makeResult: () => ReportResult, render: () => string): Promise<void> => {
+        const result = values.json || values.save !== undefined ? makeResult() : null;
+        process.stdout.write(`${values.json ? JSON.stringify(result, null, 2) : render()}\n`);
+        if (values.save !== undefined) {
+            process.stderr.write(`· ${await saveReport(values.save, result!)}\n`);
+        }
+    };
     const settings: StateSettings = { catalogue: readSettings(), files: settingsFiles, overlapGroups: readOverlapGroups() };
     // --explain and --flags print one thing only, so nothing is sent for them
     const updatesFor = async (model: Model): Promise<PluginUpdate[] | undefined> => (values['check-updates'] ? lookUpUpdates(model) : undefined);
@@ -301,11 +356,8 @@ async function main(): Promise<void> {
         const classifier = buildClassifier(config);
         const report = analyseHeap(decoded.data, classifier);
         const updates = await updatesFor(modelWithoutThreads({ metadata: decoded.data.metadata ?? {} }));
-        if (values.json) {
-            print(heapResult(decoded.data, report, { updates, private: owner }));
-        } else {
-            process.stdout.write(`${[renderHeap(report, classifier), ...(updates ? renderUpdates(updates) : [])].join('\n')}\n`);
-        }
+        const { data } = decoded;
+        await finish(() => heapResult(data, report, { digest, updates, private: owner }), () => [renderHeap(report, classifier), ...(updates ? renderUpdates(updates) : [])].join('\n'));
         return;
     }
 
@@ -319,11 +371,8 @@ async function main(): Promise<void> {
             return;
         }
         const updates = await updatesFor(report.model);
-        if (values.json) {
-            print(healthResult(report, decoded.data.metadata?.generated_time, { updates, private: owner }));
-        } else {
-            process.stdout.write(`${renderHealth(report, updates)}\n`);
-        }
+        const generated = decoded.data.metadata?.generated_time;
+        await finish(() => healthResult(report, generated, { digest, updates, private: owner }), () => renderHealth(report, updates));
         return;
     }
 
@@ -423,6 +472,7 @@ async function main(): Promise<void> {
     const state = stateOf(model, findings, settings);
     const updates = await updatesFor(model);
     const summary = { findings, state, updates };
+    const judged = { model, findings, rules, state, updates, digest, ...(owner ? { private: owner } : {}) };
 
     // Allocation profiles are a different question ("what allocates", in bytes)
     // and need per-node attribution, not the execution self-time model.
@@ -430,11 +480,7 @@ async function main(): Promise<void> {
         const alloc = await analyseAllocations(model, lookup, classifier, {
             limit: values.limit ? Number(values.limit) : 25,
         });
-        if (values.json) {
-            print(profileResult({ model, findings, rules, state, updates, allocation: alloc, ...(owner ? { private: owner } : {}) }));
-        } else {
-            process.stdout.write(`${renderAllocation(alloc, classifier, { stacks: values.stacks, summary })}\n`);
-        }
+        await finish(() => profileResult({ ...judged, allocation: alloc }), () => renderAllocation(alloc, classifier, { stacks: values.stacks, summary }));
         return;
     }
 
@@ -445,14 +491,7 @@ async function main(): Promise<void> {
         micro,
     });
 
-    if (values.json) {
-        print(profileResult({ model, findings, rules, state, updates, analysis, ...(owner ? { private: owner } : {}) }));
-        return;
-    }
-
-    process.stdout.write(
-        `${renderSampler(analysis, classifier, { stacks: values.stacks, micro, scope, autoScoped, summary })}\n`,
-    );
+    await finish(() => profileResult({ ...judged, analysis }), () => renderSampler(analysis, classifier, { stacks: values.stacks, micro, scope, autoScoped, summary }));
 }
 
 main().catch((err: unknown) => {

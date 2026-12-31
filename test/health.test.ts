@@ -47,7 +47,7 @@ function judged(options: MadeUp, { ping, ...system }: Partial<SystemStatistics> 
     const safe = safeReport(raw);
     assert.ok(safe.type === 'health');
     const report = judgeHealth(safe.data, { catalogue: readSettings(), files, overlapGroups: readOverlapGroups() });
-    const result = healthResult(report, safe.data.metadata?.generated_time, {});
+    const result = healthResult(report, safe.data.metadata?.generated_time, { digest: 'test' });
     assert.ok(validate(result), JSON.stringify(validate.errors));
     assert.deepEqual(JSON.parse(JSON.stringify(result)), result);
     return { report, result, text: renderHealth(report, undefined).replace(/\s+/g, ' ') };
@@ -116,7 +116,7 @@ test('a report without statistics is answered and not guessed', () => {
     const raw = safeReport(decode(encode('spark.HealthData', { metadata: { platform_metadata: { name: 'Paper' }, generated_time: 5 } }), 'health'));
     assert.ok(raw.type === 'health');
     const report = judgeHealth(raw.data, { catalogue: readSettings(), files: undefined, overlapGroups: readOverlapGroups() });
-    const result = healthResult(report, 5, {});
+    const result = healthResult(report, 5, { digest: 'test' });
     assert.ok(validate(result), JSON.stringify(validate.errors));
     assert.deepEqual([result.findings!.verdict.level, result.entities, result.health!.disk], ['unknown', null, null]);
     assert.match(renderHealth(report, undefined), /does not say where they are/);

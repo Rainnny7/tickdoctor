@@ -34,6 +34,8 @@ export interface VerdictNumbers {
     idealMs: number | null;
     /** Slowest tick in any minute of the recording, which can be older than the figures above. */
     worstWindowMs: number | null;
+    /** Standard error of `medianMs`, from how much it differs between the minutes. */
+    medianDeviationMs: number | null;
 }
 
 /** How the slowest ticks are spread over the recording. */
@@ -125,6 +127,15 @@ export interface Advice {
 /** The value of a server setting. */
 export type SettingValue = string | number | boolean;
 
+/** The value of a setting, whether or not a problem names it. */
+export interface KnownSetting {
+    id: string;
+    /** Null for all worlds without a value of their own. */
+    world: string | null;
+    key: string;
+    now: SettingValue;
+}
+
 /** One server setting that bears on a problem, as this server has it. */
 export interface SettingAdvice {
     id: string;
@@ -186,12 +197,25 @@ export interface Check {
     now: { percent: number; msPerTick: number | null };
     /** Only a share below this is more than chance. Null when the row is too small or uneven to tell. */
     clearlyBelowPercent: number | null;
+    clearlyBelowMsPerTick: number | null;
+    /** Why a comparison never judges this row by itself. */
+    notJudged: string | null;
+    /** The same limits for the plugin's own method to start with, which a comparison judges on its own. */
+    method: MethodCheck | null;
     /** What the row would come to when one named thing is fixed, with everything else unchanged. Never a promise. */
     expected: { percent: number; msPerTick: number | null; when: string } | null;
     /** For recordings of slow ticks only: how many there were per 10 minutes, and what would be clearly fewer. */
     slowTicks: { overMs: number; per10Minutes: number; clearlyBelow: number | null } | null;
     /** True when the server keeps up, so nothing has to be done. */
     optional: boolean;
+}
+
+export interface MethodCheck {
+    method: string;
+    waitsFor: WaitingFor | null;
+    now: { percent: number; msPerTick: number | null };
+    clearlyBelowPercent: number | null;
+    clearlyBelowMsPerTick: number | null;
 }
 
 export interface Evidence {
@@ -210,6 +234,49 @@ export interface Evidence {
     betweenTicksPercent: number | null;
     /** In how many of the minutes with enough data it shows, or null with fewer than two of them. */
     windows: { present: number; of: number; lowestPercent: number; highestPercent: number } | null;
+    /** How far chance within this recording can move the cost. Null with fewer than two minutes of enough data. */
+    deviation: Deviation | null;
+}
+
+/** Standard errors, from how much a cost differs between the minutes of one recording. */
+export interface Deviation {
+    /** Of the share, in points of percent. */
+    percent: number;
+    /** Of the cost per tick, or per second where there are no ticks, in percent of that cost. */
+    ratePercent: number;
+}
+
+/** What a plugin's own method can wait for. */
+export type WaitingFor = 'chunk' | 'future' | 'database' | 'network' | 'file' | 'other-wait' | 'unclear-wait';
+
+/** All of a plugin on a group of threads, with the server work it triggers and its waits, whichever problems list them. */
+export interface PluginCost {
+    plugin: string;
+    percent: number;
+    samples: number | null;
+    deviation: Deviation | null;
+    /** The largest first. */
+    methods: MethodCost[];
+}
+
+/** The part of it that one of its own methods caused, itself or by what it called. */
+export interface MethodCost {
+    /** With its package, and without the numbers a compiler gives to lambdas. */
+    method: string;
+    /** Null for work. */
+    waitsFor: WaitingFor | null;
+    percent: number;
+    samples: number | null;
+    deviation: Deviation | null;
+}
+
+/** A cost that could have been a problem and is not listed as one. */
+export interface UnlistedCost {
+    /** What would be the `id` of its problem. */
+    id: string;
+    percent: number;
+    /** The listed problems that hold it, by their place in the list. */
+    within: Array<{ problem: number; percent: number }>;
 }
 
 export interface Problem {
@@ -268,6 +335,12 @@ export interface ProblemGroup {
     averageBusyThreads: number | null;
     problems: Problem[];
     unexplained: { percent: number; largest: Array<{ name: string; percent: number }> };
+    /** Costs that were too small for the list, or are told as part of a listed one. */
+    unlisted: UnlistedCost[];
+    /** What every plugin costs, by method. */
+    plugins: PluginCost[];
+    /** All of the group per tick. Null where that cannot be said. */
+    msPerTick: number | null;
     notes: string[];
 }
 
@@ -345,6 +418,14 @@ export interface PlayerCapacity {
     text: string;
 }
 
+/** The size of a recording, which stays known where nothing is left to rank. */
+export interface Recorded {
+    /** Busy ms, bytes, or ms of lock waiting. */
+    total: number;
+    /** Null for bytes and lock waits. */
+    averageBusyThreads: number | null;
+}
+
 export interface FindingsResult {
     measure: Measure;
     verdict: Verdict;
@@ -357,6 +438,8 @@ export interface FindingsResult {
     /** Where the entities were. Null when the report does not say. */
     crowds: Crowds | null;
     answerable: Answerable;
+    /** What was recorded on the threads of `main`, also when it was too little to rank. */
+    recorded: Recorded | null;
     /** The threads that decide the tick, or the busiest ones where nothing ticks. */
     main: ProblemGroup | null;
     /** Other threads with a heavy load of their own. */

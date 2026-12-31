@@ -17,11 +17,14 @@ known problem planted in them. Real reports are never committed.
 | `src/core/` | Everything that reads a report and judges it. Runs in a browser too, so it never touches files or the network |
 | `src/core/health/` | Judging a health report, and what is worth checking beside the findings |
 | `src/core/findings/places/` | Where entities gather, and which of those places bear on a problem |
+| `src/core/compare/` | Whether a fix worked, and what was set up differently |
+| `src/core/trends/` | How a server developed over many results |
 | `src/core/plugins/` | Plugins that do the same job, and comparing versions |
 | `rules/` | The rule packs, the settings catalogue and the plugin groups, as YAML |
 | `src/rules/` | Reading those files and the ones a user adds |
 | `src/plugins/` | Reading the plugin groups, and asking Modrinth and Hangar for versions. Only `--check-updates` does |
 | `src/core/result/` | Cleaning a report, and the [JSON result](result.md) |
+| `src/history/` | The [saved results](history.md): writing, reading back and deleting them, and the hash of the code that judged one |
 | `src/cli/` | Arguments, downloads and text output |
 | `src/mcp/` | The MCP server for AI agents |
 | `src/source/` | Finding and reading your own source code |
@@ -172,6 +175,14 @@ spark writes as 0 because the platform does not measure them.
 `src/core/result/types.ts` is the format. After changing it, run
 `npm run result-schema`, which writes `docs/result.schema.json`. A test fails while
 the two differ. Raise `version` when a field goes away or changes its meaning.
+
+**A new field must allow null or be a list.** Results that people saved earlier lack it, and
+reading one fills it with null or an empty list. Any other missing field makes the file
+unreadable. So null has to mean "not known" there, and never "none". Look at every use of the
+field with that in mind, since an empty list cannot say that it is unknown.
+
+`analysis` is a hash of `src/core/`, except for `compare` and `trends`, and of `rules/`. Any
+edit there, also of a comment, makes results from before it incomparable with later ones.
 
 ## Wire format
 

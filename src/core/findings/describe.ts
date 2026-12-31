@@ -9,10 +9,10 @@ import { AREAS, CONTEXTS, NESTED_AREAS, playerPart, type AreaId } from './areas.
 import type { Forest } from './forest.ts';
 import { outerClass, shortClass, shortMethod, type FrameFacts, type FrameTable } from './frames.ts';
 import { guideFor, type GuideSubject } from './guides.ts';
-import { callerOf, createInspector, RULE_COVERAGE, tally, type Inspector } from './inspect.ts';
+import { callerOf, RULE_COVERAGE, tally, type Inspector } from './inspect.ts';
 import { stepsTo } from './steps.ts';
 import { writeBrief, type BriefContext } from './brief/brief.ts';
-import { checkFor, targetText, type CheckContext } from './brief/check.ts';
+import { checkFor, targetText, type CheckContext, type GroupCheck } from './brief/check.ts';
 import { developerTask } from './brief/developer.ts';
 import { placesFor, type Crowds } from './places/index.ts';
 import { adviseSettings, show, type SettingsContext } from './settings/advice.ts';
@@ -21,7 +21,7 @@ import { forkSettingsFor } from './settings/fork.ts';
 import type { Pick } from './pick.ts';
 import { proxyTitle } from './proxy/texts.ts';
 import type { ProxyThreads } from './proxy/types.ts';
-import type { Advice, Cost, Evidence, ForkSetting, Measure, Part, Problem, ProblemOwner, SettingAdvice } from './types.ts';
+import type { Advice, Cost, Evidence, ForkSetting, Measure, Part, PluginCost, Problem, ProblemOwner, SettingAdvice } from './types.ts';
 
 /** Facts about the report that every problem of a group shares. */
 export interface GroupContext {
@@ -33,7 +33,7 @@ export interface GroupContext {
     /** Ticks the group's cost is spread over, or null when unknown. */
     ticks: number | null;
     seconds: number | null;
-    windowCount: number;
+    inspector: Inspector;
     javaEngine: boolean;
     onTick: boolean;
     addon: string;
@@ -54,6 +54,9 @@ export interface GroupContext {
     /** Whether several threads tick at once, each for a part of the world. */
     regions: boolean;
     check: CheckContext;
+    groupCheck: GroupCheck;
+    /** What every plugin costs on these threads. */
+    plugins: PluginCost[];
     brief: Omit<BriefContext, 'version' | 'settingsChecked'>;
 }
 
@@ -270,6 +273,7 @@ function evidenceOf(pick: Pick, context: GroupContext, inspector: Inspector, par
             ? (pick.samples.reduce((all, sample) => all + (forest.between[sample] ? forest.cost[sample]! : 0), 0) / pick.cost) * 100
             : null,
         windows: inspector.windows(pick),
+        deviation: inspector.deviation(pick),
     };
 }
 
@@ -433,8 +437,7 @@ function adviceOf(kind: Pick['kind'], rule: Rule | null, guide: Advice[], owner:
 
 /** Describes the problems of one group, largest first. */
 export async function describeProblems(picks: Pick[], context: GroupContext): Promise<Problem[]> {
-    const { forest, table } = context;
-    const inspector = createInspector(forest, table, context.windowCount, context.samplesPerCost);
+    const { inspector } = context;
     const problems: Problem[] = [];
     for (const pick of picks) {
         const { deepest, parts, frames } = inspector.breakdown(pick);
@@ -467,7 +470,8 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
             regions: context.regions,
             onTick: context.onTick,
         });
-        const check = checkFor({ kind: pick.kind, cost, samples: evidence.samples, unevenness: inspector.unevenness(pick), settings, developer }, context.check);
+        const check = checkFor({ kind: pick.kind, cost, samples: evidence.samples, deviation: evidence.deviation, settings, developer,
+            plugin: owner.type === 'server' ? null : context.plugins.find(({ plugin }) => plugin === owner.name) ?? null }, context.check, context.groupCheck);
         // only a time profile measures what entities cost, and a player of the game sees them
         const placed = context.measure === 'time' && context.onTick && !context.client;
         const problem: Problem = {

@@ -39,3 +39,6 @@ export function stableName(key: string): string {
         .replace(/\$lambda\$\d+$/, '')
         .replace(/(\$|_closure|\$Proxy|(?:Generated|Accessor|Executor)\w*?)\d+(?=[$#.]|$)/g, '$1');
 }
+
+/** `class#method` without the package, as people say it. */
+export const shortName = (key: string): string => key.slice(key.lastIndexOf('.', key.includes('#') ? key.indexOf('#') : key.length) + 1);

@@ -10,7 +10,7 @@ import { highest, lowest } from './extremes.ts';
 import type { Forest } from './forest.ts';
 import { outerClass, shortMethod, type FrameFacts, type FrameTable } from './frames.ts';
 import type { Pick } from './pick.ts';
-import type { Evidence, Part } from './types.ts';
+import type { Deviation, Evidence, Part } from './types.ts';
 
 /** Parts smaller than this say nothing about a problem. */
 const MIN_PART = 0.05;
@@ -60,6 +60,12 @@ export function callerOf(forest: Forest, table: FrameTable, at: number): FrameFa
     return null;
 }
 
+/** Samples and the sum of their costs. */
+export interface SampledCost {
+    cost: number;
+    samples: number[];
+}
+
 /** Scratch space shared by the problems of one group. */
 export interface Inspector {
     /** The method nearly all of the problem goes through, and what it splits into. */
@@ -68,12 +74,25 @@ export interface Inspector {
     coverage(pick: Pick, rule: Rule, frames: Array<{ id: number; share: number }>): number;
     /** Whether the problem was there in each minute. */
     windows(pick: Pick): Evidence['windows'];
-    /** Standard error of the problem's share in percent, from how much it differs between minutes. Null with fewer than two. */
-    unevenness(pick: Pick): number | null;
+    /** How much the problem differs between minutes. Null with fewer than two. */
+    deviation(cost: SampledCost): Deviation | null;
 }
 
-/** Prepares the passes over a group's call trees. `samplesPerCost` turns cost into samples. */
-export function createInspector(forest: Forest, table: FrameTable, windowCount: number, samplesPerCost: number): Inspector {
+/** Standard error of the mean. Null with fewer than two values. */
+export function standardError(values: number[]): number | null {
+    if (values.length < 2) {
+        return null;
+    }
+    const mean = values.reduce((all, value) => all + value, 0) / values.length;
+    const variance = values.reduce((all, value) => all + (value - mean) ** 2, 0) / (values.length - 1);
+    return Math.sqrt(variance / values.length);
+}
+
+/**
+ * Prepares the passes over a group's call trees. `samplesPerCost` turns cost into
+ * samples, and `lengths` holds the ticks or ms of each minute.
+ */
+export function createInspector(forest: Forest, table: FrameTable, windowCount: number, samplesPerCost: number, lengths: number[] = []): Inspector {
     const inside = new Float64Array(forest.count);
     const own = new Float64Array(forest.count);
     const openUntil = new Int32Array(table.frames.length);
@@ -99,16 +118,20 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
         return out;
     };
 
-    /** The problem's share in each minute with enough data, in percent. */
-    const minuteShares = (pick: Pick): number[] => {
+    /** The problem's share in each minute with enough data, in percent, and its cost per tick or ms. */
+    const minutesOf = (pick: SampledCost): { shares: number[]; rates: number[] } => {
         const byWindow = costByWindow(forest, pick.samples, windowCount);
         const shares: number[] = [];
+        const rates: number[] = [];
         for (let w = 0; w < windowCount; w++) {
             if (totalByWindow[w]! * samplesPerCost >= MIN_WINDOW_SAMPLES) {
                 shares.push((byWindow[w]! / totalByWindow[w]!) * 100);
+                if (lengths[w]) {
+                    rates.push(byWindow[w]! / lengths[w]!);
+                }
             }
         }
-        return shares;
+        return { shares, rates };
     };
 
     const loadSamples = (pick: Pick): void => {
@@ -222,7 +245,7 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
         },
 
         windows(pick) {
-            const shares = minuteShares(pick);
+            const { shares } = minutesOf(pick);
             if (shares.length < 2) {
                 return null;
             }
@@ -236,14 +259,17 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
             };
         },
 
-        unevenness(pick) {
-            const shares = minuteShares(pick);
-            if (shares.length < 2) {
+        deviation(pick) {
+            const { shares, rates } = minutesOf(pick);
+            const percent = standardError(shares);
+            if (percent === null) {
                 return null;
             }
-            const mean = shares.reduce((all, share) => all + share, 0) / shares.length;
-            const variance = shares.reduce((all, share) => all + (share - mean) ** 2, 0) / (shares.length - 1);
-            return Math.sqrt(variance / shares.length);
+            const mean = rates.reduce((all, rate) => all + rate, 0) / rates.length;
+            const ofRate = standardError(rates);
+            // without the length of the minutes, the share is the best guess
+            const relative = ofRate !== null && mean > 0 ? ofRate / mean : percent / ((pick.cost / forest.total) * 100);
+            return { percent, ratePercent: relative * 100 };
         },
     };
 }

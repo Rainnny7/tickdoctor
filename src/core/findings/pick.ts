@@ -17,7 +17,7 @@ import { highest } from './extremes.ts';
 import type { Forest } from './forest.ts';
 import { isSpark, outerClass, shortClass, shortMethod, type FrameTable } from './frames.ts';
 import { findShared, outermostMatch } from './shared.ts';
-import type { ProblemKind } from './types.ts';
+import type { ProblemKind, WaitingFor } from './types.ts';
 
 /** Below this share of the group a cost is not worth a row. */
 export const MIN_SHARE = 0.03;
@@ -40,6 +40,9 @@ const DOMINANT = 0.8;
 const SHARED_ROWS = 3;
 /** spark measuring itself is only worth mentioning from here. */
 const SPARK_SHARE = 0.1;
+/** Costs without a row are only told down to this share, and this many of them. */
+const UNLISTED_SHARE = 0.001;
+const MAX_UNLISTED = 100;
 
 /** What a row stands for, before it is described. */
 export interface Pick {
@@ -66,6 +69,25 @@ export interface Picks {
     /** The largest pieces that stayed under the limit. */
     leftovers: Array<{ name: string; cost: number }>;
     sparkCost: number;
+    /** What could have been a row but is none, largest first. */
+    unlisted: Unlisted[];
+    ownership: Ownership;
+}
+
+/** Whose each sample is, before anything was left out of the list or merged. */
+export interface Ownership {
+    /** The plugin responsible for each node, or -1. */
+    pluginOf: Int32Array;
+    /** What a sample waits for, and the plugin that waits. Null when it works. */
+    waitOf(sample: number): { kind: WaitProblem; plugin: number } | null;
+}
+
+/** A cost that was too small for a row, came after the last one, or is told as part of another. */
+export interface Unlisted {
+    key: string;
+    cost: number;
+    /** The rows its samples count in, as positions in `picks`. */
+    within: Array<{ pick: number; cost: number }>;
 }
 
 /** Where a sample would go, in one stage. */
@@ -94,7 +116,9 @@ class LabelSet {
     }
 }
 
-const WAIT_KINDS: Record<string, ProblemKind> = {
+type WaitProblem = Extract<ProblemKind, 'lock' | WaitingFor>;
+
+const WAIT_KINDS: Record<string, WaitProblem> = {
     lock: 'lock',
     chunk: 'chunk',
     future: 'future',
@@ -143,6 +167,10 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
     const plugins = nearestPlugins(forest, table);
     const picks: Pick[] = [];
     const smallest = total * MIN_SHARE;
+    /** What each stage had to choose from, to tell afterwards what became of the rest. */
+    const stages: Array<{ labels: Label[]; labelOf: Int32Array; costs: Float64Array }> = [];
+    /** The stage that took each sample. */
+    const takenIn = new Uint8Array(count).fill(255);
 
     /** Turns every label worth a row into one, and takes its samples. */
     const take = (labels: Label[], labelOf: Int32Array, anchorOf: Int32Array, least: (label: Label) => number): void => {
@@ -152,6 +180,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
                 costs[labelOf[i]!]! += cost[i]!;
             }
         }
+        const stage = stages.push({ labels, labelOf, costs }) - 1;
         const chosen = labels.map((label, id): Pick | null =>
             costs[id]! > 0 && costs[id]! >= least(label) ? { ...label, cost: costs[id]!, samples: [], anchors: [] } : null);
         for (let i = 0; i < count; i++) {
@@ -160,15 +189,18 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
                 pick.samples.push(i);
                 pick.anchors.push(anchorOf[i]!);
                 taken[i] = 1;
+                takenIn[i] = stage;
             }
         }
         picks.push(...chosen.filter((pick) => pick !== null));
     };
 
     // ---- waits, by what is waited for ----
+    const waitLabelOf = new Int32Array(count).fill(-1);
+    const waitsOf: Array<{ kind: WaitProblem; plugin: number }> = [];
     {
         const set = new LabelSet();
-        const labelOf = new Int32Array(count).fill(-1);
+        const labelOf = waitLabelOf;
         const anchorOf = new Int32Array(count).fill(-1);
         // the frames above the site are the same for every sample beneath it
         const labelOfSite = new Map<number, number>();
@@ -187,7 +219,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
                     continue;
                 }
                 const unclear = state === UNCLEAR;
-                const kind: ProblemKind = unclear ? 'unclear-wait' : WAIT_KINDS[wait.kind] ?? 'other-wait';
+                const kind: WaitProblem = unclear ? 'unclear-wait' : WAIT_KINDS[wait.kind] ?? 'other-wait';
                 const siteClass = outerClass(wait.site.className);
                 const plugin = plugins[site]!;
                 // everybody queueing for one class is one problem. Any other wait belongs to whoever asked
@@ -201,6 +233,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
                     context: null,
                     subject: kind === 'lock' || plugin < 0 ? shortClass(subject) : null,
                 }));
+                waitsOf[label] ??= { kind, plugin };
                 if (!unclear) {
                     labelOfSite.set(site, label);
                 }
@@ -348,6 +381,29 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
         }
     }
 
+    /** What was a candidate for a row in some stage and is no row now, and the rows its samples went to. */
+    const findUnlisted = (): Unlisted[] => {
+        const rowOf = new Int32Array(count).fill(-1);
+        kept.forEach((pick, row) => pick.samples.forEach((sample) => rowOf[sample] = row));
+        const known = new Set(kept.map(({ key }) => key));
+        const found: Unlisted[] = [];
+        stages.forEach(({ labels, labelOf, costs }, stage) => {
+            const missing = labels.map(({ key, plugin }, id) => {
+                if (known.has(key) || costs[id]! < total * UNLISTED_SHARE || costs[id]! <= 0 || (plugin >= 0 && isSpark(table.plugins[plugin]!.name))) {
+                    return null;
+                }
+                known.add(key);
+                return { key, cost: costs[id]!, rows: new Map<number, number>() };
+            });
+            for (let i = 0; i < count; i++) {
+                const entry = labelOf[i]! >= 0 && takenIn[i]! >= stage && cost[i]! > 0 && rowOf[i]! >= 0 ? missing[labelOf[i]!] : null;
+                entry?.rows.set(rowOf[i]!, (entry.rows.get(rowOf[i]!) ?? 0) + cost[i]!);
+            }
+            found.push(...missing.flatMap((entry) => (entry ? [{ key: entry.key, cost: entry.cost, within: [...entry.rows].filter(([, value]) => value >= total * UNLISTED_SHARE).map(([pick, value]) => ({ pick, cost: value })) }] : [])));
+        });
+        return found.sort((a, b) => b.cost - a.cost).slice(0, MAX_UNLISTED);
+    };
+
     let unexplained = 0;
     const byName = new Map<string, number>();
     for (let i = 0; i < count; i++) {
@@ -359,7 +415,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
         byName.set(name, (byName.get(name) ?? 0) + cost[i]!);
     }
     const leftovers = [...byName].map(([name, value]) => ({ name, cost: value })).sort((a, b) => b.cost - a.cost).slice(0, 3);
-    return { picks: kept, unexplained, leftovers, sparkCost };
+    return { picks: kept, unexplained, leftovers, sparkCost, unlisted: findUnlisted(), ownership: { pluginOf: plugins, waitOf: (sample) => waitsOf[waitLabelOf[sample]!] ?? null } };
 }
 
 /**

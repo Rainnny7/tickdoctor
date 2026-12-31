@@ -131,7 +131,7 @@ test('the brief for a plugin says what is known, and that its code is not', asyn
     assert.match(problem.brief, /Owner: `Shop` version `2\.0`/);
     assert.match(problem.brief, /never their code/);
     assert.match(problem.brief, /Must keep working:/);
-    assert.match(problem.brief, /about as many players as now \(40\)/);
+    assert.match(problem.brief, /about as many players as in this report \(40 on average\)/);
     assert.ok(problem.brief.indexOf('FOR THE SERVER OWNER') < problem.brief.indexOf('FOR THE DEVELOPER'));
     // nothing of a plugin is left once its only method costs nothing
     assert.equal(problem.check.expected!.percent, 0);
@@ -201,18 +201,20 @@ test('the check records in the same way', async () => {
 });
 
 test('the target takes chance into account', async () => {
-    const { check } = await first({ ...LAGGING, stacks: [[SHOP, 40_000], [IDLE, 1000], [[...ENTITIES, 'net.minecraft.world.entity.monster.Zombie#tick'], 20_000]] });
-    // 15,000 samples put chance at 1.1 points, so a tenth of the row decides: 66.7 - 6.7
-    assert.equal(Math.round(check.clearlyBelowPercent!), 60);
+    const { check } = await first({ ...LAGGING, players: 40, stacks: [[SHOP, 40_000], [IDLE, 1000], [[...ENTITIES, 'net.minecraft.world.entity.monster.Zombie#tick'], 20_000]] });
+    // one minute cannot show how uneven it is, so recordings are taken to differ by a factor of e^0.48. Five costs may be tested, which
+    // is 4.0 times that with so little known, times the root of 2: e^2.73, so 6.5% may be left. That beside the other 33.3 is a share of 11
+    assert.equal(Math.round(check.clearlyBelowPercent!), 11);
+    assert.ok(Math.abs(check.clearlyBelowMsPerTick! / check.now.msPerTick! - 0.065) < 0.01);
 
     // the same share, but in one minute of five
-    const uneven = await first({ ...LAGGING, minutes: 5, stacks: [[SHOP, [20_000, 0, 0, 0, 0]], [ZOMBIE, [0, 5000, 5000, 5000, 5000]]] });
+    const uneven = await first({ ...LAGGING, minutes: 5, players: 40, stacks: [[SHOP, [20_000, 0, 0, 0, 0]], [ZOMBIE, [0, 5000, 5000, 5000, 5000]]] });
     assert.equal(uneven.check.clearlyBelowPercent, null);
     assert.match(uneven.confirm, /too small or too uneven/);
 
     const slow = await first({ ...LAGGING, stacks: [[ZOMBIE, 60_000]], ticksOver: { ms: 100, included: 100 } });
-    // 100 a minute, and chance is 2.83 times the root of 100
-    assert.deepEqual(slow.check.slowTicks && [slow.check.slowTicks.per10Minutes, Math.round(slow.check.slowTicks.clearlyBelow!)], [1000, 717]);
+    // 100 a minute. The number differs by e^0.15 between recordings, and by its root: 10% of 100 and 27% of 14
+    assert.deepEqual(slow.check.slowTicks && [slow.check.slowTicks.per10Minutes, Math.round(slow.check.slowTicks.clearlyBelow!)], [1000, 140]);
 });
 
 test('names in a report cannot add lines to a brief', async () => {

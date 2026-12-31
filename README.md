@@ -97,6 +97,7 @@ Run these in game or in the console. Capture while the problem is happening.
 | `--check-updates` | Look for newer versions of your plugins and mods ([what is sent](#checking-for-newer-versions)) |
 | `--stacks` | Show full call stacks |
 | `--json` | One JSON result without private data, but with world names and coordinates ([what is in it](docs/result.md)) |
+| `--save <server>` | Also keep the result on this computer, under a name you choose ([see below](#how-a-server-developed)) |
 | `--include-private` | For yourself: adds the comment, all startup arguments and unmasked thread names |
 | `--rules <packs>` | Choose rule packs: `jvm`, `kotlin`, `groovy`, `paper`, `folia` (chosen automatically by default) |
 | `--rules-file <path>` | Add your own rules from a YAML file ([how to write one](docs/development.md#rules)) |
@@ -104,6 +105,41 @@ Run these in game or in the console. Capture while the problem is happening.
 `node src/cli/cli.ts --help` lists the rest.
 
 The longer explanation of each fix is in [REMEDIATION.md](REMEDIATION.md).
+
+## Did the fix work?
+
+Compare a report from before the fix with one from after it, recorded with about as many
+players:
+
+```bash
+node src/cli/cli.ts compare BEFORE_CODE AFTER_CODE
+```
+
+It says for the server, for each problem and for the methods of each plugin whether it was fixed, got
+better, got worse, is new, or cannot be told, and lists what else was set up differently.
+
+A server nobody changed is never the same twice, so one report on each side only proves that a
+problem or a method is nearly gone. Three or more on each side, from different times, prove smaller changes:
+
+```bash
+node src/cli/cli.ts compare --before A --before B --before C --after D --after E --after F
+```
+
+So record a few reports before you change anything. How it decides is in
+[docs/result.md](docs/result.md#comparing-reports).
+
+## How a server developed
+
+Save results under a name for each server, and see figures, costs and what changed when:
+
+```bash
+node src/cli/cli.ts YOUR_CODE --save survival
+node src/cli/cli.ts history survival
+```
+
+It ends with a command that compares two of them. Nothing is saved without `--save`, and nothing
+leaves your computer. Saved results hold world names and coordinates. More in
+[docs/history.md](docs/history.md).
 
 ## Checking for newer versions
 
@@ -138,8 +174,9 @@ comment on the line, or the line above, to silence one.
 
 ## Use it from an AI agent
 
-`spark-reader mcp` is an MCP server with three tools that only read: `diagnose`,
-`explain_problem` and `call_paths`. Add it to your agent's MCP settings:
+`spark-reader mcp` is an MCP server with five tools that only read: `diagnose`,
+`explain_problem`, `call_paths`, `compare_reports` and `server_history`. Add it to your
+agent's MCP settings:
 
 ```json
 {

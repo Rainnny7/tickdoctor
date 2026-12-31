@@ -18,6 +18,7 @@
       "required": [
         "format",
         "version",
+        "analysis",
         "report",
         "findings",
         "rules",
@@ -29,6 +30,7 @@
         "health",
         "entities",
         "worthChecking",
+        "knownSettings",
         "overlaps",
         "updates",
         "private"
@@ -40,6 +42,13 @@
         "version": {
           "description": "Goes up when a field is removed or changes its meaning.",
           "const": 1
+        },
+        "analysis": {
+          "description": "A short hash of the code and rules that judged the report, and of the user's own packages when a config names some. Results with different ones cannot be compared, since another state of spark-reader can judge the same report differently. Null for one saved before this was noted.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "report": {
           "$ref": "#/$defs/ReportInfo"
@@ -150,6 +159,16 @@
             "$ref": "#/$defs/SettingAdvice"
           }
         },
+        "knownSettings": {
+          "description": "The known settings and game rules of the server with their values, those at their default too. Null for a heap summary, and when the report holds none.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/KnownSetting"
+          }
+        },
         "overlaps": {
           "description": "Installed plugins or mods that do the same job, which is worth a look and no proof of a cost.",
           "type": "array",
@@ -193,6 +212,10 @@
         "engine",
         "ticks",
         "slowTicksOverMs",
+        "slowTicks",
+        "players",
+        "entities",
+        "chunks",
         "platform",
         "plugins",
         "pluginCount"
@@ -252,6 +275,34 @@
         },
         "slowTicksOverMs": {
           "description": "Set when only ticks longer than this were recorded.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "slowTicks": {
+          "description": "How many of those there were, which can be none. Null in every other recording.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "players": {
+          "description": "Players on average over the minutes of the recording, or when the report was made if the minutes do not say.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "entities": {
+          "description": "Entities on average over the minutes of the recording. Null when the minutes do not say.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "chunks": {
+          "description": "Loaded chunks, in the same way.",
           "type": [
             "number",
             "null"
@@ -376,6 +427,7 @@
         "slowdown",
         "capacity",
         "answerable",
+        "recorded",
         "main",
         "others",
         "machine",
@@ -421,6 +473,17 @@
         "answerable": {
           "$ref": "#/$defs/Answerable"
         },
+        "recorded": {
+          "description": "How much was recorded on the threads of `main`. It is also there when that was too little to list anything.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedAmount"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
         "main": {
           "description": "The threads that decide the tick, or the busiest ones where nothing ticks.",
           "anyOf": [
@@ -452,6 +515,26 @@
           "items": {
             "$ref": "#/$defs/Prose"
           }
+        }
+      }
+    },
+    "RecordedAmount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "averageBusyThreads"
+      ],
+      "properties": {
+        "total": {
+          "description": "Busy ms, bytes, or ms of waiting for locks.",
+          "type": "number"
+        },
+        "averageBusyThreads": {
+          "type": [
+            "number",
+            "null"
+          ]
         }
       }
     },
@@ -683,7 +766,8 @@
         "p95Ms",
         "maxMs",
         "idealMs",
-        "worstWindowMs"
+        "worstWindowMs",
+        "medianDeviationMs"
       ],
       "properties": {
         "tps1m": {
@@ -732,6 +816,13 @@
         },
         "worstWindowMs": {
           "description": "The slowest tick in any minute of the recording.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "medianDeviationMs": {
+          "description": "Standard error of `medianMs`, from how much it differs between the minutes.",
           "type": [
             "number",
             "null"
@@ -1101,6 +1192,9 @@
         "averageBusyThreads",
         "problems",
         "unexplained",
+        "unlisted",
+        "plugins",
+        "msPerTick",
         "notes"
       ],
       "properties": {
@@ -1156,11 +1250,172 @@
         "unexplained": {
           "$ref": "#/$defs/Unexplained"
         },
+        "unlisted": {
+          "description": "Costs that were too small for `problems`, came after the last one, or are told as part of one. Down to 0.1 percent, at most 100.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnlistedCost"
+          }
+        },
+        "plugins": {
+          "description": "What every plugin or mod costs here, whichever problems tell it, the largest first. Down to 0.1 percent, at most 100. Queueing for a lock and spark itself are left out. Empty in results that were saved before this was noted.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginCost"
+          }
+        },
+        "msPerTick": {
+          "description": "All of the group per tick. Null where that cannot be said.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "notes": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/Prose"
           }
+        }
+      }
+    },
+    "PluginCost": {
+      "description": "All of one plugin: its own work, the server work it triggers and its waits.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "percent",
+        "samples",
+        "deviation",
+        "methods"
+      ],
+      "properties": {
+        "id": {
+          "description": "The `id` of its problem when that is listed.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "percent": {
+          "description": "Percent of the group's total.",
+          "type": "number"
+        },
+        "samples": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "deviation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deviation"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "methods": {
+          "description": "The largest first. Down to 0.1 percent of the group, at most 30.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MethodCost"
+          }
+        }
+      }
+    },
+    "MethodCost": {
+      "description": "What one of the plugin's own methods costs, itself or by what it called outside the plugin.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "waitsFor",
+        "percent",
+        "samples",
+        "deviation"
+      ],
+      "properties": {
+        "method": {
+          "description": "With its package.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "waitsFor": {
+          "description": "What it waits for. Null for work. A method that does both is there twice.",
+          "enum": [
+            "chunk",
+            "future",
+            "database",
+            "network",
+            "file",
+            "other-wait",
+            "unclear-wait",
+            null
+          ]
+        },
+        "percent": {
+          "description": "Percent of the group's total.",
+          "type": "number"
+        },
+        "samples": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "deviation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deviation"
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "UnlistedCost": {
+      "description": "What became of a cost that is not in the list, so that one that fell out of it is not taken for gone.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "percent",
+        "within"
+      ],
+      "properties": {
+        "id": {
+          "description": "The `id` it has when it is listed.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "percent": {
+          "description": "Percent of the group's total.",
+          "type": "number"
+        },
+        "within": {
+          "description": "The listed problems whose cost holds it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnlistedPart"
+          }
+        }
+      }
+    },
+    "UnlistedPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "problem",
+        "percent"
+      ],
+      "properties": {
+        "problem": {
+          "$ref": "#/$defs/ReportText"
+        },
+        "percent": {
+          "description": "Percent of the group's total.",
+          "type": "number"
         }
       }
     },
@@ -1459,7 +1714,8 @@
         "callers",
         "inside",
         "betweenTicksPercent",
-        "minutes"
+        "minutes",
+        "deviation"
       ],
       "properties": {
         "samples": {
@@ -1505,6 +1761,36 @@
               "const": null
             }
           ]
+        },
+        "deviation": {
+          "description": "How far chance within this recording can move the cost. Null with fewer than two minutes of enough data.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deviation"
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "Deviation": {
+      "description": "Standard errors, from how much a cost differs between the minutes. Two recordings differ by more than their minutes do.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "percent",
+        "ratePercent"
+      ],
+      "properties": {
+        "percent": {
+          "description": "Of the share, in points of percent.",
+          "type": "number"
+        },
+        "ratePercent": {
+          "description": "Of the cost per tick, or per second where there are no ticks, in percent of that cost.",
+          "type": "number"
         }
       }
     },
@@ -1755,6 +2041,57 @@
         }
       }
     },
+    "KnownSetting": {
+      "description": "The value of one setting, whether or not a problem names it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "world",
+        "key",
+        "now"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "world": {
+          "description": "The world this value is for. Null for all worlds without one of their own.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "now": {
+          "description": "A number, a switch or one short word.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
     "ForkSetting": {
       "type": "object",
       "additionalProperties": false,
@@ -1883,6 +2220,9 @@
         "conditions",
         "now",
         "clearlyBelowPercent",
+        "clearlyBelowMsPerTick",
+        "notJudged",
+        "method",
         "expected",
         "slowTicks",
         "optional"
@@ -1903,10 +2243,39 @@
           "$ref": "#/$defs/Level"
         },
         "clearlyBelowPercent": {
-          "description": "Only a share below this is more than chance. Null when the problem is too small or uneven to tell.",
+          "description": "In one new recording only a share below this is more than chance. Null when the problem is too small or uneven to tell.",
           "type": [
             "number",
             "null"
+          ]
+        },
+        "clearlyBelowMsPerTick": {
+          "description": "The same as a cost per tick.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "notJudged": {
+          "description": "Why a comparison never judges this problem by itself. Null when it does.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Prose"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "method": {
+          "description": "The same limits for the plugin's own method that the developer is sent to. A comparison judges it on its own.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MethodCheck"
+            },
+            {
+              "const": null
+            }
           ]
         },
         "expected": {
@@ -1934,6 +2303,51 @@
         "optional": {
           "description": "The server keeps up, so nothing has to be done.",
           "type": "boolean"
+        }
+      }
+    },
+    "MethodCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "waitsFor",
+        "now",
+        "clearlyBelowPercent",
+        "clearlyBelowMsPerTick"
+      ],
+      "properties": {
+        "method": {
+          "description": "With its package.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "waitsFor": {
+          "description": "What it waits for. Null for work.",
+          "enum": [
+            "chunk",
+            "future",
+            "database",
+            "network",
+            "file",
+            "other-wait",
+            "unclear-wait",
+            null
+          ]
+        },
+        "now": {
+          "$ref": "#/$defs/Level"
+        },
+        "clearlyBelowPercent": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "clearlyBelowMsPerTick": {
+          "type": [
+            "number",
+            "null"
+          ]
         }
       }
     },
@@ -4029,6 +4443,878 @@
         },
         "paths": {
           "$ref": "#/$defs/CallPaths"
+        }
+      }
+    },
+    "Change": {
+      "description": "One difference in how the server was set up.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "what",
+        "kind",
+        "name",
+        "setting",
+        "world",
+        "before",
+        "after",
+        "newer"
+      ],
+      "properties": {
+        "what": {
+          "enum": [
+            "server-software",
+            "server-version",
+            "minecraft-version",
+            "processor",
+            "processor-threads",
+            "java-version",
+            "collector",
+            "maximum-heap",
+            "memory-flag",
+            "plugin",
+            "setting"
+          ]
+        },
+        "kind": {
+          "description": "'added' and 'removed' are only said of plugins and memory flags.",
+          "enum": [
+            "added",
+            "removed",
+            "changed"
+          ]
+        },
+        "name": {
+          "description": "The plugin or mod, the memory flag, or the key of a setting or game rule. Null otherwise.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "setting": {
+          "description": "The id of the setting or game rule in the catalogue of spark-reader.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "world": {
+          "description": "The world of a setting. Null for all worlds without a value of their own.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "before": {
+          "description": "The old value: a version for a plugin, bytes for the maximum heap, the whole flag for a memory flag. Null when there was none or it is not listed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "newer": {
+          "description": "Whether the new version of a plugin is the newer one. Null when that cannot be told, and for everything else.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "Comparison": {
+      "description": "Reports from before a fix against reports from after it: the answer of `compare` and of the MCP tool `compare_reports`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "version",
+        "refused",
+        "before",
+        "after",
+        "load",
+        "server",
+        "problems",
+        "changes",
+        "limits",
+        "next"
+      ],
+      "properties": {
+        "format": {
+          "const": "spark-reader"
+        },
+        "version": {
+          "const": 1
+        },
+        "refused": {
+          "description": "Why nothing was judged. Empty when the reports can be compared.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "before": {
+          "description": "In the order they were recorded.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComparedReport"
+          }
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComparedReport"
+          }
+        },
+        "load": {
+          "description": "Null when the comparison was refused.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoadChange"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "server": {
+          "description": "The server as a whole. Null when the comparison was refused.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServerChange"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "problems": {
+          "description": "The largest first. Costs that belong to no single problem are left out.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProblemChange"
+          }
+        },
+        "changes": {
+          "description": "What was set up differently, between the last recording before and the first one after. It stands beside what got better or worse and proves no cause.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Change"
+          }
+        },
+        "limits": {
+          "description": "What this comparison cannot prove.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "next": {
+          "description": "What to record to learn more. Null when nothing is open.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NextRecording"
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "ComparedReport": {
+      "description": "The figures of one report.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startedAt",
+        "durationMs",
+        "players",
+        "entities",
+        "chunks",
+        "tps",
+        "medianMs",
+        "p95Ms"
+      ],
+      "properties": {
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "players": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "entities": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "chunks": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tps": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "medianMs": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "p95Ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "BeforeAfter": {
+      "description": "Averages of each side. Null where a report does not say.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after"
+      ],
+      "properties": {
+        "before": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "after": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "LoadChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "players",
+        "entities",
+        "chunks"
+      ],
+      "properties": {
+        "status": {
+          "description": "'different': player counts are too far apart to judge costs that depend on players. 'unknown': a report does not say how many there were. 'starting': only some of the recordings began right after the server started. 'not-needed': a game client.",
+          "enum": [
+            "alike",
+            "different",
+            "unknown",
+            "starting",
+            "not-needed"
+          ]
+        },
+        "players": {
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "entities": {
+          "description": "They never rule out a judgement, since fewer of them can be the fix itself.",
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "chunks": {
+          "description": "Loaded ones.",
+          "$ref": "#/$defs/BeforeAfter"
+        }
+      }
+    },
+    "ServerChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "judgedBy",
+        "text",
+        "tps",
+        "medianMs",
+        "p95Ms",
+        "slowTicksPer10Minutes",
+        "busyThreads",
+        "lockWaitMsPerSecond"
+      ],
+      "properties": {
+        "status": {
+          "description": "'better' and 'worse' are only said of more than chance, and 'unchanged' only when a change that matters is very unlikely.",
+          "enum": [
+            "better",
+            "worse",
+            "unchanged",
+            "cannot-tell"
+          ]
+        },
+        "judgedBy": {
+          "description": "The figure that was judged. Null when the reports have none in common.",
+          "enum": [
+            "median-tick",
+            "slow-ticks",
+            "busy-threads",
+            null
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "tps": {
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "medianMs": {
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "p95Ms": {
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "slowTicksPer10Minutes": {
+          "description": "For recordings of slow ticks only.",
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "busyThreads": {
+          "description": "Threads kept busy on average, where there is no tick time: Folia, proxies and clients.",
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "lockWaitMsPerSecond": {
+          "description": "For lock reports only: how long threads waited for locks.",
+          "$ref": "#/$defs/BeforeAfter"
+        }
+      }
+    },
+    "ProblemChange": {
+      "description": "What became of one problem. A plugin or mod is one entry with all it costs, its waits too, and `methods` says what became of the parts. A method can be 'fixed' while nothing can be told about the plugin as a whole.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "status",
+        "reason",
+        "text",
+        "percent",
+        "cost",
+        "unit",
+        "clearlyBelow",
+        "recordingsNeeded",
+        "methods"
+      ],
+      "properties": {
+        "id": {
+          "description": "The `id` of the problem in the reports. A plugin's waits have ids of their own there, and stand under the plugin here.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "title": {
+          "$ref": "#/$defs/Prose"
+        },
+        "status": {
+          "description": "'fixed': a tenth of it is left at most. 'new': the reverse. 'better' and 'worse': more than chance. 'unchanged': a change that matters is very unlikely. 'cannot-tell': see `reason`.",
+          "enum": [
+            "fixed",
+            "better",
+            "worse",
+            "new",
+            "unchanged",
+            "cannot-tell"
+          ]
+        },
+        "reason": {
+          "description": "Why it cannot be told. 'load': see the status of `load`. 'chance': the server differs by as much by itself. 'share-disagrees': other costs moved along with it, or its share did not. 'not-found': one side does not list it, which does not prove it was gone. 'small': too small to matter on both sides. 'sampler': spark's Java sampler puts time on the wrong methods, so work that is not a whole plugin is not judged. 'fewer-slow-ticks': its cost per slow tick moved, but only because other ticks were recorded. Null otherwise.",
+          "enum": [
+            "load",
+            "chance",
+            "share-disagrees",
+            "not-found",
+            "small",
+            "sampler",
+            "fewer-slow-ticks",
+            null
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "percent": {
+          "description": "Percent of the group's total. Null where the side does not list it.",
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "cost": {
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "unit": {
+          "enum": [
+            "ms per tick",
+            "ms per second",
+            "MB per second"
+          ]
+        },
+        "clearlyBelow": {
+          "description": "With as many recordings as here, only a cost below this would have been a proven fall. Null when none would.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "recordingsNeeded": {
+          "description": "How many recordings on each side would prove a change this large, if it stays the same. Null when more than 10, or when that is not what is missing.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "methods": {
+          "description": "The methods of a plugin or mod that cost enough to matter, the largest first. Empty for everything else.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MethodChange"
+          }
+        }
+      }
+    },
+    "MethodChange": {
+      "description": "The part of a plugin's cost that comes from one of its own methods. The fields mean the same as those of the plugin.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "waitsFor",
+        "status",
+        "reason",
+        "text",
+        "percent",
+        "cost",
+        "clearlyBelow",
+        "recordingsNeeded"
+      ],
+      "properties": {
+        "method": {
+          "description": "With its package. Null for all waits of this kind together, where several methods wait.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "waitsFor": {
+          "description": "What it waits for. Null for work.",
+          "enum": [
+            "chunk",
+            "future",
+            "database",
+            "network",
+            "file",
+            "other-wait",
+            "unclear-wait",
+            null
+          ]
+        },
+        "status": {
+          "enum": [
+            "fixed",
+            "better",
+            "worse",
+            "new",
+            "unchanged",
+            "cannot-tell"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "load",
+            "chance",
+            "share-disagrees",
+            "not-found",
+            "small",
+            "sampler",
+            "fewer-slow-ticks",
+            null
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "percent": {
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "cost": {
+          "$ref": "#/$defs/BeforeAfter"
+        },
+        "clearlyBelow": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "recordingsNeeded": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "NextRecording": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "why",
+        "command"
+      ],
+      "properties": {
+        "why": {
+          "type": "string"
+        },
+        "command": {
+          "description": "Null when there is no command for it. It can hold thread patterns of the report.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Prose"
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "HistoryAnswer": {
+      "description": "The saved results on this computer: the answer of `history` and of the MCP tool `server_history`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "version",
+        "servers",
+        "trend",
+        "skipped"
+      ],
+      "properties": {
+        "format": {
+          "const": "spark-reader"
+        },
+        "version": {
+          "const": 1
+        },
+        "servers": {
+          "description": "Every server with saved results, or only the one that was asked for.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SavedServer"
+          }
+        },
+        "trend": {
+          "description": "How that one server developed. Null for the list of servers.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Trend"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "skipped": {
+          "description": "Files that could not be read, and why.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Prose"
+          }
+        }
+      }
+    },
+    "SavedServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "server",
+        "results",
+        "first",
+        "last"
+      ],
+      "properties": {
+        "server": {
+          "description": "The name its owner chose. A saved result is named `saved:<server>/<id>` where a report is asked for.",
+          "type": "string"
+        },
+        "results": {
+          "description": "How many results could be read.",
+          "type": "number"
+        },
+        "first": {
+          "description": "When the earliest and the latest recording began.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Trend": {
+      "description": "Figures and changes side by side. Nothing here says that something got better or worse, or why.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points",
+        "steps",
+        "series",
+        "notes",
+        "olderCount"
+      ],
+      "properties": {
+        "points": {
+          "description": "The oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrendPoint"
+          }
+        },
+        "steps": {
+          "description": "What lies between neighbours: one less than there are points.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrendStep"
+          }
+        },
+        "series": {
+          "description": "The problems that matter most.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProblemSeries"
+          }
+        },
+        "notes": {
+          "description": "Why figures may not be read as a trend.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "olderCount": {
+          "description": "Older reports that were left out of the above.",
+          "type": "number"
+        }
+      }
+    },
+    "TrendPoint": {
+      "description": "One saved report.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "time",
+        "kind",
+        "players",
+        "medianMs",
+        "p95Ms",
+        "tps",
+        "level"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "time": {
+          "description": "When the recording began.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "time",
+            "lock-wait",
+            "allocation",
+            "heap",
+            "health",
+            "unknown"
+          ]
+        },
+        "players": {
+          "description": "The average over the minutes of the recording, or the count at its end.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "medianMs": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "p95Ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tps": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "level": {
+          "enum": [
+            "healthy",
+            "problem",
+            "spikes",
+            "overloaded",
+            "unknown",
+            null
+          ]
+        }
+      }
+    },
+    "TrendStep": {
+      "description": "What lies between a report and the one before it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "changes",
+        "moreChanges",
+        "analysisChanged"
+      ],
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Change"
+          }
+        },
+        "moreChanges": {
+          "description": "How many more there are than `changes` lists.",
+          "type": "number"
+        },
+        "analysisChanged": {
+          "description": "spark-reader itself changed, or may have, so it may judge the two differently.",
+          "type": "boolean"
+        }
+      }
+    },
+    "ProblemSeries": {
+      "description": "One problem over the reports of one kind of recording.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "slowTicksOverMs",
+        "unit",
+        "values"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ReportText"
+        },
+        "title": {
+          "$ref": "#/$defs/Prose"
+        },
+        "kind": {
+          "enum": [
+            "time",
+            "lock-wait",
+            "allocation",
+            "heap",
+            "health",
+            "unknown"
+          ]
+        },
+        "slowTicksOverMs": {
+          "description": "Set for recordings of only the ticks over this many ms, whose costs are per slow tick.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unit": {
+          "enum": [
+            "ms per tick",
+            "MB per tick",
+            "percent"
+          ]
+        },
+        "values": {
+          "description": "One for each point. Null where the report is of another kind or does not list the problem, which is not the same as no cost.",
+          "type": "array",
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
         }
       }
     }
