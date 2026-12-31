@@ -1842,7 +1842,8 @@
       "required": [
         "method",
         "file",
-        "line"
+        "line",
+        "note"
       ],
       "properties": {
         "method": {
@@ -1853,6 +1854,13 @@
         },
         "line": {
           "type": "number"
+        },
+        "note": {
+          "description": "What is not certain about the line, such as that the source is another version. Null when nothing is.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -2187,7 +2195,8 @@
         "method",
         "percentOfProblem",
         "file",
-        "line"
+        "line",
+        "note"
       ],
       "properties": {
         "method": {
@@ -2206,6 +2215,13 @@
         "line": {
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "note": {
+          "description": "What is not certain about the line. Null when nothing is.",
+          "type": [
+            "string",
             "null"
           ]
         }

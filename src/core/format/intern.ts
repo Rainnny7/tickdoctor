@@ -96,6 +96,9 @@ class ByteStrings {
     }
 }
 
+/** Such as `(ILjava/lang/String;)V`. */
+const DESCRIPTOR = /^\([^\s()]*\)[^\s()]+$/;
+
 /** Numbers the methods of one report. Classes that differ only in a generated part are one. */
 export class FrameInterner {
     readonly names: FrameNames = { classNames: [], methodNames: [] };
@@ -103,6 +106,10 @@ export class FrameInterner {
     /** The first string id with the same class name, by string id. */
     private readonly classIds: number[] = [];
     private readonly firstWithName = new Map<string, number>();
+    /** The distinct descriptors, after the empty one. Anything else in their place counts as none. */
+    readonly descriptors: string[] = [''];
+    /** Places in `descriptors`, by string id. */
+    private readonly descriptorIds: number[] = [];
     /** Frame numbers by the pair of string ids. */
     private readonly pairs = new Map<number, number>();
     /** The pair and frame last seen at each place of a small cache, which spares most lookups in the map. */
@@ -136,6 +143,16 @@ export class FrameInterner {
         this.recentPairs[place] = pair;
         this.recentFrames[place] = frame;
         return frame;
+    }
+
+    descriptorOf(descriptorString: number): number {
+        let id = this.descriptorIds[descriptorString];
+        if (id === undefined) {
+            const text = this.strings.values[descriptorString]!;
+            id = DESCRIPTOR.test(text) ? this.descriptors.push(text) - 1 : 0;
+            this.descriptorIds[descriptorString] = id;
+        }
+        return id;
     }
 
     private nameClass(classString: number): number {

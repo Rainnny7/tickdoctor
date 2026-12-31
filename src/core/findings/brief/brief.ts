@@ -130,7 +130,7 @@ function developerPart({ developer, evidence, owner }: Problem): string[] {
     const { start, why, change, keep, from } = developer;
     const out = ['', 'FOR THE DEVELOPER', 'The report shows which methods ran and never their code. Read the code first, and check that what follows fits it.'];
     if (start) {
-        const place = start.file ? `, in ${quote(start.file)}${start.line ? ` line ${start.line}` : ''}` : '';
+        const place = start.file ? `, in ${quote(start.file)}${start.line ? ` line ${start.line}` : ''}${start.note ? ` (${start.note})` : ''}` : '';
         out.push(`Start with: ${quote(start.method)}${place} (${start.percentOfProblem.toFixed(0)}% of this problem)`);
     }
     if (evidence.callers.length) {

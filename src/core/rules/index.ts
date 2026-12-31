@@ -8,7 +8,7 @@
 export { outcomesOf, selectRules, targetOf, type Obstacle, type Outcome, type Selection, type Target } from './checks.ts';
 export { matchesStack, MAX_RULES, parseRulePack } from './schema.ts';
 export { findSetting, parseSettings, type Setting, type SettingLookup, type SettingPlace } from './settings.ts';
-export type { Applies, FrameMatcher, Gameplay, Origin, Platform, Rule, RulePack, SourceMatcher } from './types.ts';
+export type { Applies, CodeRange, CodeToken, FrameMatcher, Gameplay, Origin, Platform, Rule, RulePack, SourceMatcher } from './types.ts';
 export { MAX_FILE_LENGTH, RuleFileError } from './yaml.ts';
 import type { Model } from '../format/types.ts';
 import type { Rule, RulePack } from './types.ts';

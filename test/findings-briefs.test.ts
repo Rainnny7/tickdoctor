@@ -126,7 +126,7 @@ test('nothing else from the settings files gets into the result', async () => {
 
 test('the brief for a plugin says what is known, and that its code is not', async () => {
     const problem = await first({ ...LAGGING, players: 40, stacks: [[SHOP, 45_000], [ZOMBIE, 15_000]] });
-    assert.deepEqual(problem.developer!.start, { method: 'PriceTask#run', percentOfProblem: 100, file: null, line: null });
+    assert.deepEqual(problem.developer!.start, { method: 'PriceTask#run', percentOfProblem: 100, file: null, line: null, note: null });
     assert.equal(problem.developer!.why, null);
     assert.match(problem.brief, /Owner: `Shop` version `2\.0`/);
     assert.match(problem.brief, /never their code/);

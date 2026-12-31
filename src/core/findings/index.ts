@@ -35,7 +35,8 @@ import type { Answerable, FindingsResult, Measure, PlayerCapacity, Problem, Prob
 import { judge } from './verdict.ts';
 
 export type * from './types.ts';
-export { ownCostText, renderProblems } from './render.ts';
+export { renderProblems } from './render.ts';
+export { costText, ownCostText, SUMS_RANK_LOWER, sumsRankLower, unitText } from './wording.ts';
 
 /** Fewer busy samples than this and the order of the list would be luck. */
 export const MIN_SAMPLES = 500;

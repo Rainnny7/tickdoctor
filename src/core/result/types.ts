@@ -485,6 +485,8 @@ export interface SourcePlace {
     method: ReportText;
     file: string;
     line: number;
+    /** What is not certain about the line, such as that the source is another version. Null when nothing is. */
+    note: string | null;
 }
 
 export interface Advice {
@@ -565,6 +567,8 @@ export interface StartingPoint {
     /** Relative to the user's own project, when a config names it. */
     file: string | null;
     line: number | null;
+    /** What is not certain about the line. Null when nothing is. */
+    note: string | null;
 }
 
 /** How to see whether a fix worked. */

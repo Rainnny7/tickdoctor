@@ -1,240 +1,127 @@
-import { createHash } from 'node:crypto';
-import { readFile, readdir, stat, mkdir, writeFile } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
-import { NO_SOURCE, type SourceLine, type SourceLookup } from '../core/format/source.ts';
-import type { Codebase, Config } from '../core/format/types.ts';
-import { homeFolder } from '../files/home.ts';
-
 /**
- * Resolves a runtime class name to a file on disk.
+ * Knows which file holds a class, and keeps that between runs.
  *
- * One Groovy or Kotlin file can declare several classes and the file name does
- * not always match, so index the declarations instead of guessing paths.
+ * Only the outermost classes are listed. What is inside a file is read when a frame
+ * points to it, so the list stays small and holds little that a better reader would change.
+ *
+ * @author Braydon (Rainnny)
  */
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
+import { NO_SOURCE, type SourceLookup } from '../core/format/source.ts';
+import type { Config } from '../core/format/types.ts';
+import { homeFolder } from '../files/home.ts';
+import { eachOf, readAround, repoRelative, sourceFiles, textOf, type Found } from './files.ts';
+import { locator } from './locate.ts';
+import { groovyTypes, linesOf } from './read/groovy.ts';
+import { languageOf, readSource } from './read/read.ts';
 
-const TYPE_DECL =
-    /^\s*(?:@\w+(?:\([^)]*\))?\s*)*(?:(?:public|private|protected|static|final|abstract|sealed|open|data|internal)\s+)*(?:class|interface|enum|trait|object|record)\s+([A-Za-z_]\w*)/;
-const PACKAGE_DECL = /^\s*package\s+([\w.]+)/;
+/** Raise this whenever the reader names other classes than before, or the saved list changes its shape. */
+const INDEX_VERSION = 2;
 
-export interface Location {
-    file: string;
-    line: number;
-}
-
-export type SourceIndex = Map<string, Location>;
-
-const extsOf = (cb: Codebase): string[] => cb.extensions;
-
-const SKIP = new Set(['.git', 'node_modules', 'target', '.idea', 'build', '.gradle']);
-
-async function* walk(dir: string): AsyncGenerator<string> {
-    let entries;
-    try {
-        entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-        return; // configured root doesn't exist; the caller reports it
-    }
-    for (const e of entries) {
-        if (SKIP.has(e.name)) continue;
-        const full = join(dir, e.name);
-        if (e.isDirectory()) yield* walk(full);
-        else yield full;
-    }
-}
-
-export interface Found {
-    file: string;
-    /** The source root the file was found under, which is the package root. */
-    root: string;
-}
-
-export async function* sourceFiles(config: Config): AsyncGenerator<Found> {
-    for (const cb of config.codebases) {
-        const exts = extsOf(cb);
-        for (const sr of cb.sourceRoots) {
-            const root = join(cb.path, sr);
-            for await (const file of walk(root)) {
-                if (exts.some((e) => file.endsWith(e))) yield { file, root };
-            }
-        }
-    }
-}
+/** The files that declare each class, in the order of the config. */
+export type SourceIndex = Map<string, string[]>;
 
 /**
- * A Groovy file with no class declaration still becomes a class: GroovyScriptEngine
- * names it after the script's path relative to the script root, so
- * tools/cleanup.groovy runs as class `tools.cleanup`.
- * Those frames are real (`cleanup.run`), so derive the
- * implicit name from the path rather than only indexing declared types.
+ * A Groovy file without a class still becomes one: GroovyScriptEngine names it after
+ * its path below the script root, so tools/cleanup.groovy runs as `tools.cleanup`.
  */
-function implicitClassName(found: Found): string {
-    const rel = relative(found.root, found.file).split(sep).join('/');
-    return rel.replace(/\.[^./]+$/, '').split('/').join('.');
+function scriptName({ root, file }: Found): string {
+    return relative(root, file).replace(/\.[^./\\]+$/, '').split(sep).join('.');
 }
 
-async function indexFile(found: Found, index: SourceIndex): Promise<void> {
-    let text: string;
-    try {
-        text = await readFile(found.file, 'utf8');
-    } catch {
-        return;
+async function classesIn(found: Found): Promise<string[]> {
+    const text = await textOf(found.file);
+    if (text === null) {
+        return [];
     }
-    const lines = text.split(/\r?\n/);
-    let pkg = '';
-    let declared = false;
+    if (languageOf(found.file) === 'groovy') {
+        return [...groovyTypes(linesOf(text)).keys(), scriptName(found)];
+    }
+    const names: string[] = [];
+    for (const { name, within } of readSource(text, found.file)?.types ?? []) {
+        // a dollar alone does not make a class an inner one
+        if (within === null && !names.some((outer) => name.startsWith(`${outer}$`))) {
+            names.push(name);
+        }
+    }
+    // the parts of a Kotlin class made from several files, which callers see as one
+    return names.flatMap((name) => (name.includes('__') ? [name, name.slice(0, name.indexOf('__'))] : [name]));
+}
 
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!;
-        if (!pkg) {
-            const p = PACKAGE_DECL.exec(line);
-            if (p) {
-                pkg = p[1]!;
-                continue;
+/** Reads every source file and lists its classes. */
+export async function buildIndex(config: Config): Promise<SourceIndex> {
+    return indexOf(await sourceFiles(config));
+}
+
+async function indexOf(files: Found[]): Promise<SourceIndex> {
+    const index: SourceIndex = new Map();
+    const classes = await eachOf(files, classesIn);
+    classes.forEach((names, i) => {
+        const { file } = files[i]!;
+        for (const name of new Set(names)) {
+            const known = index.get(name);
+            if (!known) {
+                index.set(name, [file]);
+            } else if (!known.includes(file)) {
+                known.push(file);
             }
         }
-        const t = TYPE_DECL.exec(line);
-        if (t) {
-            declared = true;
-            const fqcn = pkg ? `${pkg}.${t[1]}` : t[1]!;
-            // first declaration wins; sourceRoots are scanned in config order
-            if (!index.has(fqcn)) index.set(fqcn, { file: found.file, line: i + 1 });
-        }
-    }
-
-    // script-body files, and a path-derived alias for declared ones, registered
-    // only if nothing better claimed the name
-    const implicit = implicitClassName(found);
-    if (!index.has(implicit)) index.set(implicit, { file: found.file, line: declared ? 1 : 1 });
-}
-
-export async function buildIndex(config: Config): Promise<SourceIndex> {
-    const index: SourceIndex = new Map();
-    for await (const found of sourceFiles(config)) await indexFile(found, index);
+    });
     return index;
 }
 
 const cacheFile = (): string => join(homeFolder(), 'source-index.json');
 
-/** Cheap enough to recompute every run: path, size and mtime of every file across the roots, in scan order. */
-async function signature(config: Config): Promise<string> {
+/** Changes with the path, size and date of any file. Cheap enough to work out on every run. */
+async function signature(files: Found[]): Promise<string> {
     const hash = createHash('sha1');
-    for await (const found of sourceFiles(config)) {
-        const s = await stat(found.file);
-        hash.update(`${found.root}\0${found.file}\0${s.size}\0${s.mtimeMs}\n`);
-    }
-    return hash.digest('hex');
+    const lines = await eachOf(files, async ({ root, file }) => {
+        const { size, mtimeMs } = await stat(file).catch(() => ({ size: 0, mtimeMs: 0 }));
+        return `${root}\0${file}\0${size}\0${mtimeMs}\n`;
+    });
+    return hash.update(lines.join('')).digest('hex');
 }
 
-/** With no codebases the index is empty and the cache is left alone, so a metadata-only run does not wipe it. */
-export async function loadIndex(config: Config, opts: { refresh?: boolean } = {}): Promise<SourceIndex> {
-    if (!config.codebases.length) return new Map();
-    const sig = await signature(config);
-    if (!opts.refresh) {
+/** With no codebases the index is empty and the cache is left alone, so such a run does not wipe it. */
+export async function loadIndex(config: Config, { refresh = false }: { refresh?: boolean } = {}): Promise<SourceIndex> {
+    if (!config.codebases.length) {
+        return new Map();
+    }
+    const files = await sourceFiles(config);
+    const state = await signature(files);
+    if (!refresh) {
         try {
-            const cached = JSON.parse(await readFile(cacheFile(), 'utf8')) as {
-                signature: string;
-                entries: Array<[string, Location]>;
-            };
-            if (cached.signature === sig) return new Map(cached.entries);
+            const saved = JSON.parse(await readFile(cacheFile(), 'utf8')) as { version?: number; signature: string; classes: Array<[string, string[]]> };
+            if (saved.version === INDEX_VERSION && saved.signature === state) {
+                return new Map(saved.classes);
+            }
         } catch {
-            // no usable cache, so rebuild
+            // no usable cache, so read the files again
         }
     }
-    const index = await buildIndex(config);
+    const index = await indexOf(files);
     try {
         await mkdir(homeFolder(), { recursive: true });
-        await writeFile(cacheFile(), JSON.stringify({ signature: sig, entries: [...index] }));
+        await writeFile(cacheFile(), JSON.stringify({ version: INDEX_VERSION, signature: state, classes: [...index] }));
     } catch {
-        // the cache is an optimisation, not a requirement
+        // the cache saves time and nothing depends on it
     }
     return index;
 }
 
-export function resolve(index: SourceIndex, className: string): Location | null {
-    return index.get(className) ?? null;
-}
-
-/**
- * The frame's method name as written in source. JVM synthetic names wrap it:
- * `lambda$reload$3` (javac), `reload$lambda$17` (kotlinc), `access$reload`,
- * `reload$default`. Constructors and static init have no name to search for.
- */
-export function sourceMethodName(methodName: string): string | null {
-    if (methodName.startsWith('<')) return null;
-    const bare = methodName.replace(/^(?:lambda|access)\$/, '');
-    return bare.split('$')[0] || null;
-}
-
-const DECL_KEYWORDS_NOT_TYPES = '(?!(?:return|new|throw|else|yield|await|case|assert|if|while|for|in|is|as)\\s)';
-
-function methodDecl(name: string): RegExp {
-    const n = name.replace(/[$]/g, '\\$');
-    return new RegExp(
-        '^\\s*(?:@\\w+(?:\\([^)]*\\))?\\s+)*' +
-            '(?:(?:public|private|protected|internal|static|final|abstract|synchronized|override|open|suspend|inline|operator|infix|tailrec|native|default)\\s+)*' +
-            '(?:<[^>]*>\\s+)?' +
-            `(?:fun\\s+(?:<[^>]*>\\s*)?(?:[\\w.<>?]+\\.)?|def\\s+(?:[\\w.<>\\[\\]?]+\\s+)?|${DECL_KEYWORDS_NOT_TYPES}[\\w.<>\\[\\]?,]+\\s+)` +
-            `${n}\\s*\\(`,
-    );
-}
-
-/**
- * Where to point for a blamed method when spark carries no line number, which
- * is every frame from the async engine. The class declaration is the fallback,
- * but it lands on imports and fields, so source rules would scan the wrong code.
- */
-export async function locate(index: SourceIndex, className: string, methodName: string): Promise<Location | null> {
-    const cls = resolve(index, className);
-    if (!cls) return null;
-    const name = sourceMethodName(methodName);
-    if (!name) return cls;
-    let lines: string[];
-    try {
-        lines = (await readFile(cls.file, 'utf8')).split(/\r?\n/);
-    } catch {
-        return cls;
-    }
-    const decl = methodDecl(name);
-    // the class's own body first, since one file can declare several classes
-    for (let i = cls.line - 1; i < lines.length; i++) if (decl.test(lines[i]!)) return { file: cls.file, line: i + 1 };
-    for (let i = 0; i < cls.line - 1; i++) if (decl.test(lines[i]!)) return { file: cls.file, line: i + 1 };
-    return cls;
-}
-
-/** Read a window of source around a line. */
-export async function readAround(file: string, line: number, context = 4): Promise<SourceLine[]> {
-    let text: string;
-    try {
-        text = await readFile(file, 'utf8');
-    } catch {
-        return [];
-    }
-    const lines = text.split(/\r?\n/);
-    const from = Math.max(0, line - 1 - context);
-    const to = Math.min(lines.length, line + context);
-    const out: SourceLine[] = [];
-    for (let i = from; i < to; i++) out.push({ n: i + 1, text: lines[i]! });
-    return out;
-}
-
-/** Lets the core look up frames in an index of the user's files. */
+/** Lets the core look up frames in the user's files. */
 export function sourceLookup(config: Config, index: SourceIndex): SourceLookup {
     if (!index.size) {
         return NO_SOURCE;
     }
+    const locate = locator(index);
     return {
-        async locate(className, methodName) {
-            const found = await locate(index, className, methodName);
+        async locate(frame) {
+            const found = await locate(frame);
             return found && { ...found, repoPath: repoRelative(config, found.file) };
         },
         readAround,
     };
-}
-
-export function repoRelative(config: Config, file: string): string {
-    for (const cb of config.codebases) {
-        const rel = relative(cb.path, file);
-        if (!rel.startsWith('..')) return `${cb.name}/${rel.split(sep).join('/')}`;
-    }
-    return file;
 }

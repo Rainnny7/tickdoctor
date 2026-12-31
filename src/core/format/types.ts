@@ -241,6 +241,10 @@ export interface CallTree {
     frame: Int32Array;
     /** 0 when spark did not record one. */
     line: Int32Array;
+    /** The JVM's descriptor of the method, as a place in `descriptors`. Only the async engine records them. */
+    descriptor: Int32Array;
+    /** Starts with the empty one. All threads share the list. */
+    descriptors: readonly string[];
     /** -1 at the top of the thread. */
     parent: Int32Array;
     /** Time in the method itself, not in what it called: `windowCount` numbers for each node. */

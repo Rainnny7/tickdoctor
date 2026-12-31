@@ -191,7 +191,9 @@ Then ask it about a spark link or a downloaded report. More in
   collector, compiler and lock rules cannot fire.
 - A heap summary lists objects by their own size, not what they keep alive, so
   it cannot prove a leak.
-- Mapping to your source matches text patterns and can miss.
+- Mapping to your source reads Java and Kotlin as code, and says when a line is not certain or
+  your source is not the version that ran. Groovy is matched line by line and can miss. Reports
+  without line numbers point to the method.
 
 ## Credits and licence
 

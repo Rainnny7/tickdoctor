@@ -114,6 +114,7 @@ export function developerTask(subject: DeveloperSubject): DeveloperTask | null {
             percentOfProblem: own ? 100 : first?.percentOfProblem ?? evidence.callers[0]?.percentOfProblem ?? 100,
             file: place?.file ?? null,
             line: place?.line ?? null,
+            note: place?.note ?? null,
         },
         why: known ? rule!.why : null,
         change: known ? stepsOf(known) : changesFor(subject),

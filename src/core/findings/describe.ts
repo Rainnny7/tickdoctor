@@ -4,7 +4,8 @@
  * @author Braydon (Rainnny)
  */
 import type { Rule } from '../rules/index.ts';
-import { NO_SOURCE, type SourceLookup } from '../format/source.ts';
+import { NO_SOURCE, type SourceFrame, type SourceLookup } from '../format/source.ts';
+import { sourceFrameAt } from '../tree/calltree.ts';
 import { AREAS, CONTEXTS, NESTED_AREAS, playerPart, type AreaId } from './areas.ts';
 import type { Forest } from './forest.ts';
 import { outerClass, shortClass, shortMethod, type FrameFacts, type FrameTable } from './frames.ts';
@@ -283,7 +284,7 @@ async function sourceOf(pick: Pick, context: GroupContext): Promise<Problem['sou
     if (source === NO_SOURCE) {
         return [];
     }
-    const costs = new Map<number, { cost: number; lines: Map<number, number> }>();
+    const costs = new Map<number, { cost: number; frames: Map<string, { frame: SourceFrame; cost: number }> }>();
     for (const sample of pick.samples) {
         // below the anchor for a plugin's own row, above it for a lock its code runs into
         for (let up = sample; up >= 0; up = forest.parent[up]!) {
@@ -291,21 +292,23 @@ async function sourceOf(pick: Pick, context: GroupContext): Promise<Problem['sou
             if (facts.plugin < 0 || !table.plugins[facts.plugin]!.yours) {
                 continue;
             }
-            const entry = costs.get(facts.id) ?? { cost: 0, lines: new Map<number, number>() };
-            const line = forest.owners[up]!.line[forest.index[up]!]!;
+            const entry = costs.get(facts.id) ?? { cost: 0, frames: new Map<string, { frame: SourceFrame; cost: number }>() };
+            const frame = sourceFrameAt(forest.owners[up]!, forest.index[up]!);
+            const key = `${frame.line} ${frame.descriptor}`;
+            const same = entry.frames.get(key) ?? { frame, cost: 0 };
             entry.cost += forest.cost[sample]!;
-            entry.lines.set(line, (entry.lines.get(line) ?? 0) + forest.cost[sample]!);
+            same.cost += forest.cost[sample]!;
+            entry.frames.set(key, same);
             costs.set(facts.id, entry);
             break;
         }
     }
     const out: Problem['source'] = [];
-    for (const [id, { lines }] of [...costs].sort((a, b) => b[1].cost - a[1].cost).slice(0, 3)) {
-        const facts = table.frames[id]!;
-        const found = await source.locate(facts.className, facts.methodName);
+    for (const [id, { frames }] of [...costs].sort((a, b) => b[1].cost - a[1].cost).slice(0, 3)) {
+        const [heaviest] = [...frames.values()].sort((a, b) => b.cost - a.cost);
+        const found = await source.locate(heaviest!.frame);
         if (found) {
-            const line = [...lines].sort((a, b) => b[1] - a[1])[0]![0];
-            out.push({ method: shortMethod(facts), file: found.repoPath, line: line || found.line });
+            out.push({ method: shortMethod(table.frames[id]!), file: found.repoPath, line: found.line, note: found.note });
         }
     }
     return out;

@@ -129,7 +129,7 @@ const describeSetting = (setting: Found.SettingAdvice, mark: Mark): Result.Setti
 });
 
 const describeTask = ({ start, why, change, keep, from }: Found.DeveloperTask, mark: Mark): Result.DeveloperTask => ({
-    start: start && { method: reportText(start.method), percentOfProblem: round(start.percentOfProblem), file: start.file, line: start.line },
+    start: start && { method: reportText(start.method), percentOfProblem: round(start.percentOfProblem), file: start.file, line: start.line, note: start.note },
     why: why === null ? null : mark(why),
     change: change.map(mark),
     keep: keep.map(mark),
@@ -190,7 +190,7 @@ function describeProblem(problem: Found.Problem, id: Result.ReportText, mark: Ma
             },
             deviation: describeDeviation(evidence.deviation),
         },
-        source: problem.source.map(({ method, file, line }) => ({ method: reportText(method), file, line })),
+        source: problem.source.map(({ method, file, line, note }) => ({ method: reportText(method), file, line, note })),
         explanation: mark(problem.explanation),
         advice: problem.advice.map(({ text, gameplay, from }) => ({ text: mark(text), gameplay: gameplay && { effect: gameplay.effect, undo: gameplay.undo }, addedFrom: from })),
         settings: problem.settings.map((setting) => describeSetting(setting, mark)),
@@ -451,8 +451,8 @@ function namesIn(findings: Found.FindingsResult, { worthChecking }: ServerState)
 
 // ---- details ----
 
-const describePlace = (method: string, file: string | null, line: number | undefined): Result.SourcePlace | null =>
-    file === null ? null : { method: reportText(method), file, line: line ?? 0 };
+const describePlace = (method: string, file: string | null, location: Hotspot['location']): Result.SourcePlace | null =>
+    file === null || location === null ? null : { method: reportText(method), file, line: location.line, note: location.note };
 
 const describeMethod = (spot: Hotspot): Result.Method => ({
     name: reportText(spot.title),
@@ -462,7 +462,7 @@ const describeMethod = (spot: Hotspot): Result.Method => ({
     percent: percent(spot.share),
     ms: round(spot.selfTotal),
     msPerTick: roundOrNull(spot.msPerTick),
-    source: describePlace(spot.title, spot.repoPath, spot.location?.line),
+    source: describePlace(spot.title, spot.repoPath, spot.location),
     threads: spot.threads.slice(0, MAX_THREAD_NAMES).map(reportText),
     spentIn: spot.contributors.map(({ frame, share }) => ({ name: reportText(frame), percent: percent(share) })),
     stack: spot.stack.map(reportText),
@@ -526,7 +526,7 @@ function describeAllocation(report: AllocReport): Result.Allocation {
             bytes: round(site.bytes),
             percent: percent(site.bytes / report.totalBytes),
             bytesPerTick: roundOrNull(site.bytesPerTick),
-            source: describePlace(site.title, site.repoPath, site.location?.line),
+            source: describePlace(site.title, site.repoPath, site.location),
             through: site.via.map(({ frame, bytes }) => ({ name: reportText(frame), percent: percent(bytes / site.bytes) })),
             stack: site.stack.map(reportText),
         })),

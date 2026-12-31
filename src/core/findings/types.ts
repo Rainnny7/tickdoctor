@@ -176,8 +176,8 @@ export interface ForkSetting {
 
 /** What someone who can change the code needs, for a problem that sits in code. */
 export interface DeveloperTask {
-    /** The method to read first. */
-    start: { method: string; percentOfProblem: number; file: string | null; line: number | null } | null;
+    /** The method to read first. The note says what is not certain about the line. */
+    start: { method: string; percentOfProblem: number; file: string | null; line: number | null; note: string | null } | null;
     /** Why this pattern is slow, when a rule recognised it. */
     why: string | null;
     /** What to change, one step each. */
@@ -294,8 +294,8 @@ export interface Problem {
     evidence: Evidence;
     /** Where to look on the server. Null when the problem has nothing to do with places. */
     places: ProblemPlaces | null;
-    /** Where your own code is involved, most expensive first. */
-    source: Array<{ method: string; file: string; line: number }>;
+    /** Where your own code is involved, most expensive first. The note says what is not certain about the line. */
+    source: Array<{ method: string; file: string; line: number; note: string | null }>;
     /** Why this costs time. */
     explanation: string;
     /** Safe changes first, then those that affect gameplay. */

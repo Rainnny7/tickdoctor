@@ -1,19 +1,19 @@
 /**
- * The static source scan and method lookup.
+ * The static source scan.
  *
  * @author Braydon (Rainnny)
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
-import { buildIndex } from '../src/source/source.ts';
+import { resolveRules } from '../src/rules/builtin.ts';
+import { scanCodebase, type ScanReport } from '../src/source/scan.ts';
+import { withProject } from './support/source-project.ts';
 import type { Config } from '../src/core/format/types.ts';
 
 test('static scan reads the codebase and flags anti-patterns, language-gated', async () => {
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
-    const { scanCodebase } = await import('../src/source/scan.ts');
-    const { resolveRules } = await import('../src/rules/builtin.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-scan-'));
     try {
@@ -44,8 +44,6 @@ test('static scan reads the codebase and flags anti-patterns, language-gated', a
 test('scan suppresses via tickdoctor:ignore and respects source precision', async () => {
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
-    const { scanCodebase } = await import('../src/source/scan.ts');
-    const { resolveRules } = await import('../src/rules/builtin.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-sup-'));
     try {
@@ -74,29 +72,80 @@ test('scan suppresses via tickdoctor:ignore and respects source precision', asyn
     }
 });
 
-test('an async-engine frame with no line number points at the method, not the class header', async () => {
-    const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
-    const { tmpdir } = await import('node:os');
-    const { locate } = await import('../src/source/source.ts');
+/** Where one rule matches, as `line method`. */
+function placesOf(report: ScanReport, id: string): string[] {
+    const result = report.results.find(({ rule }) => rule.id === id);
+    return result?.matches.map(({ line, method }) => `${line} ${method}`) ?? [];
+}
 
-    const dir = await mkdtemp(join(tmpdir(), 'spark-locate-'));
-    try {
-        await mkdir(join(dir, 'src'), { recursive: true });
-        await writeFile(
-            join(dir, 'src', 'S.kt'),
-            'package d\nimport java.io.File\nclass S(val f: File) {\n    var lastModified = 0L\n    fun reload() {\n        if (f.lastModified() != lastModified) return\n    }\n    fun lastModified(): Long {\n        return f.lastModified()\n    }\n}\n',
-        );
-        await writeFile(join(dir, 'src', 'G.groovy'), 'package d\nclass G {\n    static void main(String[] args) {\n        sendInfo(1)\n    }\n    static void sendInfo(int n) {}\n}\n');
-        const config: Config = { rulePacks: 'auto', codebases: [{ name: 'd', path: dir, sourceRoots: ['src'], packages: ['d.'], extensions: ['.kt', '.groovy'] }] };
-        const index = await buildIndex(config);
+const PRICES = `package shop;
 
-        assert.equal((await locate(index, 'd.S', 'lastModified'))!.line, 8, 'skips the property and the call, lands on the fun');
-        assert.equal((await locate(index, 'd.S', 'reload$lambda$17'))!.line, 5, 'kotlinc lambda names resolve to their enclosing method');
-        assert.equal((await locate(index, 'd.S', 'lambda$reload$3'))!.line, 5, 'javac lambda names resolve too');
-        assert.equal((await locate(index, 'd.G', 'sendInfo'))!.line, 6, 'a bare call is not a declaration');
-        assert.equal((await locate(index, 'd.S', '<init>'))!.line, 3, 'constructors fall back to the class');
-        assert.equal((await locate(index, 'd.S', 'missing'))!.line, 3, 'unknown methods fall back to the class');
-    } finally {
-        await rm(dir, { recursive: true, force: true });
+class Prices {
+    static final Pattern NAME = Pattern.compile("a");
+    static final Pattern LONG =
+        Pattern.compile("b");
+    // String.format("in a comment");
+    /* Math.random() */
+    String note = "String.format(x) and Math.random()";
+    String block = """
+        Math.random()
+        """;
+    String label(int price) {
+        return String.format("%d", price);
     }
+    Runnable roll = () -> {
+        double chance = Math
+            // a comment in between
+            .random();
+    };
+    String clean(String text) {
+        return text
+            .replaceAll(
+                "&[0-9a-f]", "");
+    }
+    String plain(String text) {
+        text.replaceAll(rule,
+            "x");
+        return text.replaceAll(pattern("y"), "x");
+    }
+    void quiet() {
+        // tickdoctor:ignore regex-recompile
+        boolean good = text
+            .trim()
+            .matches("[a-z]+");
+        boolean bad = text.matches("[a-z]+");
+        String text = "tickdoctor:ignore"; double chance = Math.random();
+    }
+}
+`;
+
+test('the scan sees code and not comments or strings, also over several lines, and names the method', async () => {
+    await withProject({ 'shop/Prices.java': PRICES }, async ({ config }) => {
+        const report = await scanCodebase(config, resolveRules(['jvm']), ['jvm']);
+        assert.deepEqual(placesOf(report, 'string-concat-hot'), ['14 Prices.label']);
+        assert.deepEqual(placesOf(report, 'shared-random-contention'), ['17 null', '37 Prices.quiet'], 'a field is not a method');
+        assert.deepEqual(placesOf(report, 'regex-recompile'), ['23 Prices.clean', '36 Prices.quiet']);
+        assert.equal(report.suppressed, 1);
+    });
+});
+
+test('Kotlin chains are followed over lines, and only inside their own statement', async () => {
+    const text = `package shop
+
+fun open(shops: List<Shop>) = shops
+    .asSequence()
+    .filter { it.open }
+    .toList()
+
+fun apart(shops: List<Shop>) {
+    val all = shops.asSequence()
+    val copy = shops.toList()
+    println("${'$'}{shops.toList()} .toList()")
+}
+`;
+    await withProject({ 'shop/shops.kt': text }, async ({ config }) => {
+        const report = await scanCodebase(config, resolveRules(['jvm', 'kotlin']), ['jvm', 'kotlin']);
+        assert.deepEqual(placesOf(report, 'kotlin-sequence-terminal-copy'), ['4 open']);
+        assert.deepEqual(placesOf(report, 'kotlin-defensive-copy-hot'), ['10 apart', '11 apart'], 'the code inside a string template counts, its text does not');
+    });
 });

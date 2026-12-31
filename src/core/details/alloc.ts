@@ -1,6 +1,6 @@
 import { isGlue, normaliseClass, type Classifier, type Owner } from '../classify/attribute.ts';
-import type { SourceLine, SourceLookup } from '../format/source.ts';
-import { addSelf, displayStack, perFrame } from '../tree/calltree.ts';
+import type { SourceFrame, SourceLine, SourceLookup } from '../format/source.ts';
+import { addSelf, displayStack, perFrame, sourceFrameAt } from '../tree/calltree.ts';
 import { aggregationMode, profileDurationMs } from '../tree/windows.ts';
 import type { Model, SamplerMetadata, Thread } from '../format/types.ts';
 
@@ -34,7 +34,8 @@ export interface AllocSite {
     key: string;
     title: string;
     blame: { className: string; methodName: string; owner: Owner; viaClosure: boolean };
-    location: { file: string; line: number } | null;
+    /** The note says what is not certain about the line. */
+    location: { file: string; line: number; note: string | null } | null;
     repoPath: string | null;
     bytes: number;
     bytesByWindow: Float64Array;
@@ -175,7 +176,8 @@ function overviewOwner(thread: Thread, node: number, factsOf: (frame: number) =>
 interface Acc {
     key: string;
     blame: AllocSite['blame'];
-    blameLine: number;
+    /** The blamed method as the report names it, for finding its source. */
+    blamed: SourceFrame;
     bytesByWindow: Float64Array;
     via: Map<string, number>;
     threads: Set<string>;
@@ -222,7 +224,6 @@ export async function analyseAllocations(
 
     const add = (map: Map<string, Acc>, thread: Thread, node: number, { target, via }: Target) => {
         const self = thread.selfTotal[node]!;
-        const line = thread.line[target]!;
         const blame = blameOf(thread.names)(thread.frame[target]!);
         const key = `${blame.className}#${blame.methodName}`;
         let acc = map.get(key);
@@ -230,7 +231,7 @@ export async function analyseAllocations(
             acc = {
                 key,
                 blame,
-                blameLine: line,
+                blamed: sourceFrameAt(thread, target),
                 bytesByWindow: zeros(windowCount),
                 via: new Map(),
                 threads: new Set(),
@@ -248,8 +249,8 @@ export async function analyseAllocations(
             acc.repSelf = self;
             acc.repThread = thread;
             acc.repAlloc = node;
-            if (line) {
-                acc.blameLine = line;
+            if (thread.line[target] || !acc.blamed.line) {
+                acc.blamed = sourceFrameAt(thread, target);
             }
         }
     };
@@ -302,12 +303,12 @@ export async function analyseAllocations(
             let location: AllocSite['location'] = null;
             let repoPath: string | null = null;
             let source: SourceLine[] = [];
-            const resolved = await lookup.locate(acc.blame.className, acc.blame.methodName);
+            const resolved = await lookup.locate(acc.blamed);
             if (resolved) {
-                const line = acc.blameLine || resolved.line;
-                location = { file: resolved.file, line };
+                const { file, line, note } = resolved;
+                location = { file, line, note };
                 repoPath = resolved.repoPath;
-                source = await lookup.readAround(resolved.file, line, 5);
+                source = await lookup.readAround(file, line, 5);
             }
 
             const bytes = acc.bytesByWindow.reduce((a, b) => a + b, 0);

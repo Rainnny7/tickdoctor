@@ -1,7 +1,8 @@
 import { isShadedLibrary, normaliseClass, type Classifier, type Owner } from '../classify/attribute.ts';
+import type { SourceFrame } from '../format/source.ts';
 import type { FrameNames, Model, Thread, ThreadState } from '../format/types.ts';
 import { WAIT_KINDS, type WaitKind } from '../classify/waits/classify.ts';
-import { addSelf, frameKey, IDLE, perFrame, stateAt } from './calltree.ts';
+import { addSelf, frameKey, IDLE, perFrame, sourceFrameAt, stateAt } from './calltree.ts';
 
 /**
  * Splits every hot frame by the method it was doing work FOR, per node.
@@ -44,7 +45,8 @@ export interface AttributedFrame extends SelfSeries {
     blame: { className: string; methodName: string; owner: Owner; viaClosure: boolean } | null;
     /** Groups rows in the report: the blamed method when blamed, else the frame. */
     groupKey: string;
-    blameLine: number;
+    /** The blamed method as the report names it, for finding its source. Null when nothing is blamed. */
+    blamed: SourceFrame | null;
     /** The heaviest node in this bucket, whose stack stands for all of it. */
     thread: Thread;
     node: number;
@@ -250,7 +252,7 @@ export function attributeFrames(model: Model, classifier: Classifier): Attribute
             threads: bucket.threads,
             blame: blamed < 0 ? null : blameDescription(thread.names, thread.frame[blamed]!, classifier),
             groupKey: bucket.groupKey,
-            blameLine: blamed < 0 ? 0 : thread.line[blamed]!,
+            blamed: blamed < 0 ? null : sourceFrameAt(thread, blamed),
             thread,
             node: bucket.repIndex,
         };

@@ -5,9 +5,12 @@
  * @author Braydon (Rainnny)
  */
 import { buildClassifier } from '../core/classify/attribute.ts';
+import { analyseAllocations } from '../core/details/alloc.ts';
+import { analyse } from '../core/details/analyze.ts';
 import { analyseHeap } from '../core/details/heap.ts';
 import { findProblems, type FindingsInput } from '../core/findings/index.ts';
-import { decode } from '../core/format/decode.ts';
+import { decode, type Decoded } from '../core/format/decode.ts';
+import { NO_SOURCE } from '../core/format/source.ts';
 import type { Model, SparkType } from '../core/format/types.ts';
 import { judgeHealth, stateOf, type StateSettings } from '../core/health/index.ts';
 import { callPaths, healthResult, heapResult, problemIds, profileResult, safeReport, type CallPaths, type ReportResult } from '../core/result/index.ts';
@@ -16,6 +19,7 @@ import { modelEnvironment } from '../core/runtime/environment.ts';
 import { buildModel } from '../core/tree/tree.ts';
 import { analysisState } from '../files/shipped.ts';
 import { detectPacks, readOverlapGroups, readSettings, resolveRules } from '../rules/builtin.ts';
+import { ReportError } from './errors.ts';
 
 /** A judged report. */
 export interface OpenReport {
@@ -33,9 +37,29 @@ const weigh = (model: Model): number =>
 /** What holds no call paths: a saved result, a heap summary or a health report. */
 export const withoutPaths = (result: ReportResult): OpenReport => ({ result, pathsOf: async () => null, bytes: JSON.stringify(result).length * 2 });
 
+/** As many rows as the command line shows when it is not told otherwise. */
+const METHODS = 12;
+const ALLOCATION_SITES = 25;
+
+export interface JudgeOptions {
+    /** Also fills `details` and `allocation`, which takes longer. */
+    details?: boolean;
+    /** Called when the report was read and the judging begins. */
+    onRead?: () => void;
+}
+
+function read(buffer: Uint8Array, type: SparkType | null): Decoded {
+    try {
+        return decode(buffer, type);
+    } catch (error) {
+        throw new ReportError('damaged', error instanceof Error ? error.message : 'could not read this spark report', { cause: error });
+    }
+}
+
 /** Judges an unpacked report. `type` is what the server said it is, if it did. */
-export async function judgeReport(buffer: Uint8Array, type: SparkType | null): Promise<OpenReport> {
-    const raw = decode(buffer, type);
+export async function judgeReport(buffer: Uint8Array, type: SparkType | null, { details = false, onRead }: JudgeOptions = {}): Promise<OpenReport> {
+    const raw = read(buffer, type);
+    onRead?.();
     // taken before the report is cleaned: only values that a problem names are shown
     const settings: StateSettings = { catalogue: readSettings(), files: raw.data.metadata?.server_configurations, overlapGroups: readOverlapGroups() };
     const decoded = safeReport(raw);
@@ -50,18 +74,22 @@ export async function judgeReport(buffer: Uint8Array, type: SparkType | null): P
 
     const model = buildModel(decoded.data);
     if (!model.threads.length) {
-        throw new Error('this report holds no threads, so there is nothing to look at');
+        throw new ReportError('empty', 'this report holds no threads, so there is nothing to look at');
     }
     const rules = selectRules(resolveRules(detectPacks(model)), targetOf(model));
+    const classifier = buildClassifier({ codebases: [] }, model.classSources);
     const input: FindingsInput = {
         model,
         environment: modelEnvironment(model),
-        classifier: buildClassifier({ codebases: [] }, model.classSources),
+        classifier,
         rules: rules.rules,
     };
     const findings = await findProblems({ ...input, settings });
+    const measured = !details ? {}
+        : model.mode === 'ALLOCATION' ? { allocation: await analyseAllocations(model, NO_SOURCE, classifier, { limit: ALLOCATION_SITES }) }
+            : { analysis: await analyse(model, { codebases: [] }, NO_SOURCE, { limit: METHODS, onlyOurs: false, micro: true }) };
     return {
-        result: profileResult({ model, findings, rules, state: stateOf(model, findings, settings), digest }),
+        result: profileResult({ model, findings, rules, state: stateOf(model, findings, settings), digest, ...measured }),
         // looked up again on demand: it takes less than a second, and the samples would double the memory.
         // The settings change no path, so the private files are not kept for it
         pathsOf: async (id) => {

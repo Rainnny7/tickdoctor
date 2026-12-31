@@ -8,6 +8,7 @@
  *
  * @author Braydon (Rainnny)
  */
+import type { SourceFrame } from '../format/source.ts';
 import type { CallTree, FrameNames, Thread, ThreadState } from '../format/types.ts';
 
 /** Values of `Thread.state`. */
@@ -37,6 +38,12 @@ export function frameAt(tree: CallTree, node: number): FrameRef {
         methodName: tree.names.methodNames[frame]!,
         lineNumber: tree.line[node]!,
     };
+}
+
+/** What to ask a source lookup for the code of a node. */
+export function sourceFrameAt(tree: CallTree, node: number): SourceFrame {
+    const { className, methodName, lineNumber: line } = frameAt(tree, node);
+    return { className, methodName, line, descriptor: tree.descriptors[tree.descriptor[node]!]! };
 }
 
 /** The method as `class#method`, which is how methods are keyed and matched. */

@@ -23,7 +23,7 @@ import { DELIMITED, eachField, FIXED64, VARINT, type WireReader } from './wire.t
 /** Field numbers of ThreadNode in spark_sampler.proto. */
 const THREAD = { name: 1, children: 3, times: 4, childrenRefs: 5 } as const;
 /** Field numbers of StackTraceNode. */
-const NODE = { className: 3, methodName: 4, lineNumber: 6, times: 8, childrenRefs: 9 } as const;
+const NODE = { className: 3, methodName: 4, lineNumber: 6, descriptor: 7, times: 8, childrenRefs: 9 } as const;
 
 /**
  * Times a small report may have room for beyond its own size. Real nodes spend 8
@@ -209,6 +209,7 @@ function decodeThread(reader: WireReader, threadStart: number, threadEnd: number
     const empty = interner.stringAt(0, 0);
     const frame = new Int32Array(count);
     const line = new Int32Array(count);
+    const descriptor = new Int32Array(count);
     const parent = new Int32Array(count);
     const self = new Float64Array(count * windowCount);
     const totalByWindow = new Float64Array(windowCount);
@@ -239,6 +240,10 @@ function decodeThread(reader: WireReader, threadStart: number, threadEnd: number
                 } else {
                     methodName = text;
                 }
+            } else if (id === NODE.descriptor && wireType === DELIMITED) {
+                const stringEnd = reader.fieldEnd(end);
+                descriptor[node] = interner.descriptorOf(interner.stringAt(reader.position, stringEnd));
+                reader.position = stringEnd;
             } else if (id === NODE.lineNumber && wireType === VARINT) {
                 line[node] = reader.varint();
             } else if (id === 0) {
@@ -292,5 +297,5 @@ function decodeThread(reader: WireReader, threadStart: number, threadEnd: number
         }
         selfTotal[i] = total;
     }
-    return { name, names: interner.names, count, windowCount, totalByWindow, order: order.subarray(0, reached), frame, line, parent, self, selfTotal };
+    return { name, names: interner.names, count, windowCount, totalByWindow, order: order.subarray(0, reached), frame, line, descriptor, descriptors: interner.descriptors, parent, self, selfTotal };
 }

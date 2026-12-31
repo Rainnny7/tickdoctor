@@ -347,10 +347,14 @@ function waitingNote(h: Hotspot): string | null {
     return h.state === 'unclear' ? `${waiting}, unclear if it held work up` : waiting;
 }
 
-/** The line of your own source a row points at. */
-function sourceLine(line: number | undefined, source: Hotspot['source']): string[] {
-    const found = source.find((entry) => entry.n === line);
-    return found ? [`    ${dim(`${found.n}:`)} ${found.text.trim()}`] : [];
+/** The line of your own source a row points at, and what is not certain about it. */
+function sourceLines({ repoPath, location, source }: Pick<Hotspot, 'repoPath' | 'location' | 'source'>): string[] {
+    const found = source.find((entry) => entry.n === location?.line);
+    return [
+        `    ${cyan(`${repoPath}:${location?.line ?? '?'}`)}`,
+        ...(found ? [`    ${dim(`${found.n}:`)} ${found.text.trim()}`] : []),
+        ...(location?.note ? [dim(`    (${location.note})`)] : []),
+    ];
 }
 
 function hotspot(h: Hotspot, i: number, configured: boolean): string[] {
@@ -360,7 +364,7 @@ function hotspot(h: Hotspot, i: number, configured: boolean): string[] {
     const waiting = waitingNote(h);
     out.push(`${bold(`${String(i + 1).padStart(2)}. ${title}`)}  ${pct(h.share)} of active${waiting ? yellow(` · ${waiting}`) : ''}`);
 
-    if (h.repoPath) out.push(`    ${cyan(`${h.repoPath}:${h.location?.line ?? '?'}`)}`, ...sourceLine(h.location?.line, h.source));
+    if (h.repoPath) out.push(...sourceLines(h));
     // without your source configured there is nothing to map a row to
     else if (configured && h.blame) out.push(dim(`    (no source file indexed for ${h.blame.className})`));
     else if (configured) out.push(dim('    not attributable to your code · platform, plugin or JDK frame'));
@@ -385,7 +389,7 @@ function microRow(h: Hotspot, i: number): string {
     const waiting = waitingNote(h);
     return (
         `  ${String(i + 1).padStart(3)}. ${pct(h.share).padStart(9)} ${dim(perTick.padStart(10))}  ` +
-        `${h.title}${h.repoPath ? dim(` · ${h.repoPath}:${h.location?.line ?? '?'}`) : ''}${waiting ? yellow(` · ${waiting}`) : ''}`
+        `${h.title}${h.repoPath ? dim(` · ${h.repoPath}:${h.location?.line ?? '?'}${h.location?.note ? ' (not certain)' : ''}`) : ''}${waiting ? yellow(` · ${waiting}`) : ''}`
     );
 }
 
@@ -458,7 +462,7 @@ function allocSite(s: AllocSite, i: number, totalBytes: number): string[] {
     const title = `${s.title}${s.blame.viaClosure ? dim(' (in a closure)') : ''}`;
     out.push(`${bold(`${String(i + 1).padStart(2)}. ${title}`)}  ${bold(bytes(s.bytes))} ${dim(`(${pct(share)} of allocation)`)}`);
 
-    if (s.repoPath) out.push(`    ${cyan(`${s.repoPath}:${s.location?.line ?? '?'}`)}`, ...sourceLine(s.location?.line, s.source));
+    if (s.repoPath) out.push(...sourceLines(s));
     else out.push(dim(`    ${s.blame.owner}`));
 
     if (s.bytesPerTick !== null) out.push(`    ${bold(`${bytes(s.bytesPerTick)}/tick`)}`);
@@ -581,7 +585,7 @@ export function renderScan(report: import('../source/scan.ts').ScanReport): stri
             ...(r.rule.fixes.developer ? [labeled('    ', 'developer ', r.rule.fixes.developer)] : []),
             ...(r.rule.fixes.owner ? [labeled('    ', 'owner ', r.rule.fixes.owner)] : []),
             ...(r.rule.origin.builtIn ? [] : [dim(`    rule from ${r.rule.origin.name}, not checked by TickDoctor`)]),
-            ...r.matches.map((m) => `    ${cyan(`${m.repoPath}:${m.line}`)}  ${dim(m.text.length > 100 ? `${m.text.slice(0, 100)}…` : m.text)}`),
+            ...r.matches.map((m) => `    ${cyan(`${m.repoPath}:${m.line}`)}${m.method ? ` in ${m.method}` : ''}  ${dim(m.text.length > 100 ? `${m.text.slice(0, 100)}…` : m.text)}`),
         ]);
     }
 

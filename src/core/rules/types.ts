@@ -14,9 +14,30 @@ export interface FrameMatcher {
     nativeOnly: boolean;
 }
 
-/** A check against one line of source code. */
+/** A piece of source code. A text comes without its quotes. */
+export interface CodeToken {
+    kind: 'name' | 'text' | 'sign';
+    value: string;
+}
+
+/** A place in a list of tokens, up to and without `end`. */
+export interface CodeRange {
+    start: number;
+    end: number;
+}
+
+/** Finds the patterns of a rule in source code. */
 export interface SourceMatcher {
+    /** Whether a line of code has a pattern and nothing that excuses it. */
     test(line: string): boolean;
+    /** False when no pattern can be in a file, which is quick to tell. */
+    possibleIn(file: string): boolean;
+    /** The first pattern in the tokens of one line. */
+    onLine(tokens: CodeToken[]): CodeRange | null;
+    /** All patterns in the tokens of one statement, where `...` stays within the brackets and the argument it is in. */
+    inStatement(tokens: CodeToken[]): CodeRange[];
+    /** Whether something in these tokens excuses a pattern. */
+    excuses(tokens: CodeToken[]): boolean;
 }
 
 /** Server software a rule or a setting can be limited to. Forks count as the software they are built on. */

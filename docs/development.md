@@ -30,7 +30,8 @@ known problem planted in them. Real reports are never committed.
 | `src/history/` | The [saved results](history.md): writing, reading back and deleting them, and the hash of the code that judged one |
 | `src/cli/` | Arguments, downloads and text output |
 | `src/mcp/` | The MCP server for AI agents |
-| `src/source/` | Finding and reading your own source code |
+| `src/source/` | Finding your own source code, and where in it a stack frame is |
+| `src/source/read/` | Reading Java and Kotlin with the names that the compilers give classes and methods, and Groovy line by line |
 | `src/hprof/` | Reading Java heap dumps |
 | `web/` | The web page |
 | `build/` | Making the single file that people install, and the web page |
@@ -153,8 +154,8 @@ edit there, also of a comment, makes results from before it incomparable with la
 - In allocation mode the values are bytes, not milliseconds.
 - `proto/` is the source of truth. After changing it, run `npm run schema`, which
   writes `src/core/format/schema.ts`. A test fails while the two differ.
-- protobufjs compiles its decoders at run time, so a page with a strict
-  Content-Security-Policy has to allow `unsafe-eval`.
+- protobufjs writes its decoders while it runs, which the Content-Security-Policy of the web
+  page forbids. So `build/web.ts` writes them into the page when it is built.
 
 ## The call tree
 

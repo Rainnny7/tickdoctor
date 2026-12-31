@@ -7,16 +7,17 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { groupsOf } from '../core/compare/costs.ts';
 import { compareResults } from '../core/compare/index.ts';
 import { MAX_REPORTS } from '../core/compare/comparable.ts';
 import type { Comparison, Diagnosis, Explanation, HistoryAnswer, PathsAnswer, Prose, Problem, ProblemGroup, ReportResult } from '../core/result/index.ts';
 import { readShipped } from '../files/shipped.ts';
 import { historyAnswer } from '../history/answer.ts';
+import { diagnosisOf } from '../report/diagnosis.ts';
 import type { OpenReport } from '../report/judge.ts';
 import { createReports } from './reports.ts';
-import { comparisonText, diagnosisText, explanationText, historyText, pathsText } from './text.ts';
+import { comparisonText, diagnoseText, explanationText, historyText, pathsText } from './text.ts';
 
-const HEAP_TYPES = 15;
 /** What one answer about a history holds. */
 const HISTORY = { reports: 10, changes: 25 } as const;
 const MAX_SKIPPED = 10;
@@ -105,45 +106,6 @@ function toolsOf(definitions: Json): Tool[] {
     ];
 }
 
-const groupsOf = ({ findings }: ReportResult): ProblemGroup[] => (findings ? [findings.main, ...findings.others].filter((group) => group !== null) : []);
-
-function diagnosisOf(result: ReportResult): Diagnosis {
-    const { report, findings, rules, heap, runtime } = result;
-    return {
-        format: 'tickdoctor',
-        version: 1,
-        report: { kind: report.kind, durationMs: report.durationMs, platform: report.platform, playerCount: runtime?.playerCount ?? null, ping: runtime?.ping ?? null },
-        verdict: findings?.verdict ?? null,
-        suspect: findings?.suspect ?? null,
-        slowdown: findings?.slowdown ?? null,
-        capacity: findings?.capacity ?? null,
-        answerable: findings?.answerable ?? null,
-        machine: findings?.machine ?? [],
-        groups: groupsOf(result).map(({ id, title, threadCount, unexplained, problems }) => ({
-            id, title, threadCount,
-            unexplainedPercent: unexplained.percent,
-            problems: problems.map((problem) => ({
-                id: problem.id,
-                title: problem.title,
-                percent: problem.cost.percent,
-                msPerTick: problem.cost.msPerTick,
-                ownCost: problem.ownCost,
-                owner: problem.owner,
-                confidence: problem.confidence.level,
-            })),
-        })),
-        heapTypes: heap?.types.slice(0, HEAP_TYPES) ?? [],
-        health: result.health,
-        entities: result.entities,
-        worthChecking: result.worthChecking,
-        overlaps: result.overlaps,
-        // the rest was left out on purpose: they are about other software, or about source code
-        uncheckedRules: (rules?.couldNotCheck ?? []).filter(({ reason }) => reason !== 'wrong platform' && reason !== 'version not covered' && reason !== 'only visible in source code')
-            .reduce((sum, { ids }) => sum + ids.length, 0),
-        limits: findings?.limits ?? [],
-    };
-}
-
 function find({ result }: OpenReport, id: string): { group: ProblemGroup; problem: Problem } {
     if (result.report.kind === 'heap') {
         throw new Error('this is a heap summary, which has no ranked problems. diagnose lists its largest types');
@@ -175,7 +137,7 @@ export function createServer(): Server {
         const opened = await openReport(report);
         if (id === null) {
             const structured = diagnosisOf(opened.result);
-            return { text: diagnosisText(structured), structured };
+            return { text: diagnoseText(structured), structured };
         }
         const { group, problem } = find(opened, id);
         if (name === 'explain_problem') {

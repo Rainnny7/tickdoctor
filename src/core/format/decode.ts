@@ -5,8 +5,8 @@
  * module generated from `proto/` (`npm run schema`). Threads are nearly all of a
  * profile and are decoded by hand, see threads.ts.
  *
- * protobufjs compiles its decoders with `Function`, so a page with a strict
- * Content-Security-Policy has to allow `unsafe-eval`.
+ * protobufjs compiles its decoders with `Function`, which the web page forbids:
+ * build/web.ts compiles them beforehand.
  *
  * @author Braydon (Rainnny)
  */

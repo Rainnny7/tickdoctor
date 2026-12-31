@@ -96,7 +96,7 @@ function fit(value: unknown, schema: Schema, definitions: Definitions): unknown 
 }
 
 /** A shell on Windows can save text in two bytes for each character. */
-const textOf = (buffer: Buffer): string => new TextDecoder(buffer[0] === 0xff && buffer[1] === 0xfe ? 'utf-16le' : 'utf-8').decode(buffer);
+const textOf = (buffer: Uint8Array): string => new TextDecoder(buffer[0] === 0xff && buffer[1] === 0xfe ? 'utf-16le' : 'utf-8').decode(buffer);
 
 interface Parsed {
     format?: unknown;
@@ -105,7 +105,7 @@ interface Parsed {
     result?: unknown;
 }
 
-function parse(buffer: Buffer): Parsed {
+function parse(buffer: Uint8Array): Parsed {
     if (buffer.length > MAX_BYTES) {
         throw new Error(`it is larger than ${MAX_BYTES / 1024 / 1024} MB, which no saved result is`);
     }
@@ -137,10 +137,10 @@ function resultIn(saved: Parsed): ReportResult {
 }
 
 /** Whether a file is text that starts like JSON. No report of spark does. */
-export const looksSaved = (buffer: Buffer): boolean => textOf(buffer.subarray(0, 200)).trimStart().startsWith('{');
+export const looksSaved = (buffer: Uint8Array): boolean => textOf(buffer.subarray(0, 200)).trimStart().startsWith('{');
 
 /** Whether the store wrote a file, which is what allows it to be deleted. */
-export function isOwnFile(buffer: Buffer): boolean {
+export function isOwnFile(buffer: Uint8Array): boolean {
     try {
         return parse(buffer).format === FORMAT;
     } catch {
@@ -149,7 +149,7 @@ export function isOwnFile(buffer: Buffer): boolean {
 }
 
 /** The saved result in a file of the store. Throws the reason when there is none. */
-export function readEntry(id: string, buffer: Buffer): SavedResult {
+export function readEntry(id: string, buffer: Uint8Array): SavedResult {
     const { format, version, savedAt, result } = parse(buffer);
     if (format !== FORMAT) {
         throw new Error('TickDoctor did not write it');
@@ -161,7 +161,7 @@ export function readEntry(id: string, buffer: Buffer): SavedResult {
 }
 
 /** The result in a file from `--json`, or in one of the store that is named by its path. Throws the reason when there is none. */
-export function readSaved(buffer: Buffer): ReportResult {
+export function readSaved(buffer: Uint8Array): ReportResult {
     const parsed = parse(buffer);
     return parsed.format === FORMAT ? readEntry('', buffer).result : resultIn(parsed);
 }

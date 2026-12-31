@@ -7,9 +7,9 @@
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { load } from '../cli/fetch.ts';
-import { looksSaved, readSaved } from '../history/entry.ts';
 import { isReference, readReference } from '../history/store.ts';
 import { judgeReport, withoutPaths, type OpenReport } from '../report/judge.ts';
+import { openFile } from '../report/open.ts';
 import { parseTarget, type Target } from '../report/target.ts';
 
 /** Room for several of the largest reports seen. */
@@ -17,14 +17,7 @@ const MAX_KEPT_BYTES = 512 * 1024 * 1024;
 
 async function open(target: Target): Promise<OpenReport> {
     const { buffer, type } = await load(target);
-    if (target.kind === 'file' && looksSaved(buffer)) {
-        try {
-            return withoutPaths(readSaved(buffer));
-        } catch (error) {
-            throw new Error(`this file looks like a saved result, but ${(error as Error).message}`, { cause: error });
-        }
-    }
-    return judgeReport(buffer, type);
+    return target.kind === 'file' ? openFile(buffer) : judgeReport(buffer, type);
 }
 
 /**

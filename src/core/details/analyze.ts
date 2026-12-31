@@ -22,7 +22,8 @@ export interface Hotspot {
     key: string;
     title: string;
     blame: { className: string; methodName: string; owner: Owner; viaClosure: boolean } | null;
-    location: { file: string; line: number } | null;
+    /** The note says what is not certain about the line. */
+    location: { file: string; line: number; note: string | null } | null;
     repoPath: string | null;
 
     /** Whether this time was spent running or waiting. */
@@ -63,7 +64,7 @@ export interface Analysis {
 interface Group {
     key: string;
     blame: Hotspot['blame'];
-    blameLine: number;
+    blamed: AttributedFrame['blamed'];
     state: Hotspot['state'];
     wait: Hotspot['wait'];
     lines: Set<number>;
@@ -87,7 +88,7 @@ function collapse(attributed: Map<string, AttributedFrame>, rows: FrameRow[]): G
             group = {
                 key: frame.groupKey,
                 blame: frame.blame,
-                blameLine: frame.blameLine,
+                blamed: frame.blamed,
                 state: frame.state,
                 wait: frame.wait,
                 lines: new Set(),
@@ -101,14 +102,14 @@ function collapse(attributed: Map<string, AttributedFrame>, rows: FrameRow[]): G
         }
         group.rows.push(row);
         group.share += row.share;
-        for (const line of frame.blame ? (frame.blameLine ? [frame.blameLine] : []) : frame.lines) group.lines.add(line);
+        for (const line of frame.blamed ? (frame.blamed.line ? [frame.blamed.line] : []) : frame.lines) group.lines.add(line);
         for (const thread of row.threads) group.threads.add(thread);
 
         // keep the stack of whichever contributor carries the most time
         if (row.selfTotal > group.topSelf) {
             group.topSelf = row.selfTotal;
             group.heaviest = frame;
-            if (frame.blameLine) group.blameLine = frame.blameLine;
+            if (frame.blamed && (frame.blamed.line || !group.blamed?.line)) group.blamed = frame.blamed;
         }
     }
 
@@ -123,14 +124,13 @@ async function toHotspot(lookup: SourceLookup, g: Group): Promise<Hotspot> {
     let repoPath: string | null = null;
     let source: SourceLine[] = [];
 
-    if (g.blame) {
-        const found = await lookup.locate(g.blame.className, g.blame.methodName);
+    if (g.blamed) {
+        const found = await lookup.locate(g.blamed);
         if (found) {
-            // spark's line number is authoritative when present
-            const line = g.blameLine || found.line;
-            location = { file: found.file, line };
+            const { file, line, note } = found;
+            location = { file, line, note };
             repoPath = found.repoPath;
-            source = await lookup.readAround(found.file, line, 5);
+            source = await lookup.readAround(file, line, 5);
         }
     }
 

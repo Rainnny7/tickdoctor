@@ -6,7 +6,8 @@
  */
 import { ONE_MOMENT, placeText } from './places/index.ts';
 import { show } from './settings/advice.ts';
-import type { Advice, Cost, FindingsResult, Measure, Part, Problem, ProblemGroup } from './types.ts';
+import type { Advice, FindingsResult, Measure, Part, Problem, ProblemGroup } from './types.ts';
+import { costText, ownCostText, SUMS_RANK_LOWER, sumsRankLower, unitText } from './wording.ts';
 
 const WIDTH = 96;
 /** The first problems are worth the space. The rest get two lines. */
@@ -49,20 +50,6 @@ function firstStep(text: string): string {
     return out;
 }
 
-const amount = (value: number): string => (value >= 100 ? value.toFixed(0) : value >= 1 ? value.toFixed(1) : value.toFixed(2));
-
-function costText({ cost }: Problem, { slowTicksOverMs }: ProblemGroup, measure: Measure): string {
-    const tick = slowTicksOverMs !== null ? 'recorded slow tick' : 'tick';
-    if (measure === 'allocation') {
-        const rate = cost.megabytesPerSecond !== null ? `${amount(cost.megabytesPerSecond)} MB/s` : `${amount(cost.megabytes ?? 0)} MB`;
-        return cost.megabytesPerTick !== null ? `${rate}, ${amount(cost.megabytesPerTick)} MB per ${tick}` : rate;
-    }
-    if (measure === 'lock-wait') {
-        return `${amount((cost.totalMs ?? 0) / 1000)} s of waiting`;
-    }
-    return cost.msPerTick !== null ? `${amount(cost.msPerTick)} ms per ${tick}` : '';
-}
-
 /** Advice in one line, saying whose it is when TickDoctor did not write it. */
 const adviceText = ({ text, from }: Advice): string => `${firstStep(text)}${from ? ` (from your ${from})` : ''}`;
 
@@ -98,21 +85,9 @@ function renderParts(parts: Part[], label: string, lines: number): string[] {
     return out;
 }
 
-/** From this many points between them, the own code of a plugin and all it causes are two different figures. */
-const CLEAR_DIFFERENCE = 1;
-
-/** What a plugin costs itself, beside what it costs with the server work it triggers. Null when that is about the same. */
-export function ownCostText({ percent, msPerTick }: Pick<Cost, 'percent' | 'msPerTick'>, own: Problem['ownCost'], host = 'server'): string | null {
-    if (!own || percent - own.percent < Math.max(CLEAR_DIFFERENCE, percent / 10)) {
-        return null;
-    }
-    const figure = (share: number, ms: number | null): string => `${share.toFixed(1)}%${ms !== null ? ` (${amount(ms)} ms per tick)` : ''}`;
-    return `own code ${figure(own.percent, own.msPerTick)}, with the ${host} work it triggers ${figure(percent, msPerTick)}`;
-}
-
 function renderProblem(problem: Problem, group: ProblemGroup, rank: number, measure: Measure, detailed: boolean, host: string): string[] {
     const { evidence, confidence } = problem;
-    const cost = costText(problem, group, measure);
+    const cost = costText(problem.cost, group.slowTicksOverMs, measure);
     const own = ownCostText(problem.cost, problem.ownCost, host);
     const yours = problem.owner.type === 'yours' ? ' [your code]' : '';
     const out = [clean(` ${String(rank).padStart(2)}. ${problem.cost.percent.toFixed(1).padStart(4)}%  ${problem.title}${yours}${cost ? `  (${cost})` : ''}`)];
@@ -143,8 +118,9 @@ function renderProblem(problem: Problem, group: ProblemGroup, rank: number, meas
     if (evidence.betweenTicksPercent !== null && evidence.betweenTicksPercent >= 50) {
         out.push(...wrap(`${evidence.betweenTicksPercent.toFixed(0)}% of it ran between ticks, in tasks the server does while it waits for the next one`, INDENT, 'when:      '));
     }
-    for (const { method, file, line } of problem.source) {
+    for (const { method, file, line, note } of problem.source) {
         out.push(clean(`${INDENT}source:    ${method} at ${file}:${line}`));
+        out.push(...(note ? wrap(note, `${INDENT}           `) : []));
     }
     const [first, second] = problem.advice;
     if (first) {
@@ -168,18 +144,14 @@ function renderProblem(problem: Problem, group: ProblemGroup, rank: number, meas
 }
 
 function renderGroup(group: ProblemGroup, measure: Measure, detailed: number, proxy: boolean): string[] {
-    const single = group.threadCount === 1;
-    const unit = measure === 'allocation' ? `of the memory ${single ? 'it allocates' : 'they allocate'}`
-        : measure === 'lock-wait' ? `of ${single ? 'its' : 'their'} lock waiting`
-            : `of the time ${single ? 'it was' : 'they were'} busy${proxy && (group.role === 'network' || group.role === 'plugin') ? ' or kept players waiting' : ''}`;
     const busy = group.averageBusyThreads !== null && group.role !== 'tick' ? `, ${group.averageBusyThreads < 0.05 ? 'less than 0.1' : group.averageBusyThreads.toFixed(1)} busy on average` : '';
-    const out = wrap(`${group.title}, in % ${unit}${busy}`, '');
+    const out = wrap(`${group.title}, in % ${unitText(group.role, group.threadCount, measure, proxy)}${busy}`, '');
     group.problems.forEach((problem, i) => out.push(...renderProblem(problem, group, i + 1, measure, i < detailed, proxy ? 'proxy' : 'server')));
     const largest = group.unexplained.largest.filter(({ percent }) => percent >= 0.5).map(({ name, percent }) => `${name} ${percent.toFixed(1)}%`);
     out.push(...wrap(`not listed: many small costs${largest.length ? `, the largest ${largest.join(', ')}` : ''}`, ' '.repeat(12), '')
         .map((line, i) => (i === 0 ? `     ${group.unexplained.percent.toFixed(1).padStart(4)}%  ${line.trimStart()}` : line)));
-    if (group.problems.some((problem, i) => (problem.kind === 'rest' || problem.kind === 'small-plugins') && problem.cost.percent > (group.problems[i - 1]?.cost.percent ?? Infinity) + 1)) {
-        out.push(...wrap('Rows that add up many small costs rank lower than their size, because no single change removes them.', '  '));
+    if (sumsRankLower(group.problems)) {
+        out.push(...wrap(SUMS_RANK_LOWER, '  '));
     }
     if (group.problems.slice(0, detailed).some(({ places }) => places?.status === 'found')) {
         out.push(...wrap(ONE_MOMENT, '  '));

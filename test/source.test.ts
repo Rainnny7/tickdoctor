@@ -5,13 +5,13 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadIndex } from '../src/source/source.ts';
 import type { Config } from '../src/core/format/types.ts';
 
 test('the index cache survives a run with no codebases and notices a file swapped for an older one', async () => {
-    const { mkdtemp, rm, stat, utimes, writeFile } = await import('node:fs/promises');
+    const { mkdtemp, rm, stat, utimes } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const dir = await mkdtemp(join(tmpdir(), 'spark-index-'));
     process.env['TICKDOCTOR_HOME'] = join(dir, '.home');
@@ -26,6 +26,11 @@ test('the index cache survives a run with no codebases and notices a file swappe
         const before = await readFile(cache, 'utf8');
         assert.equal((await loadIndex({ ...config, codebases: [] })).size, 0);
         assert.equal(await readFile(cache, 'utf8'), before, 'the cache is untouched');
+
+        const saved = JSON.parse(before) as { signature: string };
+        await writeFile(cache, JSON.stringify({ signature: saved.signature, entries: [['d.FromAnOlderVersion', { file, line: 1 }]] }));
+        assert.deepEqual([...(await loadIndex(config)).keys()], ['d.A', 'd.B'], 'a list that an older version saved is not read');
+        assert.equal(await readFile(cache, 'utf8'), before, 'and it is replaced');
 
         await writeFile(file, 'package d;\nclass Renamed {}\n');
         const old = new Date((await stat(join(dir, 'B.java'))).mtimeMs - 60_000);

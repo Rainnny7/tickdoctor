@@ -4,6 +4,7 @@
  * @author Braydon (Rainnny)
  */
 import type { SparkType } from '../core/format/types.ts';
+import { ReportError } from './errors.ts';
 
 const BYTEBIN = 'https://spark-usercontent.lucko.me';
 const SPARK_HOSTS = ['spark.lucko.me', new URL(BYTEBIN).hostname];
@@ -28,7 +29,7 @@ export function parseTarget(target: string, { sparkOnly = false } = {}): Target 
         return { kind: 'url', url: `${BYTEBIN}/${target}`, code: target };
     }
     if (/^[a-z][a-z\d+.-]+:\/\//i.test(target)) {
-        const url = URL.parse(target);
+        const url = URL.canParse(target) ? new URL(target) : null;
         const code = url?.pathname.replace(/^\/+|\/+$/g, '') ?? '';
         if (url && /^https?:$/.test(url.protocol)) {
             if (SPARK_HOSTS.includes(url.host) && CODE.test(code)) {
@@ -38,7 +39,7 @@ export function parseTarget(target: string, { sparkOnly = false } = {}): Target 
                 return { kind: 'url', url: target, code };
             }
         }
-        throw new Error('this is not a link to a spark report. They look like https://spark.lucko.me/YOUR_CODE');
+        throw new ReportError('link', 'this is not a link to a spark report. They look like https://spark.lucko.me/YOUR_CODE');
     }
     if (sparkOnly && /^[\\/]{2}/.test(target)) {
         throw new Error('only files on this computer can be read, not network paths');
