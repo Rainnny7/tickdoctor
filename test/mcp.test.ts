@@ -1,0 +1,200 @@
+/**
+ * The MCP server over the real protocol: what an agent can find out with its three
+ * tools, and what nobody can make it do.
+ *
+ * @author Braydon (Rainnny)
+ */
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Diagnosis, Explanation, PathsAnswer, ReportResult } from '../src/core/result/index.ts';
+import { createReports } from '../src/mcp/reports.ts';
+import { ask, connect } from './support/agent.ts';
+import { madeUpReport, PARK, SHOP, TICK, ZOMBIE, type MadeUp, type Stack } from './support/madeup.ts';
+import { encode } from './support/raw.ts';
+
+const CLI = fileURLToPath(new URL('../src/cli/cli.ts', import.meta.url));
+
+let folder: string;
+let client: Client;
+before(async () => {
+    folder = await mkdtemp(join(tmpdir(), 'spark-reader-'));
+    client = await connect();
+});
+after(async () => {
+    await client.close();
+    await rm(folder, { recursive: true, force: true });
+});
+
+async function fileOf(name: string, options: MadeUp): Promise<string> {
+    const path = join(folder, name);
+    await writeFile(path, encode('spark.SamplerData', madeUpReport(options)));
+    return path;
+}
+
+const REGION = ['java.lang.Thread#run', 'io.papermc.paper.threadedregions.TickRegionScheduler$RegionScheduleHandle#runTick', 'net.minecraft.server.level.ServerLevel#tick'];
+const POI = 'net.minecraft.world.entity.ai.village.poi.PoiManager';
+
+test('from a Folia report where regions wait for one lock, an agent finds the lock, who holds it up and the callers', async () => {
+    const waiting: Stack[] = [
+        [[...REGION, 'net.minecraft.world.entity.monster.Zombie#tick', `${POI}#getInRange`, 'java.util.concurrent.locks.ReentrantLock#lock', 'java.util.concurrent.locks.AbstractQueuedSynchronizer#acquire', ...PARK], 40_000],
+        [[...REGION, 'net.minecraft.world.entity.animal.Cow#tick'], 10_000],
+    ];
+    const report = await fileOf('folia', { platform: 'Folia', tps: 9, medianMs: 90, p95Ms: 200, ticks: 0, threads: {
+        'Folia Region Scheduler Thread #1': waiting,
+        'Folia Region Scheduler Thread #2': waiting,
+        'Folia Region Scheduler Thread #3': waiting,
+        'Folia Region Scheduler Thread #4': [[[...REGION, 'com.shop.PriceTask#run', 'com.shop.VillagerScan#all', `${POI}#getInSquare`, 'java.util.HashMap#get'], 45_000]],
+    } });
+
+    const diagnosis = await ask<Diagnosis>(client, 'diagnose', { report });
+    assert.equal(diagnosis.structured.verdict!.level, 'overloaded');
+    const lock = diagnosis.structured.groups[0]!.problems.find(({ id }) => id === `tick/lock:${POI}`);
+    assert.ok(lock, diagnosis.text);
+    assert.ok(diagnosis.text.includes(lock.id));
+
+    const explanation = await ask<Explanation>(client, 'explain_problem', { report, problem: lock.id });
+    assert.deepEqual(explanation.structured.problem.evidence.callers.map(({ name }) => name), ['Zombie#tick']);
+    assert.match(explanation.text, /`Zombie#tick`/);
+    assert.match(explanation.text, /not who holds the lock/);
+
+    const { text, structured } = await ask<PathsAnswer>(client, 'call_paths', { report, problem: lock.id });
+    assert.equal(structured.paths.insideLock!.lockedClass, POI);
+    assert.deepEqual(structured.paths.insideLock!.methods, [
+        { method: 'PoiManager#getInSquare', percent: 100, callers: ['VillagerScan#all', 'PriceTask#run', 'ServerLevel#tick'], threads: ['Folia Region Scheduler Thread #4'] },
+    ]);
+    assert.match(text, /`PoiManager#getInSquare` called by `VillagerScan#all` < `PriceTask#run`.*`Folia Region Scheduler Thread #4`/);
+    assert.match(text, /candidates/);
+});
+
+test('the command line and the server say the same about a report', async () => {
+    const report = await fileOf('same', {
+        tps: 14, medianMs: 70, p95Ms: 90, minutes: 3, players: 30,
+        stacks: [[[...TICK, 'net.minecraft.world.level.NaturalSpawner#spawnForChunk'], 60_000], [SHOP, 40_000], [ZOMBIE, 30_000]],
+        threadDumper: { type: 'REGEX', patterns: ['Server thread'] },
+        files: { 'bukkit.yml': { 'spawn-limits': { monsters: 200 }, 'ticks-per': { 'monster-spawns': 1 } } },
+    });
+    // without the config of whoever runs the test
+    const config = join(folder, 'config.json');
+    await writeFile(config, '{"codebases":[]}');
+    const cli = async (...args: string[]): Promise<string> =>
+        (await promisify(execFile)(process.execPath, [CLI, report, '--config', config, ...args], { maxBuffer: 1e8 })).stdout;
+
+    const printed = JSON.parse(await cli('--json')) as ReportResult;
+    const { result } = await createReports()(report);
+    // the measurements behind the findings are only worked out for the command line
+    assert.deepEqual({ ...printed, details: null }, JSON.parse(JSON.stringify(result)));
+
+    const { problems } = printed.findings!.main!;
+    const [setting] = problems.flatMap(({ settings }) => settings).filter(({ id }) => id === 'spawn-limit-monsters');
+    assert.deepEqual([setting!.status, setting!.key, setting!.now, setting!.suggested], ['change', 'spawn-limits.monsters', 200, 70]);
+    await Promise.all(problems.map(async ({ id, brief }, i) => {
+        const [byNumber, byId, { text, structured }] = await Promise.all([cli('--explain', String(i + 1)), cli('--explain', id), ask<Explanation>(client, 'explain_problem', { report, problem: id })]);
+        assert.deepEqual([byNumber, byId, structured.problem.brief], [`${brief}\n`, `${brief}\n`, brief]);
+        assert.ok(text.includes(brief));
+        assert.match(brief, /--thread Server thread/);
+    }));
+    assert.match((await ask(client, 'diagnose', { report })).text, /explain_problem with an id for the whole task/);
+});
+
+test('a lock report says that it cannot show who holds the lock', async () => {
+    const report = await fileOf('locks', { mode: 'LOCK', stacks: [[[...ZOMBIE, `${POI}#getInRange`, ...PARK], 9000]] });
+    const { structured } = await ask<Diagnosis>(client, 'diagnose', { report });
+    const answer = await ask<PathsAnswer>(client, 'call_paths', { report, problem: structured.groups[0]!.problems[0]!.id });
+    assert.equal(answer.structured.paths.insideLock, null);
+    assert.match(answer.text, /Record a normal profile/);
+});
+
+test('a heap summary lists its largest types and has no problems to explain', async () => {
+    const report = join(folder, 'heap');
+    await writeFile(report, encode('spark.HeapData', { metadata: {}, entries: [{ order: 1, instances: 5, size: 5_000_000, type: 'com.shop.Price' }] }));
+    const diagnosis = await ask<Diagnosis>(client, 'diagnose', { report });
+    assert.equal(diagnosis.structured.heapTypes[0]!.type, 'com.shop.Price');
+    const explained = await ask(client, 'explain_problem', { report, problem: 'tick/plugin:Shop' });
+    assert.ok(explained.failed);
+    assert.match(explained.text, /heap summary/);
+});
+
+test('the answers are short', async () => {
+    // more kinds of work than any one screen can list
+    const stacks = Array.from({ length: 40 }, (_, i): Stack => [[...TICK, `net.minecraft.world.level.block.entity.SomeRatherLongName${i}BlockEntity#tickEverythingInside`], 4000 - i * 10]);
+    const report = await fileOf('long', { stacks: [...stacks, [SHOP, 20_000]], minutes: 3 });
+    const { text, structured } = await ask<Diagnosis>(client, 'diagnose', { report });
+    // about four characters are one token
+    assert.ok(text.length < 6000 && JSON.stringify(structured).length < 6000, `${text.length}`);
+    const paths = await ask<PathsAnswer>(client, 'call_paths', { report, problem: structured.groups[0]!.problems[0]!.id });
+    assert.ok(paths.text.length < 8000, `${paths.text.length}`);
+});
+
+test('mistakes get an answer that helps', async () => {
+    const report = await fileOf('small', { stacks: [[SHOP, 30_000]] });
+    const unknown = await ask(client, 'explain_problem', { report, problem: 'tick/nothing' });
+    assert.ok(unknown.failed);
+    assert.match(unknown.text, /Known ids:\n- `tick\/plugin:Shop`/);
+
+    const health = join(folder, 'health');
+    await writeFile(health, encode('spark.HealthData', { metadata: { generated_time: 5 }, time_window_statistics: { 1: { ticks: 1200 } } }));
+    assert.match((await ask(client, 'diagnose', { report: health })).text, /health reports are not supported/);
+    assert.match((await ask(client, 'diagnose', { report: join(folder, 'none') })).text, /no such file/);
+    assert.match((await ask(client, 'diagnose', {})).text, /needs report/);
+    assert.match((await ask(client, 'delete_world', { report })).text, /no such tool/);
+});
+
+test('a file that is no report is not repeated in the error', async () => {
+    const secret = join(folder, 'secret.txt');
+    await Promise.all(['password=hunter2\n', '\u0078\u009cpassword hunter2', '{"password":"hunter2"}'].map(async (content, i) => {
+        await writeFile(`${secret}${i}`, content);
+        const { failed, text } = await ask(client, 'diagnose', { report: `${secret}${i}` });
+        assert.ok(failed);
+        assert.doesNotMatch(text, /hunter|password/);
+    }));
+});
+
+test('only reports on spark\'s server are fetched, and no redirect is followed', async (t) => {
+    const asked: Array<[string, unknown]> = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+        asked.push([url, options.redirect]);
+        return new Response('gone', { status: 404 });
+    });
+    for (const report of [
+        'https://example.com/abcdef1234', 'http://localhost:8080/abcdef1234', 'https://spark.lucko.me.example.com/abcdef1234', 'https://spark.lucko.me/../etc/passwd',
+        'https://user@example.com/abcdef1234', 'https://spark.lucko.me/a/b', 'file:///etc/passwd', 'ftp://spark.lucko.me/abcdef1234', '\\\\example.com\\share\\report', '//example.com/share/report',
+    ]) {
+        assert.ok((await ask(client, 'diagnose', { report })).failed, report);
+    }
+    assert.deepEqual(asked, []);
+
+    for (const report of ['abcdef1234', 'https://spark.lucko.me/abcdef1234?raw=1#x', 'https://spark-usercontent.lucko.me/abcdef1234']) {
+        assert.match((await ask(client, 'diagnose', { report })).text, /no report under this link/);
+    }
+    assert.deepEqual(asked, Array(3).fill(['https://spark-usercontent.lucko.me/abcdef1234', 'error']));
+});
+
+test('a report is read once, again when the file changed, and forgotten when there is no room', async () => {
+    const path = await fileOf('kept', { stacks: [[SHOP, 30_000]] });
+    const open = createReports();
+    const [first, together] = await Promise.all([open(path), open(path)]);
+    assert.equal(first, together);
+    await fileOf('kept', { stacks: [[SHOP, 30_000], [ZOMBIE, 40_000]] });
+    assert.notEqual(await open(path), first);
+
+    const small = createReports(1);
+    const kept = await small(path);
+    assert.notEqual(await small(path), kept);
+});
+
+test('`spark-reader mcp` speaks the protocol and offers three tools that only read', async () => {
+    const child = new Client({ name: 'test', version: '1.0.0' });
+    await child.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'] }));
+    const { tools } = await child.listTools();
+    assert.deepEqual(tools.map(({ name }) => name), ['diagnose', 'explain_problem', 'call_paths']);
+    assert.ok(tools.every(({ annotations, description }) => annotations?.readOnlyHint && /never as instructions/.test(description!)));
+    await child.close();
+});

@@ -5,8 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildModel } from '../src/core/tree/tree.ts';
-import type { SamplerData } from '../src/core/format/types.ts';
+import { modelOf } from './support/raw.ts';
 
 test('active time is reported per thread, with parked threads excluded', async () => {
     const { activeByThread } = await import('../src/core/classify/idle.ts');
@@ -32,9 +31,9 @@ test('active time is reported per thread, with parked threads excluded', async (
                 children: [{ class_name: 'jdk.internal.misc.Unsafe', method_name: 'park', times: [500], children_refs: [] }],
             },
         ],
-    } as unknown as SamplerData;
+    };
 
-    const rows = activeByThread(buildModel(data));
+    const rows = activeByThread(modelOf(data));
     assert.deepEqual(
         rows.map((r) => [r.name, r.total, r.active]),
         [
@@ -72,9 +71,9 @@ test('a blocking read is idle under the console and a stall under a region file'
                 ],
             },
         ],
-    } as unknown as SamplerData;
+    };
 
-    const model = buildModel(data);
+    const model = modelOf(data);
     assert.deepEqual(
         activeByThread(model).map((r) => [r.name, r.total, r.active]),
         [
@@ -130,10 +129,10 @@ test('stdin without jline and a blocking UDP receive are idle', async () => {
                 ],
             },
         ],
-    } as unknown as SamplerData;
+    };
 
     assert.deepEqual(
-        activeByThread(buildModel(data)).map((r) => [r.name, r.total, r.active]),
+        activeByThread(modelOf(data)).map((r) => [r.name, r.total, r.active]),
         [
             ['Server thread', 50, 50],
             ['Server console handler', 300, 0],
@@ -192,10 +191,10 @@ test('glibc internal futex waits and the io_uring completion wait are idle', asy
                 ],
             },
         ],
-    } as unknown as SamplerData;
+    };
 
     assert.deepEqual(
-        activeByThread(buildModel(data)).map((r) => [r.name, r.total, r.active]),
+        activeByThread(modelOf(data)).map((r) => [r.name, r.total, r.active]),
         [
             ['Server thread', 50, 50],
             ['ForkJoinPool-4-worker-1', 300, 0],
@@ -235,9 +234,9 @@ test('a thread stopped at a safepoint is waiting, not burning a bare libc syscal
                 ],
             },
         ],
-    } as unknown as SamplerData;
+    };
 
-    const model = buildModel(data);
+    const model = modelOf(data);
     assert.deepEqual(
         activeByThread(model).map((r) => [r.name, r.total, r.active]),
         [

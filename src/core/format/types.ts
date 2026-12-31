@@ -1,8 +1,9 @@
 /**
- * Shapes for spark's wire format, decoded with `keepCase: true` so field names
- * match the .proto files verbatim. These describe the decode boundary. The
- * protobuf runtime hands back plain objects, so these are assertions about what
- * spark sends, not guarantees the compiler can check.
+ * Shapes for spark's wire format, with field names as the .proto files spell
+ * them. These describe the decode boundary. The protobuf runtime hands back plain
+ * objects, so these are assertions about what spark sends, not guarantees the
+ * compiler can check. Threads are the exception: they are decoded by hand into
+ * the compact `CallTree`.
  */
 
 /** What a profile measured. 'UNKNOWN' is a value newer than the vendored protos. */
@@ -211,28 +212,46 @@ export interface SamplerMetadata extends ReportMetadata {
     };
 }
 
-export interface RawStackTraceNode {
-    class_name?: string;
-    method_name?: string;
-    parent_line_number?: number;
-    line_number?: number;
-    method_desc?: string;
-    times?: number[];
-    children_refs?: number[];
+/**
+ * The distinct methods of a report. A frame number indexes both lists, and means
+ * the same method in every thread.
+ */
+export interface FrameNames {
+    /** Without the parts the JVM makes up per run. See names.ts. */
+    classNames: string[];
+    methodNames: string[];
 }
 
-export interface RawThreadNode {
-    name?: string;
-    /** The flat pool of every StackTraceNode in this thread. */
-    children?: RawStackTraceNode[];
-    times?: number[];
-    /** Indices into `children` for this thread's direct children. */
-    children_refs?: number[];
+/**
+ * The call tree of one thread, as arrays indexed by node number.
+ *
+ * A node is its position in spark's flat pool. `frame`, `line` and `parent` say
+ * what it is, `self` what it cost. See calltree.ts for reading it.
+ */
+export interface CallTree {
+    name: string;
+    names: FrameNames;
+    /** Number of nodes. */
+    count: number;
+    windowCount: number;
+    /** Everything sampled on this thread, per window. */
+    totalByWindow: Float64Array;
+    /** The nodes with every parent before its children, siblings as spark lists them. */
+    order: Int32Array;
+    frame: Int32Array;
+    /** 0 when spark did not record one. */
+    line: Int32Array;
+    /** -1 at the top of the thread. */
+    parent: Int32Array;
+    /** Time in the method itself, not in what it called: `windowCount` numbers for each node. */
+    self: Float64Array;
+    /** The sum of `self` over all windows, one number for each node. */
+    selfTotal: Float64Array;
 }
 
 export interface SamplerData {
     metadata?: SamplerMetadata;
-    threads?: RawThreadNode[];
+    threads?: CallTree[];
     class_sources?: Record<string, string>;
     method_sources?: Record<string, string>;
     line_sources?: Record<string, string>;
@@ -273,29 +292,14 @@ export type SparkType = 'sampler' | 'heap' | 'health';
  */
 export type ThreadState = 'idle' | 'blocked' | 'unclear' | 'running';
 
-/** A node in the rebuilt call tree. */
-export interface Node {
-    className: string;
-    methodName: string;
-    lineNumber: number;
-    parentLineNumber: number;
-    methodDesc: string;
-    times: Float64Array;
-    childrenRefs: number[];
-    selfTimes: Float64Array;
-    parent: number;
-    depth: number;
-    /** Resolved in tree.ts, where the parent chain is available. See idle.ts. */
-    state: ThreadState;
-    /** Index of the frame that started the wait, or -1 when running or idle. */
-    waitFrame: number;
-}
-
-export interface Thread {
-    name: string;
-    totalByWindow: Float64Array;
-    nodes: Node[];
-    roots: number[];
+/** A call tree with what the thread was doing at each node. */
+export interface Thread extends CallTree {
+    /** One of the state numbers in calltree.ts. */
+    state: Uint8Array;
+    /** The node whose method waited, or -1 when running or idle. */
+    waitFrame: Int32Array;
+    /** Index into WAIT_KINDS. Only means something where `waitFrame` is set. */
+    waitKind: Uint8Array;
 }
 
 export interface Frame {
@@ -351,4 +355,6 @@ export interface Config {
      * evidence for it (groovy frames present, minecraft frames present, ...).
      */
     rulePacks?: 'auto' | string[];
+    /** Rule files to add to the built-in ones, looked up from the folder of this config. */
+    rulesFiles?: string[];
 }

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { repoRelative, sourceFiles } from './source.ts';
-import { SOURCE_LINE_COMMENT, type Rule } from '../core/rules/shared.ts';
+import type { Rule } from '../core/rules/index.ts';
 import type { Config } from '../core/format/types.ts';
 
 /**
@@ -8,15 +8,14 @@ import type { Config } from '../core/format/types.ts';
  *
  * The profiler answers "what actually ran hot". This answers a different
  * question by reading the codebase directly: "where do the catalogued
- * anti-patterns appear at all", with no profile required. It runs each rule's
- * `source` regex (the same verified patterns the profiler uses to confirm a hot
- * frame) over every configured source file.
+ * anti-patterns appear at all", with no profile required. It looks for each
+ * rule's `scan` patterns in every configured source file.
  *
  * These are `○`-confidence by nature: a match is a place the pattern occurs, not
  * proof it is hot. A `.each {}` in cold startup code is fine. So the scan is a
- * worklist to cross-reference against a profile, not a verdict on its own, and
- * it deliberately drops the broadest heuristic rules (see SCAN_EXCLUDE) that only
- * mean something when a trace also fired.
+ * worklist to cross-reference against a profile, not a verdict on its own.
+ *
+ * @author Braydon (Rainnny)
  */
 
 export interface ScanMatch {
@@ -76,10 +75,8 @@ function parseIgnores(lines: string[]): Map<number, Set<string> | 'all'> {
     return map;
 }
 
-// Rules whose `source` pattern is a deliberate broad heuristic. It flags every
-// compound assignment and every interpolated string, and is only a true positive
-// when a trace also fired. In a pure static scan they are pure noise.
-const SCAN_EXCLUDE = new Set(['groovy-reference-boxing', 'kotlin-captured-var-boxing']);
+/** Lines inside a comment block. The matcher itself skips what follows `//`. */
+const COMMENT_LINE = /^\s*(?:\/\/|\*|\/\*)/;
 
 /** A groovy/kotlin-tagged rule only makes sense on that language's files. */
 function appliesTo(rule: Rule, file: string): boolean {
@@ -89,7 +86,7 @@ function appliesTo(rule: Rule, file: string): boolean {
 }
 
 export async function scanCodebase(config: Config, rules: Rule[], packs: string[], opts: { limitPerRule?: number } = {}): Promise<ScanReport> {
-    const scannable = rules.filter((r) => r.source && !SCAN_EXCLUDE.has(r.id));
+    const scannable = rules.filter((r) => r.scan);
     const acc = new Map<string, { rule: Rule; matches: ScanMatch[]; files: Set<string> }>();
     for (const r of scannable) acc.set(r.id, { rule: r, matches: [], files: new Set() });
 
@@ -108,11 +105,11 @@ export async function scanCodebase(config: Config, rules: Rule[], packs: string[
         const ignores = parseIgnores(lines);
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i]!;
-            if (SOURCE_LINE_COMMENT.test(line)) continue;
+            if (COMMENT_LINE.test(line)) continue;
             const sup = ignores.get(i + 1);
             for (const r of scannable) {
                 if (!appliesTo(r, found.file)) continue;
-                if (r.source!.test(line)) {
+                if (r.scan!.test(line)) {
                     if (sup === 'all' || (sup instanceof Set && sup.has(r.id))) {
                         suppressed++;
                         continue;

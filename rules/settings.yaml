@@ -1,0 +1,1321 @@
+# Server settings that advice can name: what each does, what players notice, and
+# where it is kept on each server software and Minecraft version.
+#
+# Paper moved the settings of spigot.yml and bukkit.yml into its own files on
+# 6 December 2026, in this change:
+#   https://github.com/PaperMC/Paper/commit/c1d8e97b24895ee8722544dec29077413015fc3c
+# It was first published in build 29 of 26.4-rc-1, so every Paper build for 26.4
+# has it and every build for 26.3 and older does not. Folia had no 26.4 build
+# when this was written, so its entries end before 26.4.
+#
+# Each default was read from the source of the server that is linked. Gaps are on
+# purpose: spigot.yml of Paper 1.21 is left out, as its defaults could not be confirmed.
+# `world-settings.default` can be replaced by the name of one world. From Paper
+# 26.4 the same is done in the paper-world.yml file in the folder of that world.
+#
+# @author Braydon (Rainnny)
+settings:
+  # ---- how far the world is sent and kept running ----
+  - id: view-distance
+    name: View distance
+    does: "How many chunks around a player are sent to them."
+    effect: "Players see less far."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: [paper, folia, spigot, fabric, forge, neoforge], minecraft: ">=1.20.1" }
+        file: server.properties
+        path: view-distance
+        default: 10
+        source: https://docs.papermc.io/paper/reference/server-properties/
+        checked: 2026-12-30
+
+  - id: simulation-distance
+    name: Simulation distance
+    does: "How many chunks around a player keep running: mobs, crops, redstone and machines."
+    effect: "Crops, mobs and redstone further from players stop working."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: [paper, folia, spigot, fabric, forge, neoforge], minecraft: ">=1.20.1" }
+        file: server.properties
+        path: simulation-distance
+        default: 10
+        source: https://docs.papermc.io/paper/reference/server-properties/
+        checked: 2026-12-30
+
+  - id: world-view-distance
+    name: View distance of one world
+    does: "Sets another view distance for a world. The word default means the one in server.properties."
+    effect: "Players see less far in that world."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: chunks.view-distance
+        default: default
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.view-distance
+        default: default
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: spigot.yml
+        path: world-settings.default.view-distance
+        default: default
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0007-View-Distance.patch
+        checked: 2026-12-30
+
+  - id: world-simulation-distance
+    name: Simulation distance of one world
+    does: "Sets another simulation distance for a world. The word default means the one in server.properties."
+    effect: "In that world, crops, mobs and redstone further from players stop working."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: chunks.simulation-distance
+        default: default
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.simulation-distance
+        default: default
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: spigot.yml
+        path: world-settings.default.simulation-distance
+        default: default
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0007-View-Distance.patch
+        checked: 2026-12-30
+
+  # ---- how many mobs appear ----
+  - id: spawn-limit-monsters
+    name: Monster limit
+    does: "How many monsters may exist for each player before no more spawn naturally."
+    effect: "Fewer monsters, and slower mob farms."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.spawn-limits.monster
+        default: 70
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <26.4" }
+        file: bukkit.yml
+        path: spawn-limits.monsters
+        default: 70
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: spawn-limits.monsters
+        default: 70
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-limit-animals
+    name: Animal limit
+    does: "How many animals may exist for each player before no more spawn naturally."
+    effect: "Fewer animals appear in the wild."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.spawn-limits.creature
+        default: 10
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <26.4" }
+        file: bukkit.yml
+        path: spawn-limits.animals
+        default: 10
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: spawn-limits.animals
+        default: 10
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-limit-water-animals
+    name: Water animal limit
+    does: "How many water animals such as squid and dolphins may exist for each player before no more spawn naturally."
+    effect: "Fewer of them appear."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.spawn-limits.water_creature
+        default: 5
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <26.4" }
+        file: bukkit.yml
+        path: spawn-limits.water-animals
+        default: 5
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: spawn-limits.water-animals
+        default: 5
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-limit-water-ambient
+    name: Fish limit
+    does: "How many fish may exist for each player before no more spawn naturally."
+    effect: "Fewer of them appear."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.spawn-limits.water_ambient
+        default: 20
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <26.4" }
+        file: bukkit.yml
+        path: spawn-limits.water-ambient
+        default: 20
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: spawn-limits.water-ambient
+        default: 20
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-limit-water-underground
+    name: Glow squid limit
+    does: "How many glow squid may exist for each player before no more spawn naturally."
+    effect: "Fewer of them appear."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.spawn-limits.underground_water_creature
+        default: 5
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <26.4" }
+        file: bukkit.yml
+        path: spawn-limits.water-underground-creature
+        default: 5
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: spawn-limits.water-underground-creature
+        default: 5
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-limit-axolotls
+    name: Axolotl limit
+    does: "How many axolotls may exist for each player before no more spawn naturally."
+    effect: "Fewer of them appear."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.spawn-limits.axolotls
+        default: 5
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <26.4" }
+        file: bukkit.yml
+        path: spawn-limits.axolotls
+        default: 5
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: spawn-limits.axolotls
+        default: 5
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-limit-ambient
+    name: Bat limit
+    does: "How many bats may exist for each player before no more spawn naturally."
+    effect: "Fewer of them appear."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.spawn-limits.ambient
+        default: 15
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <26.4" }
+        file: bukkit.yml
+        path: spawn-limits.ambient
+        default: 15
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: spawn-limits.ambient
+        default: 15
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-interval-monsters
+    name: Time between monster spawns
+    does: "How many ticks pass between attempts to spawn monsters. Higher is less work."
+    effect: "They come back more slowly after being killed, and mob farms are slower."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.ticks-per-spawn.monster
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <26.4" }
+        file: bukkit.yml
+        path: ticks-per.monster-spawns
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: ticks-per.monster-spawns
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-interval-animals
+    name: Time between animal spawns
+    does: "How many ticks pass between attempts to spawn animals. Higher is less work."
+    effect: "They come back more slowly after being killed."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.ticks-per-spawn.creature
+        default: 400
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <26.4" }
+        file: bukkit.yml
+        path: ticks-per.animal-spawns
+        default: 400
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: ticks-per.animal-spawns
+        default: 400
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-interval-water-animals
+    name: Time between water animal spawns
+    does: "How many ticks pass between attempts to spawn water animals. Higher is less work."
+    effect: "They come back more slowly after being killed."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.ticks-per-spawn.water_creature
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <26.4" }
+        file: bukkit.yml
+        path: ticks-per.water-spawns
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: ticks-per.water-spawns
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-interval-water-ambient
+    name: Time between fish spawns
+    does: "How many ticks pass between attempts to spawn fish. Higher is less work."
+    effect: "They come back more slowly after being killed."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.ticks-per-spawn.water_ambient
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <26.4" }
+        file: bukkit.yml
+        path: ticks-per.water-ambient-spawns
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: ticks-per.water-ambient-spawns
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-interval-water-underground
+    name: Time between glow squid spawns
+    does: "How many ticks pass between attempts to spawn glow squid. Higher is less work."
+    effect: "They come back more slowly after being killed."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.ticks-per-spawn.underground_water_creature
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <26.4" }
+        file: bukkit.yml
+        path: ticks-per.water-underground-creature-spawns
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: ticks-per.water-underground-creature-spawns
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-interval-axolotls
+    name: Time between axolotl spawns
+    does: "How many ticks pass between attempts to spawn axolotls. Higher is less work."
+    effect: "They come back more slowly after being killed."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.ticks-per-spawn.axolotls
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <26.4" }
+        file: bukkit.yml
+        path: ticks-per.axolotl-spawns
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: ticks-per.axolotl-spawns
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: spawn-interval-ambient
+    name: Time between bat spawns
+    does: "How many ticks pass between attempts to spawn bats. Higher is less work."
+    effect: "They come back more slowly after being killed."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.ticks-per-spawn.ambient
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <26.4" }
+        file: bukkit.yml
+        path: ticks-per.ambient-spawns
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: ticks-per.ambient-spawns
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: mob-spawn-range
+    name: Mob spawn range
+    does: "How many chunks away from a player mobs may appear. It should not be larger than the simulation distance."
+    effect: "Mobs appear closer together around players, and farms further away stop working."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.mob-spawn-range
+        default: 8
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.mob-spawn-range
+        default: 8
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.mob-spawn-range
+        default: 8
+        source: https://github.com/PaperMC/Paper-archive/blob/ver/1.20.6/patches/server/0234-Restore-vanilla-default-mob-spawn-range-and-water-an.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: spigot.yml
+        path: world-settings.default.mob-spawn-range
+        default: 6
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0009-Fix-Mob-Spawning-Relative-to-View-Distance.patch
+        checked: 2026-12-30
+
+  - id: per-player-mob-spawns
+    name: Mob limit per player
+    does: "Counts mobs for each player instead of for the whole world, so one mob farm does not use up the limit of everyone."
+    effect: "When off, mobs gather around a few players and others see hardly any."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.per-player-mob-spawns
+        default: true
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.4 <26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.per-player-mob-spawns
+        default: true
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+
+  - id: nerf-spawner-mobs
+    name: Spawner mobs without a mind
+    does: "Mobs from spawner blocks no longer think or move by themselves."
+    effect: "Mobs from spawners stand still, which breaks many mob farms."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.spawner-mobs.nerf
+        default: false
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.nerf-spawner-mobs
+        default: false
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.nerf-spawner-mobs
+        default: false
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0028-Add-Option-to-Nerf-Mobs-from-Spawners.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.nerf-spawner-mobs
+        default: false
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0028-Add-Option-to-Nerf-Mobs-from-Spawners.patch
+        checked: 2026-12-30
+
+  # ---- how far from players entities act, in blocks ----
+  - id: activation-range-animals
+    name: Activation range of animals
+    does: "How close a player must be for animals to act at full speed. Further away they do much less."
+    effect: "They react late when players come closer, and some farms slow down."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.activation-range.animals
+        default: 32
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.animals
+        default: 32
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.animals
+        default: 32
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0011-Entity-Activation-Range.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.animals
+        default: 32
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0011-Entity-Activation-Range.patch
+        checked: 2026-12-30
+
+  - id: activation-range-monsters
+    name: Activation range of monsters
+    does: "How close a player must be for monsters to act at full speed. Further away they do much less."
+    effect: "They react late when players come closer, and some farms slow down."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.activation-range.monsters
+        default: 32
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.monsters
+        default: 32
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.monsters
+        default: 32
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0011-Entity-Activation-Range.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.monsters
+        default: 32
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0011-Entity-Activation-Range.patch
+        checked: 2026-12-30
+
+  - id: activation-range-raiders
+    name: Activation range of raiders
+    does: "How close a player must be for raiders, such as pillagers to act at full speed. Further away they do much less."
+    effect: "Raids stall when the raiders are far from players."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.activation-range.raiders
+        default: 64
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.raiders
+        default: 64
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.raiders
+        default: 48
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0011-Entity-Activation-Range.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.raiders
+        default: 48
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0011-Entity-Activation-Range.patch
+        checked: 2026-12-30
+
+  - id: activation-range-misc
+    name: Activation range of items and other small entities
+    does: "How close a player must be for other entities, such as dropped items to act at full speed. Further away they do much less."
+    effect: "Things away from players move and fall late."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.activation-range.misc
+        default: 16
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.misc
+        default: 16
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.misc
+        default: 16
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0011-Entity-Activation-Range.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.misc
+        default: 16
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0011-Entity-Activation-Range.patch
+        checked: 2026-12-30
+
+  - id: activation-range-water
+    name: Activation range of water
+    does: "How close a player must be for water animals to act at full speed. Further away they do much less."
+    effect: "They react late when players come closer, and some farms slow down."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.activation-range.water
+        default: 16
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.water
+        default: 16
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.water
+        default: 16
+        source: https://github.com/PaperMC/Paper-archive/blob/ver/1.20.6/patches/server/0984-Entity-Activation-Range-2.0.patch
+        checked: 2026-12-30
+
+  - id: activation-range-villagers
+    name: Activation range of villagers
+    does: "How close a player must be for villagers to act at full speed. Further away they do much less."
+    effect: "Villagers away from players work, restock and breed more slowly."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.activation-range.villagers
+        default: 32
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.villagers
+        default: 32
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.villagers
+        default: 32
+        source: https://github.com/PaperMC/Paper-archive/blob/ver/1.20.6/patches/server/0984-Entity-Activation-Range-2.0.patch
+        checked: 2026-12-30
+
+  - id: activation-range-flying-monsters
+    name: Activation range of flying monsters
+    does: "How close a player must be for flying monsters, such as phantoms and ghasts to act at full speed. Further away they do much less."
+    effect: "They react late when players come closer, and some farms slow down."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.activation-range.flying-monsters
+        default: 32
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.flying-monsters
+        default: 32
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-activation-range.flying-monsters
+        default: 32
+        source: https://github.com/PaperMC/Paper-archive/blob/ver/1.20.6/patches/server/0984-Entity-Activation-Range-2.0.patch
+        checked: 2026-12-30
+
+  # ---- how far away entities are shown, in blocks ----
+  - id: tracking-range-players
+    name: Tracking range of players
+    does: "How close a player must be to see other players."
+    effect: "They appear only when closer."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.tracking-range.player
+        default: 128
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.players
+        default: 128
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.players
+        default: 48
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.players
+        default: 48
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+
+  - id: tracking-range-animals
+    name: Tracking range of animals
+    does: "How close a player must be to see animals."
+    effect: "They appear only when closer."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.tracking-range.animal
+        default: 96
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.animals
+        default: 96
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.animals
+        default: 48
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.animals
+        default: 48
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+
+  - id: tracking-range-monsters
+    name: Tracking range of monsters
+    does: "How close a player must be to see monsters."
+    effect: "They appear only when closer."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.tracking-range.monster
+        default: 96
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.monsters
+        default: 96
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.monsters
+        default: 48
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.monsters
+        default: 48
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+
+  - id: tracking-range-misc
+    name: Tracking range of small things
+    does: "How close a player must be to see item frames, dropped items and the like."
+    effect: "They appear only when closer."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.tracking-range.misc
+        default: 96
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.misc
+        default: 96
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.misc
+        default: 32
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.misc
+        default: 32
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+
+  - id: tracking-range-display
+    name: Tracking range of display
+    does: "How close a player must be to see display entities, such as holograms."
+    effect: "They appear only when closer."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.tracking-range.display
+        default: 128
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.display
+        default: 128
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.display
+        default: 128
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.display
+        default: 128
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+
+  - id: tracking-range-other
+    name: Tracking range of other
+    does: "How close a player must be to see all other entities."
+    effect: "They appear only when closer."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.tracking-range.other
+        default: 64
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.other
+        default: 64
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.other
+        default: 64
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.entity-tracking-range.other
+        default: 64
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0013-Entity-Tracking-Ranges.patch
+        checked: 2026-12-30
+
+  # ---- dropped items, experience and arrows ----
+  - id: merge-radius-item
+    name: Merge radius of items
+    does: "How close dropped items must be, in blocks, to become one stack. Higher means fewer items to handle."
+    effect: "Items jump together over a longer distance."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.behavior.merge-radius.item
+        default: 0.5
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.merge-radius.item
+        default: 0.5
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.merge-radius.item
+        default: 2.5
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0005-Merge-tweaks-and-configuration.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.merge-radius.item
+        default: 2.5
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0005-Merge-tweaks-and-configuration.patch
+        checked: 2026-12-30
+
+  - id: merge-radius-experience
+    name: Merge radius of experience
+    does: "How close experience orbs must be, in blocks, to become one. On Paper -1 turns this extra merging off."
+    effect: "Orbs join over a longer distance."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.behavior.merge-radius.experience
+        default: -1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.merge-radius.exp
+        default: -1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.merge-radius.exp
+        default: 3
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0005-Merge-tweaks-and-configuration.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.merge-radius.exp
+        default: 3
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0005-Merge-tweaks-and-configuration.patch
+        checked: 2026-12-30
+
+  - id: item-despawn-rate
+    name: Time until items disappear
+    does: "How many ticks a dropped item stays. 6000 ticks are five minutes."
+    effect: "Players have less time to get their things back after dying."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.item-despawn-rate
+        default: 6000
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.item-despawn-rate
+        default: 6000
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.item-despawn-rate
+        default: 6000
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0010-Item-Despawn-Rate.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.item-despawn-rate
+        default: 6000
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0010-Item-Despawn-Rate.patch
+        checked: 2026-12-30
+
+  - id: arrow-despawn-rate
+    name: Time until arrows disappear
+    does: "How many ticks an arrow stays where it landed. 1200 ticks are one minute."
+    effect: "Players have less time to pick arrows up again."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: entities.spawning.arrow-despawn-rate
+        default: 1200
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.arrow-despawn-rate
+        default: 1200
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.arrow-despawn-rate
+        default: 1200
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0022-Arrow-Despawn-Rate.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.arrow-despawn-rate
+        default: 1200
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0022-Arrow-Despawn-Rate.patch
+        checked: 2026-12-30
+
+  # ---- hoppers, collisions, explosions and redstone ----
+  - id: hopper-transfer
+    name: Hopper speed
+    does: "How many ticks pass between two moves of a hopper. Higher is less work."
+    effect: "Hoppers, sorters and farms get slower, and some redstone clocks built with hoppers break."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: tick-rates.hopper-transfer
+        default: 8
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.ticks-per.hopper-transfer
+        default: 8
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.ticks-per.hopper-transfer
+        default: 8
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0014-Hopper-Customisations.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.ticks-per.hopper-transfer
+        default: 8
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0014-Hopper-Customisations.patch
+        checked: 2026-12-30
+
+  - id: hopper-check
+    name: Hopper search interval
+    does: "How many ticks a hopper waits before it looks for items again after finding none."
+    effect: "Hoppers pick items up a little later, and may miss fast ones."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: tick-rates.hopper-check
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.ticks-per.hopper-check
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.ticks-per.hopper-check
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0014-Hopper-Customisations.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.12.2" }
+        file: spigot.yml
+        path: world-settings.default.ticks-per.hopper-check
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0014-Hopper-Customisations.patch
+        checked: 2026-12-30
+
+  - id: hopper-amount
+    name: Items per hopper move
+    does: "How many items a hopper moves at once. With a slower hopper, a higher number keeps the same flow."
+    effect: "Item sorters that count single items can break."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: hopper.amount
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.hopper-amount
+        default: 1
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.hopper-amount
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0014-Hopper-Customisations.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.hopper-amount
+        default: 1
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0014-Hopper-Customisations.patch
+        checked: 2026-12-30
+
+  - id: hopper-disable-move-event
+    name: No plugin event for hopper moves
+    does: "Stops telling plugins about each item a hopper moves."
+    effect: "Players notice nothing by themselves, but plugins that protect chests or count items from hoppers stop working."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: hopper.disable-move-event
+        default: false
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.4 <26.4" }
+        file: config/paper-world-defaults.yml
+        path: hopper.disable-move-event
+        default: false
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+
+  - id: max-entity-collisions
+    name: Entities pushed at once
+    does: "How many others one entity pushes in a tick. Lower helps where many mobs are packed together."
+    effect: "Mobs in a crowd overlap more instead of pushing each other away."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: collisions.max-entity-collisions
+        default: 8
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.4 <26.4" }
+        file: config/paper-world-defaults.yml
+        path: collisions.max-entity-collisions
+        default: 8
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+
+  - id: max-tnt-per-tick
+    name: TNT handled per tick
+    does: "How many lit TNT blocks are handled in one tick. The others wait."
+    effect: "Large explosions happen in slow motion, and TNT cannons may fail."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: fixes.max-tnt-per-tick
+        default: 100
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
+        file: spigot.yml
+        path: world-settings.default.max-tnt-per-tick
+        default: 100
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.18.2 <1.21" }
+        file: spigot.yml
+        path: world-settings.default.max-tnt-per-tick
+        default: 100
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0063-Limit-TNT-Detonations-per-tick.patch
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.8.8" }
+        file: spigot.yml
+        path: world-settings.default.max-tnt-per-tick
+        default: 100
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/spigot/browse/CraftBukkit-Patches/0063-Limit-TNT-Detonations-per-tick.patch
+        checked: 2026-12-30
+
+  - id: optimize-explosions
+    name: Quicker explosions
+    does: "Remembers how much of a blast reaches an entity instead of working it out again for each explosion."
+    effect: "Many explosions at the same moment can hurt slightly more or less than normal."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: environment.optimize-explosions
+        default: false
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.4 <26.4" }
+        file: config/paper-world-defaults.yml
+        path: environment.optimize-explosions
+        default: false
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+
+  - id: redstone-implementation
+    name: Way redstone is worked out
+    does: "Chooses the code that updates redstone dust. ALTERNATE_CURRENT does the same with far fewer updates."
+    effect: "Machines that depend on the exact order of updates may behave differently."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: misc.redstone-implementation
+        default: VANILLA
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.4 <26.4" }
+        file: config/paper-world-defaults.yml
+        path: misc.redstone-implementation
+        default: VANILLA
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+
+  - id: update-pathfinding-on-block-update
+    name: New paths when blocks change
+    does: "Mobs nearby search for a new path when a block changes."
+    effect: "When off, mobs may walk into new walls until their next search."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: misc.update-pathfinding-on-block-update
+        default: true
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.4 <26.4" }
+        file: config/paper-world-defaults.yml
+        path: misc.update-pathfinding-on-block-update
+        default: true
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+
+  # ---- saving and unloading the world ----
+  - id: autosave-interval
+    name: Time between saves
+    does: "How many ticks pass between saves of the world. 6000 ticks are five minutes."
+    effect: "Nobody notices while playing, but a crash loses more of what was done."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: chunks.auto-save-interval
+        default: 6000
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.20.6 <26.4" }
+        file: bukkit.yml
+        path: ticks-per.autosave
+        default: 6000
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+      - applies: { platform: spigot, minecraft: ">=1.20.6" }
+        file: bukkit.yml
+        path: ticks-per.autosave
+        default: 6000
+        source: https://hub.spigotmc.org/stash/projects/SPIGOT/repos/craftbukkit/browse/src/main/resources/configurations/bukkit.yml
+        checked: 2026-12-30
+
+  - id: max-auto-save-chunks-per-tick
+    name: Chunks saved per tick
+    does: "Spreads a save over more ticks. Lower makes each tick shorter and the save longer."
+    effect: "Nobody notices while playing, but a crash may lose a little more."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: chunks.max-auto-save-chunks-per-tick
+        default: 24
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.4 <26.4" }
+        file: config/paper-world-defaults.yml
+        path: chunks.max-auto-save-chunks-per-tick
+        default: 24
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+
+  - id: delay-chunk-unloads-by
+    name: Wait before unloading chunks
+    does: "How long a chunk stays loaded after the last player left. Higher avoids loading it again and uses more memory."
+    effect: "Players notice nothing."
+    undo: Put the old value back and restart.
+    places:
+      - applies: { platform: paper, minecraft: ">=26.4" }
+        file: config/paper-world-defaults.yml
+        path: chunks.delay-chunk-unloads-by
+        default: 10s
+        source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia], minecraft: ">=1.21.4 <26.4" }
+        file: config/paper-world-defaults.yml
+        path: chunks.delay-chunk-unloads-by
+        default: 10s
+        source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30

@@ -1,0 +1,97 @@
+# Costs and mistakes that only exist on Folia, where each part of the world has
+# its own thread. The pack turns itself on when the profile comes from Folia.
+#
+# Checked against the Folia source, branch ver/26.3.
+#
+# @author Braydon (Rainnny)
+pack: folia
+about: Costs and mistakes that only exist on Folia and its forks.
+applies: { platform: folia, minecraft: ">=1.20.5" }
+detect:
+  class:
+    - io.papermc.paper.threadedregions.TickRegionScheduler
+    - io.papermc.paper.threadedregions.TickRegionScheduler$RegionScheduleHandle
+    - io.papermc.paper.threadedregions.TickRegionScheduler$TickThreadRunner
+    - io.papermc.paper.threadedregions.TickRegions
+    - io.papermc.paper.threadedregions.TickRegions$ConcreteRegionTickHandle
+    - io.papermc.paper.threadedregions.RegionizedServer
+    - io.papermc.paper.threadedregions.RegionizedServer$GlobalTickTickHandle
+rules:
+  - id: folia-legacy-scheduler-unsupported
+    title: Old Bukkit scheduler, which does not work on Folia
+    tags: [folia, paper]
+    why: On Folia every method of the old Bukkit scheduler throws an error, including BukkitRunnable.
+    fix:
+      owner: This plugin does not support Folia. Use a version that does, or ask its developers.
+      developer: >-
+        Use entity.getScheduler() for work on an entity, Bukkit.getRegionScheduler() for work at a
+        place, Bukkit.getGlobalRegionScheduler() for the whole server, and Bukkit.getAsyncScheduler()
+        for files, databases and the network.
+    scan:
+      match: ["getScheduler().runTask*(", "getScheduler().schedule*(", new BukkitRunnable, ".runTask(", ".runTaskLater(", ".runTaskTimer(", ".runTaskAsynchronously(", ".runTaskLaterAsynchronously(", ".runTaskTimerAsynchronously("]
+      examples:
+        match: ["Bukkit.getScheduler().runTaskLater(plugin, this::save, 20L);", "new BukkitRunnable() {"]
+        miss: ["entity.getScheduler().run(plugin, task -> save(), null);"]
+    source: https://docs.papermc.io/paper/dev/folia-support/
+    checked: 2026-12-30
+
+  - id: folia-sync-teleport
+    title: Direct teleport, which does not work on Folia
+    tags: [folia, paper]
+    why: The place a player goes to may belong to another thread, so on Folia the direct teleport call throws an error.
+    fix:
+      owner: This plugin does not support Folia. Use a version that does, or ask its developers.
+      developer: Use entity.teleportAsync(location), and do what comes after in its callback. Check there that the player is still online.
+    scan:
+      match: [".teleport("]
+      examples:
+        match: ["player.teleport(spawn);"]
+        miss: ["player.teleportAsync(spawn);"]
+    source: https://docs.papermc.io/paper/dev/folia-support/
+    checked: 2026-12-30
+
+  - id: folia-global-tick-bottleneck
+    title: Plugin tasks run on the global region
+    tags: [folia, paper]
+    when:
+      frame: { class: io.papermc.paper.threadedregions.scheduler.FoliaGlobalRegionScheduler$GlobalScheduledTask, method: run }
+    why: >-
+      The global region runs on its own, next to the world regions, so other regions do not wait for
+      it. But its tasks run one after another on one thread, so slow ones delay the time, the weather
+      and all other global tasks.
+    fix:
+      owner: Look in the settings of the plugin named here for running that task less often, or report it to its developers with this profile.
+      developer: Move work about one place or entity to the region or entity scheduler. Keep the global one for things about the whole server.
+    source: https://docs.papermc.io/folia/reference/overview/
+    checked: 2026-12-30
+    examples:
+      match:
+        - [com.example.top.Board#update, io.papermc.paper.threadedregions.scheduler.FoliaGlobalRegionScheduler$GlobalScheduledTask#run, io.papermc.paper.threadedregions.RegionizedServer#globalTick]
+      miss:
+        - [net.minecraft.server.level.ServerLevel#advanceWeatherCycle, io.papermc.paper.threadedregions.RegionizedServer#globalTick]
+
+  - id: folia-region-ownership-violation
+    title: Code touched something that belongs to another region
+    tags: [folia, paper]
+    when:
+      # the check itself runs all the time and passes, so only the error counts
+      frame:
+        any:
+          - { class: java.lang.Throwable, method: [<init>, fillInStackTrace] }
+          - { class: java.lang.IllegalStateException, method: <init> }
+          - { package: [org.slf4j, org.apache.logging.log4j] }
+      under:
+        any:
+          - { class: ca.spottedleaf.moonrise.common.util.TickThread, method: ensureTickThread }
+          - { class: io.papermc.paper.threadedregions.RegionizedServer, method: ensureGlobalTickThread }
+    why: On Folia a thread may only touch entities and chunks of its own region. Folia stopped this code because it reached into another one.
+    fix:
+      owner: This plugin has a mistake in its Folia support. Report it to its developers with the error from the server log.
+      developer: Run the code through the scheduler of the entity or place it touches. Do not keep an entity or location and use it from another region.
+    source: https://docs.papermc.io/folia/reference/region-logic/
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.Throwable#fillInStackTrace, java.lang.Throwable#<init>, java.lang.IllegalStateException#<init>, ca.spottedleaf.moonrise.common.util.TickThread#ensureTickThread, com.example.shop.Shop#open]
+      miss:
+        - [ca.spottedleaf.moonrise.common.util.TickThread#isTickThreadFor, ca.spottedleaf.moonrise.common.util.TickThread#ensureTickThread, com.example.shop.Shop#open]

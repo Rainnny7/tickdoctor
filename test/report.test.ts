@@ -1,27 +1,19 @@
 /**
- * The detailed report: how time is split, how waits read, and what the JSON
- * leaves out.
+ * The detailed report: how time is split and how waits read.
  *
  * @author Braydon (Rainnny)
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import protobuf from 'protobufjs';
 
 import { analyse } from '../src/core/details/analyze.ts';
 import { buildClassifier } from '../src/core/classify/attribute.ts';
 import { renderHeap, renderSampler } from '../src/cli/report.ts';
 import { analyseHeap } from '../src/core/details/heap.ts';
-import { buildModel } from '../src/core/tree/tree.ts';
-import type { Config, SamplerData } from '../src/core/format/types.ts';
+import type { Config } from '../src/core/format/types.ts';
 import { sourceLookup } from '../src/source/source.ts';
+import { modelOf } from './support/raw.ts';
 
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const NO_SOURCE: Config = { codebases: [] };
 
 interface Frame {
@@ -54,7 +46,7 @@ const TICK = ['net.minecraft.server.MinecraftServer#tickServer', 'net.minecraft.
 
 /** A tick thread that runs one method for 60 and waits on a lock inside it for 40. */
 async function rendered(metadata: Record<string, unknown> = {}, statistics: Record<string, number> = {}) {
-    const model = buildModel({
+    const model = modelOf({
         metadata,
         time_windows: [1],
         time_window_statistics: { 1: statistics },
@@ -64,7 +56,7 @@ async function rendered(metadata: Record<string, unknown> = {}, statistics: Reco
                 [40, [...TICK, 'com.example.Board#update', 'libjvm.so#ObjectMonitor::enter', 'libc.so.6#__futex_abstimed_wait_common']],
             ]),
         ],
-    } as unknown as SamplerData);
+    });
     const analysis = await analyse(model, NO_SOURCE, sourceLookup(NO_SOURCE, new Map()));
     return { analysis, text: renderSampler(analysis, buildClassifier(NO_SOURCE)) };
 }
@@ -121,11 +113,11 @@ test('a proxy shows no tick rate, and a concurrent collector shows cycles', asyn
 
 test('your own method is listed however many platform frames outrank it', async () => {
     const platform = Array.from({ length: 250 }, (_, i): [number, string[]] => [10, [...TICK, `net.minecraft.world.Part${i}#run`]]);
-    const model = buildModel({
+    const model = modelOf({
         metadata: {},
         time_windows: [1],
         threads: [thread('Server thread', [...platform, [1, [...TICK, 'com.example.Small#work']]])],
-    } as unknown as SamplerData);
+    });
     const config: Config = { codebases: [{ name: 'mine', path: '.', sourceRoots: [], packages: ['com.example.'], extensions: ['.java'] }] };
 
     const analysis = await analyse(model, config, sourceLookup(config, new Map()), { micro: true, onlyOurs: true });
@@ -146,50 +138,4 @@ test('heap sizes are called shallow', () => {
     const report = analyseHeap({ entries: [{ type: 'com.example.Thing', size: 10, instances: 1 }] }, classifier);
     assert.match(renderHeap(report, classifier), /Your types by shallow size/);
     assert.doesNotMatch(renderHeap(report, classifier), /retained/);
-});
-
-test('JSON output names nobody and repeats no startup arguments or server configs', async (t) => {
-    const root = new protobuf.Root();
-    root.resolvePath = (_origin, target) => join(ROOT, 'proto', target.replace(/^.*proto[\\/]/, ''));
-    await root.load('spark/spark_sampler.proto', { keepCase: true });
-    const SamplerData = root.lookupType('spark.SamplerData');
-
-    // every value that must stay out contains "planted"
-    const data = {
-        metadata: {
-            creator: { type: 'PLAYER', name: 'planted-player', unique_id: 'planted-uuid' },
-            comment: 'planted-comment',
-            server_configurations: { 'server.properties': '{"server-ip":"planted-ip"}' },
-            extra_platform_metadata: { address: 'planted-address' },
-            platform_metadata: { type: 'SERVER', name: 'Paper', version: '1.21' },
-            system_statistics: {
-                java: { version: '21', vm_args: '-Xmx4G -XX:HeapDumpPath=/home/planted-home -Dtoken=planted-token' },
-                uptime: 100_000,
-            },
-            sampler_mode: 'EXECUTION',
-            sampler_engine: 'ASYNC',
-        },
-        time_windows: [1],
-        threads: [thread('Server thread', [[10, TICK]])],
-    };
-    const directory = await mkdtemp(join(tmpdir(), 'planted-folder-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const file = join(directory, 'report.sparkprofile');
-
-    for (const [mode, args] of [['EXECUTION', []], ['ALLOCATION', []], ['EXECUTION', ['--flags']]] as const) {
-        data.metadata.sampler_mode = mode;
-        await writeFile(file, SamplerData.encode(SamplerData.fromObject(data)).finish());
-        const run = spawnSync(process.execPath, [join(ROOT, 'src', 'cli', 'cli.ts'), file, '--json', ...args], { encoding: 'utf8' });
-        assert.equal(run.status, 0, run.stderr);
-        assert.doesNotMatch(run.stdout, /planted/, `${mode} ${args.join(' ')}`);
-
-        const output = JSON.parse(run.stdout);
-        assert.equal(output.code, 'report.sparkprofile');
-        if (!args.length) {
-            assert.equal(output.metadata.platform.name, 'Paper');
-        }
-        if (mode === 'EXECUTION' && !args.length) {
-            assert.deepEqual(Object.keys(output.time), ['total', 'idle', 'blocked', 'unclear', 'running', 'active', 'gc', 'jit']);
-        }
-    }
 });

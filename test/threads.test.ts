@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { treesOf } from './support/raw.ts';
 
 test('auto-detects tick threads structurally and by name, excluding idle pools', async () => {
     const { detectTickThreads } = await import('../src/core/classify/threads.ts');
@@ -21,7 +22,7 @@ test('auto-detects tick threads structurally and by name, excluding idle pools',
         { name: 'C2 CompilerThread0', children: [] },
     ];
 
-    const d = detectTickThreads(threads);
+    const d = detectTickThreads(treesOf(threads));
     assert.ok(d.names.has('Server thread'));
     assert.ok(d.names.has('Async World Thread - world_nether'));
     assert.ok(d.names.has('Folia Region Scheduler Thread #3'));
@@ -34,7 +35,7 @@ test('auto-detects tick threads structurally and by name, excluding idle pools',
 
 const tickThreadsOf = async (name: string, className = 'x.Y', methodName = 'z') => {
     const { detectTickThreads } = await import('../src/core/classify/threads.ts');
-    return detectTickThreads([{ name, children: [{ class_name: className, method_name: methodName }] }]);
+    return detectTickThreads(treesOf([{ name, children: [{ class_name: className, method_name: methodName }] }]));
 };
 
 test('finds the tick loop under other mappings, whatever the thread is called', async () => {
@@ -90,6 +91,6 @@ test('gives each thread a role', async () => {
         ['All (x120)', 'other'],
     ];
     for (const [name, role] of roles) {
-        assert.equal(threadRole({ name, totalByWindow: new Float64Array(0), nodes: [], roots: [] }), role, name);
+        assert.equal(threadRole(treesOf([{ name }])[0]!), role, name);
     }
 });

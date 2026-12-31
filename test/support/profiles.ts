@@ -27,7 +27,7 @@ export function heapFixture(): Promise<Buffer> {
 
 /** The made-up profile, decoded and rebuilt into a call tree. */
 export async function sampler(): Promise<Model> {
-    const decoded = await decode(await samplerFixture(), 'sampler');
+    const decoded = decode(await samplerFixture(), 'sampler');
     assert.equal(decoded.type, 'sampler');
     return buildModel(decoded.data);
 }

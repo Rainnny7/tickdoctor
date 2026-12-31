@@ -13,7 +13,7 @@ test('static scan reads the codebase and flags anti-patterns, language-gated', a
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { scanCodebase } = await import('../src/source/scan.ts');
-    const { resolveRules } = await import('../src/core/rules/index.ts');
+    const { resolveRules } = await import('../src/rules/index.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-scan-'));
     try {
@@ -45,7 +45,7 @@ test('scan suppresses via spark-reader:ignore and respects source precision', as
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { scanCodebase } = await import('../src/source/scan.ts');
-    const { resolveRules } = await import('../src/core/rules/index.ts');
+    const { resolveRules } = await import('../src/rules/index.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-sup-'));
     try {

@@ -1,12 +1,12 @@
 /**
  * Advice for problems no rule explains, by what kind of problem it is.
  *
- * It says what to look at and who can fix it. It never names a setting's value
- * or promises a saving, because a profile knows neither.
+ * It says what to look at and who can fix it. Settings are looked up in
+ * settings/, and no saving is promised, because a profile does not know it.
  *
  * @author Braydon (Rainnny)
  */
-import { AREAS, CONTEXTS, type AreaAdvice } from './areas.ts';
+import { AREAS, CONTEXTS } from './areas.ts';
 import type { Pick } from './pick.ts';
 import type { Advice, Measure, ProblemOwner } from './types.ts';
 
@@ -24,19 +24,17 @@ export interface GuideSubject {
     /** Installed version of the plugin or mod, when the report lists it. */
     version: string | null;
     measure: Measure;
-    /** Whether bukkit.yml and spigot.yml exist here. */
-    bukkit: boolean;
     /** Whether this is the game itself, whose player has no server to run. */
     client: boolean;
     /** Whether the threads that wait are the ones that tick. */
     onTick: boolean;
+    /** Whether the work starts in the code of a block. */
+    block: boolean;
+    /** Name of the server fork, or null on the common servers. */
+    fork: string | null;
 }
 
-const safe = (...texts: string[]): Advice[] => texts.map((text) => ({ text, gameplay: null }));
-
-/** Advice about settings this kind of server does not have helps nobody. */
-const available = (advice: AreaAdvice[], bukkit: boolean): Advice[] =>
-    advice.filter(({ bukkitOnly }) => bukkit || !bukkitOnly).map(({ text, gameplay }) => ({ text, gameplay }));
+const safe = (...texts: string[]): Advice[] => texts.map((text) => ({ text, gameplay: null, from: null }));
 
 /** Who can change the code, and how to reach them. */
 export function whoFixes({ owner, addon, version, client }: GuideSubject): string {
@@ -115,15 +113,32 @@ function guideForServer(subject: GuideSubject): Guide {
                 explanation: `One method that costs a lot itself, wherever it is called from.`,
                 advice: safe('See who calls it: fewer calls is usually the only way to lower it.', whoFixes(subject)),
             };
+        case 'shared-method':
+            return {
+                explanation: 'Several parts of the server ask for this work, so each of them shows only a piece of it.',
+                advice: safe('See who asks for it most often. Doing it less often is usually the only way to lower it.'),
+            };
         case 'rest': {
             const context = CONTEXTS[pick.context!];
-            return { explanation: context.explanation, advice: available(context.advice, subject.bukkit) };
+            return { explanation: context.explanation, advice: context.advice };
         }
         case 'server': {
+            if (subject.fork && subject.onTick && pick.key.startsWith('class:')) {
+                return {
+                    explanation: `This is not Minecraft's own code. It looks like a feature that ${subject.fork} adds to the server.`,
+                    advice: safe(`Look for its setting in the configuration files of ${subject.fork}, and ask its developers why it costs this much. What you lose by turning it off is theirs to answer.`),
+                };
+            }
+            if (!pick.area && !pick.context && subject.block) {
+                return {
+                    explanation: 'What one kind of block does when it is used or updated.',
+                    advice: safe('Find where many of these blocks are active, such as farms and redstone machines. This report does not say where they are.'),
+                };
+            }
             const guide = pick.area ? AREAS[pick.area] : pick.context ? CONTEXTS[pick.context] : null;
             return guide
-                ? { explanation: guide.explanation, advice: available(guide.advice, subject.bukkit) }
-                : { explanation: 'A part of the server software itself, not of a plugin or mod.', advice: safe('See what it calls and who calls it.', whoFixes(subject)) };
+                ? { explanation: guide.explanation, advice: guide.advice }
+                : { explanation: subject.client ? 'A part of the game itself, not of a mod.' : 'A part of the server software itself, not of a plugin or mod.', advice: safe(whoFixes(subject)) };
         }
     }
 }

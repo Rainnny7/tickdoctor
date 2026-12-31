@@ -16,7 +16,8 @@
  * @author Braydon (Rainnny)
  */
 import { parseThreadLabel, threadRole, type ThreadRole } from './threads.ts';
-import type { Model, Node } from '../format/types.ts';
+import type { CallTree, Model } from '../format/types.ts';
+import { addSelf, perFrame, RUNNING, stateAt } from '../tree/calltree.ts';
 import { frameTraits, NATIVE_ASLEEP, NATIVE_PAUSE, NATIVE_UNRESOLVED } from './waits/frames.ts';
 
 /** Native frames that are real work, by what the JVM was doing. The first match wins. */
@@ -106,9 +107,9 @@ const sum = (values: Float64Array): number => {
 export function activeByThread(model: Model): ThreadTime[] {
     const rows = model.threads.map((thread): ThreadTime => {
         const spent = { idle: 0, blocked: 0, unclear: 0, running: 0 };
-        for (const node of thread.nodes) {
-            if (node.state !== 'running') {
-                spent[node.state] += sum(node.selfTimes);
+        for (let node = 0; node < thread.count; node++) {
+            if (thread.state[node] !== RUNNING) {
+                spent[stateAt(thread, node)] += thread.selfTotal[node]!;
             }
         }
         const total = sum(thread.totalByWindow);
@@ -128,18 +129,21 @@ export function activeByThread(model: Model): ThreadTime[] {
     return rows.sort((a, b) => b.active - a.active);
 }
 
+const isNative = perFrame((className, methodName) => frameTraits(className, methodName).native);
+const workKind = perFrame(nativeWorkKind);
+
 /**
  * GC or JIT work at a node, looking through the native frames above it. A memory
  * copy inside a collector is collector time, and the owner table counts it so too.
  */
-function jvmWorkKind(nodes: Node[], node: Node): 'gc' | 'jit' | null {
-    let current: Node | undefined = node;
-    while (current && frameTraits(current.className, current.methodName).native) {
-        const kind = nativeWorkKind(current.className, current.methodName);
+function jvmWorkKind(tree: CallTree, node: number): 'gc' | 'jit' | null {
+    const native = isNative(tree.names);
+    const kindOf = workKind(tree.names);
+    for (let up = node; up >= 0 && native(tree.frame[up]!); up = tree.parent[up]!) {
+        const kind = kindOf(tree.frame[up]!);
         if (kind === 'gc' || kind === 'jit') {
             return kind;
         }
-        current = nodes[current.parent];
     }
     return null;
 }
@@ -161,19 +165,17 @@ export function splitTime(model: Model): TimeSplit {
     let jit = 0;
 
     for (const thread of model.threads) {
-        for (const node of thread.nodes) {
-            if (node.state !== 'running') {
-                const target = byState[node.state];
-                for (let i = 0; i < windowCount; i++) {
-                    target[i]! += node.selfTimes[i] ?? 0;
-                }
+        for (let node = 0; node < thread.count; node++) {
+            const state = stateAt(thread, node);
+            if (state !== 'running') {
+                addSelf(byState[state], thread, node);
                 continue;
             }
-            const kind = jvmWorkKind(thread.nodes, node);
+            const kind = jvmWorkKind(thread, node);
             if (kind === 'gc') {
-                gc += sum(node.selfTimes);
+                gc += thread.selfTotal[node]!;
             } else if (kind === 'jit') {
-                jit += sum(node.selfTimes);
+                jit += thread.selfTotal[node]!;
             }
         }
     }

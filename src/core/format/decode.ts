@@ -1,31 +1,28 @@
-import protobuf from 'protobufjs';
-import { fileURLToPath } from 'node:url';
-import { dirname, isAbsolute, join } from 'node:path';
+/**
+ * Turns the bytes of a report into data, or says in one message why it cannot.
+ *
+ * Nothing here needs files or Node, so it also runs in a browser. The schema is a
+ * module generated from `proto/` (`npm run schema`). Threads are nearly all of a
+ * profile and are decoded by hand, see threads.ts.
+ *
+ * protobufjs compiles its decoders with `Function`, so a page with a strict
+ * Content-Security-Policy has to allow `unsafe-eval`.
+ *
+ * @author Braydon (Rainnny)
+ */
+import protobuf from 'protobufjs/light.js';
+import { SCHEMA } from './schema.ts';
+import { decodeThreads } from './threads.ts';
 import type { HeapData, PlatformMetadata, SamplerData, SparkType } from './types.ts';
+import { DELIMITED, eachField, VARINT, WireReader } from './wire.ts';
 
-const PROTO_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'proto');
-
-let rootPromise: Promise<protobuf.Root> | null = null;
-
-function loadRoot(): Promise<protobuf.Root> {
-    if (!rootPromise) {
-        const root = new protobuf.Root();
-        // resolve `import "spark/spark.proto"` against our vendored proto dir.
-        // protobufjs runs this for the entry files too, which already carry an
-        // absolute path, so leave those alone.
-        root.resolvePath = (_origin, target) => (isAbsolute(target) ? target : join(PROTO_DIR, target));
-        rootPromise = root.load(
-            [join(PROTO_DIR, 'spark', 'spark_sampler.proto'), join(PROTO_DIR, 'spark', 'spark_heap.proto')],
-            { keepCase: true },
-        );
-    }
-    return rootPromise;
-}
-
+const ROOT = protobuf.Root.fromJSON(SCHEMA);
 const MESSAGES = {
-    sampler: 'spark.SamplerData',
-    heap: 'spark.HeapData',
-} as const;
+    sampler: ROOT.lookupType('spark.SamplerData'),
+    heap: ROOT.lookupType('spark.HeapData'),
+};
+/** Field number of SamplerData.threads. */
+const THREADS = 2;
 
 export type Decoded =
     | { type: 'sampler'; data: SamplerData }
@@ -34,66 +31,85 @@ export type Decoded =
 const HEALTH_UNSUPPORTED = 'health reports are not supported yet. Pass a profiler or heap dump.';
 const UNREADABLE = 'could not read this spark report: the data is damaged, truncated or not a spark report';
 
-/** One protobuf field as it sits on the wire. `bytes` is null unless it is length-delimited. */
+/** One top-level field as it sits on the wire. */
 interface WireField {
     id: number;
     wireType: number;
-    bytes: Uint8Array | null;
+    /** Where the tag starts, where the value starts, and where both end. */
+    start: number;
+    value: number;
+    end: number;
 }
 
 /**
- * The fields of one message, read without a schema. Throws on a field that does
- * not fit the buffer, which catches damaged input before the much looser
+ * The top-level fields of a report, read without a schema. Throws on a field that
+ * does not fit the data, which catches damaged input before the much looser
  * generated decoder can turn it into half a report.
  */
-function wireFields(buffer: Uint8Array): WireField[] {
-    const reader = protobuf.Reader.create(buffer);
+function topLevelFields(reader: WireReader): WireField[] {
     const fields: WireField[] = [];
-    while (reader.pos < reader.len) {
-        const tag = reader.uint32();
-        const id = tag >>> 3;
-        const wireType = tag & 7;
-        // spark never writes groups, so 3 and 4 only come from junk
-        if (id === 0 || wireType === 3 || wireType === 4 || wireType > 5) {
-            throw new Error(UNREADABLE);
+    eachField(reader, 0, reader.bytes.length, (id, wireType, start, end) => {
+        if (wireType === DELIMITED) {
+            reader.fieldEnd(end);
         }
-        let bytes: Uint8Array | null = null;
-        if (wireType === 2) {
-            bytes = reader.bytes();
-        } else {
-            reader.skipType(wireType);
-        }
-        if (reader.pos > reader.len) {
-            throw new Error(UNREADABLE);
-        }
-        fields.push({ id, wireType, bytes });
-    }
+        fields.push({ id, wireType, start, value: reader.position, end });
+    });
     return fields;
 }
 
 /**
- * Which report a buffer holds. The three share field numbers, and a health report
+ * Which report the data holds. The three share field numbers, and a health report
  * decodes "successfully" as a heap dump, so the shape of field 2 has to decide:
  * a thread (string name), a heap entry (numbers), or a window id to statistics.
  */
-function sniff(fields: WireField[]): SparkType | null {
-    const second = fields.find((field) => field.id === 2)?.bytes;
+function sniff(reader: WireReader, fields: WireField[]): SparkType | null {
+    const message = (id: number) => fields.find((field) => field.id === id && field.wireType === DELIMITED);
+    /** Whether a message holds a field that satisfies the test. Stops at the first. */
+    const has = ({ value, end }: WireField, test: (id: number, wireType: number) => boolean): boolean => {
+        let found = false;
+        eachField(reader, value, end, (id, wireType) => (found = test(id, wireType)));
+        return found;
+    };
+
+    const second = message(2);
     if (second) {
-        const inner = wireFields(second);
-        const has = (id: number, wireType: number) => inner.some((field) => field.id === id && field.wireType === wireType);
-        if (has(1, 2) || has(3, 2)) {
+        if (has(second, (id, wireType) => (id === 1 || id === 3) && wireType === DELIMITED)) {
             return 'sampler';
         }
-        return has(1, 0) && has(2, 2) ? 'health' : 'heap';
+        const window = has(second, (id, wireType) => id === 1 && wireType === VARINT);
+        return window && has(second, (id, wireType) => id === 2 && wireType === DELIMITED) ? 'health' : 'heap';
     }
 
     // A health report without any window: only its metadata has the upload time
     // as a number in field 5, where a profile has a message.
-    const metadata = fields.find((field) => field.id === 1)?.bytes;
-    if (metadata && wireFields(metadata).some((field) => field.id === 5 && field.wireType === 0)) {
-        return 'health';
+    const metadata = message(1);
+    return metadata && has(metadata, (id, wireType) => id === 5 && wireType === VARINT) ? 'health' : null;
+}
+
+/** Decodes the given fields through the schema. */
+function decodeWithSchema(type: protobuf.Type, bytes: Uint8Array, fields: WireField[]): object {
+    const kept = new Uint8Array(fields.reduce((size, { start, end }) => size + end - start, 0));
+    let size = 0;
+    for (const { start, end } of fields) {
+        kept.set(bytes.subarray(start, end), size);
+        size += end - start;
     }
-    return null;
+    return type.toObject(type.decode(kept), { longs: Number, enums: String, defaults: true, arrays: true });
+}
+
+function decodeSampler(reader: WireReader, fields: WireField[]): SamplerData {
+    const data: SamplerData = decodeWithSchema(MESSAGES.sampler, reader.bytes, fields.filter(({ id }) => id !== THREADS));
+    const spans: number[] = [];
+    for (const { id, wireType, value, end } of fields) {
+        if (id === THREADS) {
+            if (wireType !== DELIMITED) {
+                throw new Error('a thread is not a message');
+            }
+            spans.push(value, end);
+        }
+    }
+    data.threads = decodeThreads(reader, spans, data.time_windows?.length ?? 0);
+    return data;
 }
 
 /** protobufjs hands an enum value this schema does not know back as its raw number. */
@@ -125,46 +141,31 @@ function normaliseEnums(data: SamplerData | HeapData): void {
  * no content-type) the wire shape decides what it is. Every way of failing ends
  * in one message a user can act on.
  */
-export async function decode(buffer: Buffer, type: SparkType | null): Promise<Decoded> {
-    const root = await loadRoot();
-
-    if (type === 'health') {
+export function decode(bytes: Uint8Array, type: SparkType | null): Decoded {
+    let decoded: Decoded | null = null;
+    let cause: unknown;
+    let kind = type;
+    try {
+        const reader = new WireReader(bytes);
+        const fields = kind === 'health' ? [] : topLevelFields(reader);
+        kind ??= sniff(reader, fields);
+        if (kind === 'sampler') {
+            decoded = { type: 'sampler', data: decodeSampler(reader, fields) };
+        } else if (kind === 'heap') {
+            decoded = { type: 'heap', data: decodeWithSchema(MESSAGES.heap, bytes, fields) };
+        }
+    } catch (error) {
+        cause = error;
+    }
+    if (kind === 'health') {
         throw new Error(HEALTH_UNSUPPORTED);
     }
 
-    let kind: SparkType | null;
-    let data: SamplerData | HeapData;
-    try {
-        const fields = wireFields(buffer);
-        kind = type ?? sniff(fields);
-        if (kind === 'health') {
-            throw new Error(HEALTH_UNSUPPORTED);
-        }
-        if (!kind || !(kind in MESSAGES)) {
-            throw new Error(UNREADABLE);
-        }
-        const Message = root.lookupType(MESSAGES[kind]);
-        data = Message.toObject(Message.decode(buffer), {
-            longs: Number,
-            enums: String,
-            defaults: true,
-            arrays: true,
-        }) as SamplerData | HeapData;
-    } catch (error) {
-        if (error instanceof Error && error.message === HEALTH_UNSUPPORTED) {
-            throw error;
-        }
-        throw new Error(UNREADABLE, { cause: error });
-    }
-
-    const content = kind === 'sampler' ? (data as SamplerData).threads : (data as HeapData).entries;
+    const content = decoded?.type === 'sampler' ? decoded.data.threads : decoded?.data.entries;
     // a named report type may legitimately be empty, but it still says what made it
-    if (!content?.length && (!type || !data.metadata)) {
-        throw new Error(UNREADABLE);
+    if (!decoded || (!content?.length && (!type || !decoded.data.metadata))) {
+        throw new Error(UNREADABLE, { cause });
     }
-
-    normaliseEnums(data);
-    return kind === 'sampler'
-        ? { type: 'sampler', data: data as SamplerData }
-        : { type: 'heap', data: data as HeapData };
+    normaliseEnums(decoded.data);
+    return decoded;
 }

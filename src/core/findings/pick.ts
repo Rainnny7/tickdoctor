@@ -3,15 +3,19 @@
  *
  * Every sample is handed to at most one problem, so the rows can be added up. The
  * most specific explanation goes first: what a thread was stuck waiting for, then
- * the plugin that ran, then one method that is expensive wherever it is called
- * from, and only then the part of the server that the rest belongs to.
+ * the plugin that ran, then work that several parts of the server share, then one
+ * method that is expensive wherever it is called from, and only then the part of
+ * the server that the rest belongs to.
  *
  * @author Braydon (Rainnny)
  */
 import { describeWait } from '../classify/waits/site.ts';
-import { AREAS, type AreaId, type ContextId } from './areas.ts';
+import { BLOCKED, RUNNING, UNCLEAR } from '../tree/calltree.ts';
+import { stableName } from '../tree/names.ts';
+import { AREAS, NESTED_AREAS, type AreaId, type ContextId } from './areas.ts';
 import type { Forest } from './forest.ts';
 import { outerClass, shortClass, shortMethod, type FrameTable } from './frames.ts';
+import { findShared, outermostMatch } from './shared.ts';
 import type { ProblemKind } from './types.ts';
 
 /** Below this share of the group a cost is not worth a row. */
@@ -31,6 +35,8 @@ const MINOR_WAIT = 0.34;
 const SPREAD_WEIGHT = 0.5;
 /** One path holds "nearly all" of a cost from here. */
 const DOMINANT = 0.8;
+/** Shared methods given a row of their own at most. */
+const SHARED_ROWS = 3;
 /** spark measuring itself is only worth mentioning from here. */
 const SPARK_SHARE = 0.1;
 
@@ -160,19 +166,20 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
         // the frames above the site are the same for every sample beneath it
         const labelOfSite = new Map<number, number>();
         for (let i = 0; i < count; i++) {
-            const node = forest.nodes[i]!;
-            if (cost[i]! <= 0 || node.waitFrame < 0 || node.state === 'running') {
+            const owner = forest.owners[i]!;
+            const node = forest.index[i]!;
+            const state = owner.state[node]!;
+            if (cost[i]! <= 0 || owner.waitFrame[node]! < 0 || state === RUNNING) {
                 continue;
             }
-            const owner = forest.owners[i]!;
-            const site = forest.positions.get(owner)![node.waitFrame]!;
-            let label = node.state === 'blocked' ? labelOfSite.get(site) : undefined;
+            const site = forest.positions.get(owner)![owner.waitFrame[node]!]!;
+            let label = state === BLOCKED ? labelOfSite.get(site) : undefined;
             if (label === undefined) {
-                const wait = describeWait(owner, forest.index[i]!);
+                const wait = describeWait(owner, node);
                 if (!wait) {
                     continue;
                 }
-                const unclear = node.state === 'unclear';
+                const unclear = state === UNCLEAR;
                 const kind: ProblemKind = unclear ? 'unclear-wait' : WAIT_KINDS[wait.kind] ?? 'other-wait';
                 const siteClass = outerClass(wait.site.className);
                 const plugin = plugins[site]!;
@@ -180,7 +187,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
                 const subject = kind === 'lock' ? siteClass
                     : plugin >= 0 ? table.plugins[plugin]!.name
                     : `${wait.site.className}#${wait.site.methodName}`;
-                label = set.idOf(`${kind}:${subject}`, () => ({
+                label = set.idOf(`${kind}:${stableName(subject)}`, () => ({
                     kind,
                     plugin: kind === 'lock' ? table.frames[forest.frame[site]!]!.plugin : plugin,
                     area: null,
@@ -214,6 +221,17 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
             }
         }
         take(labels, plugins, anchorOf, (label) => (isSpark(table.plugins[label.plugin]!.name) ? total * SPARK_SHARE : smallest));
+    }
+
+    // ---- known work inside other work, over all who call it ----
+    const inServer = Int32Array.from(plugins, (plugin) => (plugin >= 0 ? -1 : 0));
+    for (const area of NESTED_AREAS) {
+        const anchorOf = outermostMatch(forest, (id) => {
+            const { place } = table.frames[id]!;
+            return place?.type === 'area' && place.area === area;
+        });
+        const labelOf = inServer.map((label, i) => (anchorOf[i]! >= 0 ? label : -1));
+        take([{ key: `area:${area}`, kind: 'server', plugin: -1, area, context: null, subject: null }], labelOf, anchorOf, () => smallest);
     }
 
     // ---- the server's own work ----
@@ -253,7 +271,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
             const loop = outside >= total * LOOP_OWN_SHARE && facts.plugin < 0;
             if (scattered || loop) {
                 hot.set(id, labels.length);
-                labels.push({ key: `method:${facts.key}`, kind: 'hot-method', plugin: -1, area: null, context: null, subject: shortMethod(facts) });
+                labels.push({ key: `method:${stableName(facts.key)}`, kind: 'hot-method', plugin: -1, area: null, context: null, subject: shortMethod(facts) });
             }
         }
         if (labels.length) {
@@ -264,6 +282,23 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
             take(labels, labelOf, holder, () => smallest);
         }
     }
+    // the same without a name for it: everything beneath one method, asked for by several rows
+    for (let i = 0; i < SHARED_ROWS; i++) {
+        const rowOf = (at: number): string => {
+            const context = units.contextOf[at]!;
+            const label = units.labelOf[at]!;
+            return TYPED.has(context) || label < 0 ? `rest:${context}` : units.set.labels[label]!.key;
+        };
+        const id = findShared(forest, table, (at) => !taken[at] && plugins[at]! < 0, rowOf);
+        if (id < 0) {
+            break;
+        }
+        const facts = table.frames[id]!;
+        const anchorOf = outermostMatch(forest, (frameId) => table.frames[frameId]!.keyId === id);
+        const labelOf = inServer.map((label, at) => (anchorOf[at]! >= 0 ? label : -1));
+        take([{ key: `shared:${stableName(facts.key)}`, kind: 'shared-method', plugin: -1, area: null, context: null, subject: shortMethod(facts) }], labelOf, anchorOf, () => smallest);
+    }
+
     // a list of ten entity types says less than "entities, mostly these"
     const byContext = new Map<ContextId | null, number>();
     for (let i = 0; i < count; i++) {
@@ -354,7 +389,9 @@ interface Units {
 
 /**
  * Cuts the server's work into units: the first frame on each path that is neither
- * passed through nor plumbing. An entity's unit is its class, whatever it does.
+ * passed through nor plumbing. An entity's unit is its class, whatever it does,
+ * and a feature of a server fork is one unit with all its methods. Players are
+ * entities to the server, but what helps against many cows does not help here.
  */
 function labelUnits(forest: Forest, table: FrameTable, plugins: Int32Array, opened: ReadonlySet<number>): Units {
     const { count, parent, frame } = forest;
@@ -367,10 +404,14 @@ function labelUnits(forest: Forest, table: FrameTable, plugins: Int32Array, open
         const facts = table.frames[frame[i]!]!;
         const context = above >= 0 ? contextOf[above]! : null;
         contextOf[i] = facts.place?.type === 'pass' && facts.place.context !== null ? facts.place.context : context;
+        const player = facts.place?.type === 'area' && facts.place.area === 'players';
+        if (player && context === 'entities') {
+            contextOf[i] = null;
+        }
         if (plugins[i]! >= 0) {
             continue;
         }
-        if (above >= 0 && labelOf[above]! >= 0) {
+        if (above >= 0 && labelOf[above]! >= 0 && !(player && context === 'entities')) {
             labelOf[i] = labelOf[above]!;
             anchorOf[i] = anchorOf[above]!;
             continue;
@@ -385,9 +426,12 @@ function labelUnits(forest: Forest, table: FrameTable, plugins: Int32Array, open
         } else if (context !== null && TYPED.has(context)) {
             const name = shortClass(outerClass(facts.className));
             labelOf[i] = set.idOf(`${context}:${name}`, () => ({ kind: 'server', plugin: -1, area: null, context, subject: name }));
+        } else if (facts.feature) {
+            const owner = outerClass(facts.className);
+            labelOf[i] = set.idOf(`class:${owner}`, () => ({ kind: 'server', plugin: -1, area: null, context, subject: shortClass(owner) }));
         } else {
             const subject = shortMethod(facts);
-            labelOf[i] = set.idOf(`method:${facts.key}`, () => ({ kind: 'server', plugin: -1, area: null, context, subject }));
+            labelOf[i] = set.idOf(`method:${stableName(facts.key)}`, () => ({ kind: 'server', plugin: -1, area: null, context, subject }));
         }
     }
     return { set, labelOf, anchorOf, contextOf };
@@ -418,8 +462,10 @@ function openLargeUnits(forest: Forest, table: FrameTable, units: Units, taken: 
         const inside = i !== anchor;
         isNamed[i] = inside && (isNamed[above] === 1 || facts.place !== null) ? 1 : 0;
         if (inside) {
-            const sameMethod = facts.key === table.frames[frame[anchor]!]!.key;
-            child[i] = child[above]! >= 0 ? child[above]! : facts.library || sameMethod ? -1 : table.frames[frame[i]!]!.keyId;
+            const first = table.frames[frame[anchor]!]!;
+            // a feature is told as a whole, so only what it calls outside itself can split it
+            const same = labels[label]!.key.startsWith('class:') ? outerClass(facts.className) === outerClass(first.className) : facts.key === first.key;
+            child[i] = child[above]! >= 0 ? child[above]! : facts.library || same ? -1 : table.frames[frame[i]!]!.keyId;
         }
         if (taken[i] || cost[i]! <= 0) {
             continue;
@@ -437,7 +483,7 @@ function openLargeUnits(forest: Forest, table: FrameTable, units: Units, taken: 
     let changed = false;
     labels.forEach((label, id) => {
         const size = costs[id]!;
-        if (!label.key.startsWith('method:') || size < total * MIN_SHARE) {
+        if (!/^(method|class):/.test(label.key) || size < total * MIN_SHARE) {
             return;
         }
         const children = [...childCosts[id]!.values()].sort((a, b) => b - a);

@@ -1,0 +1,627 @@
+# Costs that can appear in any Java program. This pack is always on.
+#
+# Class and method names were checked against JDK 21 and 25. Names inside
+# libjvm come from the OpenJDK source and are only visible with spark's async
+# engine, which runs on Linux and macOS.
+#
+# How to write a rule: docs/development.md, "Rules".
+#
+# @author Braydon (Rainnny)
+pack: jvm
+about: Costs that can appear in any Java program.
+applies: { platform: any, minecraft: any }
+rules:
+  - id: exception-control-flow
+    title: Exceptions created over and over
+    tags: [jvm]
+    when:
+      frame: { class: java.lang.Throwable, method: [fillInStackTrace, <init>] }
+    why: >-
+      Creating an exception records the whole call stack, which costs far more than throwing and
+      catching it.
+    fix:
+      owner: >-
+        Look in the server log for an error that repeats. Update or remove the plugin or mod that
+        causes it, or report it to its developers with this profile.
+      developer: >-
+        Check for the common case first instead of catching it. If an exception is really needed on
+        a busy path, use the Throwable constructor that turns off writableStackTrace.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Throwable.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.Throwable#fillInStackTrace, java.lang.Throwable#<init>, java.lang.NumberFormatException#<init>, com.example.shop.Prices#parse]
+      miss:
+        - [java.lang.Throwable#getMessage, com.example.shop.Prices#parse]
+
+  - id: list-contains-in-loop
+    title: Searching a list from start to end
+    tags: [jvm]
+    when:
+      frame:
+        class: [java.util.ArrayList, java.util.LinkedList, java.util.Arrays$ArrayList, java.util.Collections$UnmodifiableList, java.util.concurrent.CopyOnWriteArrayList]
+        method: [contains, indexOf, indexOfRange]
+      maxDepth: 4
+    why: >-
+      A list has to look at every entry to find one. Inside another loop the work grows with the
+      square of the size.
+    fix:
+      developer: Use a HashSet or HashMap to look things up. LinkedHashSet also keeps the order.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/ArrayList.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.String#equals, java.util.ArrayList#indexOfRange, java.util.ArrayList#indexOf, java.util.ArrayList#contains, com.example.shop.Shops#isListed]
+      miss:
+        - [java.util.HashMap#getNode, java.util.HashSet#contains, com.example.shop.Shops#isListed]
+
+  - id: inline-sort
+    title: Sorting again and again
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: [java.util.TimSort, java.util.ComparableTimSort, java.util.DualPivotQuicksort] }
+          - { class: [java.util.Arrays, java.util.Collections, java.util.List, java.util.ArrayList], method: [sort, sortRange] }
+          - { class: [java.util.stream.SortedOps$RefSortingSink, java.util.stream.SortedOps$SizedRefSortingSink], method: end }
+      maxDepth: 8
+    why: The whole list is sorted each time, even when only one entry changed.
+    fix:
+      developer: >-
+        Keep the data sorted as it changes, for example in a TreeMap, or sort on a timer and reuse
+        the result. For the first few entries only, a PriorityQueue is enough.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/List.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [com.example.top.Entry#compareTo, java.util.ComparableTimSort#binarySort, java.util.ComparableTimSort#sort, java.util.Arrays#sort, java.util.ArrayList#sort, com.example.top.Board#update]
+      miss:
+        - [java.util.TreeMap#put, com.example.top.Board#update]
+
+  - id: boxing-pressure
+    title: Numbers wrapped into objects
+    tags: [jvm]
+    when:
+      frame: { class: [java.lang.Integer, java.lang.Long, java.lang.Double, java.lang.Float, java.lang.Short, java.lang.Character], method: valueOf }
+      maxDepth: 2
+    why: >-
+      Collections such as Map<Integer, V> cannot hold plain numbers, so Java creates a small object
+      for most of them.
+    fix:
+      developer: Use a map or list made for numbers. Minecraft servers already ship fastutil, for example Long2ObjectOpenHashMap.
+    scan:
+      match: ["Map<Integer,", "Map<Long,", "HashMap<Integer,", "HashMap<Long,", "Set<Integer>", "Set<Long>"]
+      examples:
+        match: ["private final Map<Long, Shop> shops = new HashMap<>();"]
+        miss: ["private final Map<UUID, Long> visits = new HashMap<>();", "Long2ObjectOpenHashMap<Shop> shops"]
+    source: https://docs.oracle.com/javase/tutorial/java/data/autoboxing.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.Long#valueOf, com.example.shop.Shops#at]
+      miss:
+        - [java.lang.Long#hashCode, java.util.HashMap#hash, com.example.shop.Shops#at]
+
+  - id: cow-append
+    title: Changing a CopyOnWriteArrayList
+    tags: [jvm]
+    when:
+      frame: { class: java.util.concurrent.CopyOnWriteArrayList, method: [add, addAll, addIfAbsent, addAllAbsent, set, remove, removeIf, bulkRemove] }
+      maxDepth: 4
+    why: Every change copies the whole list, so many changes to a long list get slow quickly.
+    fix:
+      developer: Use it only for lists that are read far more often than they change. Otherwise use an ArrayList, or a ConcurrentLinkedQueue when threads share it.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CopyOnWriteArrayList.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.Arrays#copyOf, java.util.concurrent.CopyOnWriteArrayList#add, com.example.queue.Jobs#push]
+      miss:
+        - [java.util.concurrent.CopyOnWriteArrayList#iterator, com.example.queue.Jobs#run]
+
+  - id: collection-resize
+    title: Lists and maps growing step by step
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: java.util.ArrayList, method: grow }
+          - { class: java.util.HashMap, method: resize }
+      maxDepth: 3
+    why: A list or map that fills up is copied into a bigger one, again and again until everything fits.
+    fix:
+      developer: >-
+        Give the expected size when creating it: new ArrayList<>(size) or HashMap.newHashMap(size).
+        Better still, fill one that already exists.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.Arrays#copyOf, java.util.ArrayList#grow, java.util.ArrayList#add, com.example.shop.Page#build]
+      miss:
+        - [java.util.Arrays#copyOf, java.lang.StringBuilder#toString, com.example.shop.Page#build]
+
+  - id: regex-recompile
+    title: Regular expression compiled every time
+    tags: [jvm]
+    when:
+      frame: { class: java.util.regex.Pattern, method: [compile, <init>] }
+    why: >-
+      Turning the text of a regular expression into something Java can run is slow. String.matches,
+      replaceAll and most uses of split do it on every call.
+    fix:
+      developer: Compile the pattern once into a static final field and reuse it. For plain text use String.replace or indexOf.
+    scan:
+      match: ['.matches("*")', '.replaceAll("*",', '.replaceFirst("*",', 'Pattern.compile(']
+      except: [static, val _ = Pattern]
+      examples:
+        match: ['String plain = text.replaceAll("&[0-9a-f]", "");', 'Matcher matcher = Pattern.compile(input).matcher(text);']
+        miss: ['private static final Pattern COLOR = Pattern.compile("&[0-9a-f]");', 'map.replaceAll((key, value) -> value + 1);']
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/regex/Pattern.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.regex.Pattern#sequence, java.util.regex.Pattern#compile, java.lang.String#replaceAll, com.example.chat.Colors#strip]
+      miss:
+        - [java.util.regex.Pattern$CharProperty#match, java.util.regex.Matcher#find, com.example.chat.Colors#strip]
+
+  - id: reflection-hot
+    title: Methods called through reflection
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: [java.lang.reflect.Method, java.lang.reflect.Constructor, java.lang.reflect.Field], method: [invoke, newInstance, newInstanceWithCaller, get, set] }
+          - { package: jdk.internal.reflect, not: { class: jdk.internal.reflect.Reflection } }
+      maxDepth: 1
+    why: Calling a method by name skips many of Java's own optimisations and checks access on every call.
+    fix:
+      developer: Look the method up once and keep a static final MethodHandle, or call the method directly.
+    source: https://openjdk.org/jeps/416
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.reflect.Method#invoke, com.example.bridge.Hooks#call]
+      miss:
+        - [com.example.shop.Shop#open, java.lang.reflect.Method#invoke, com.example.bridge.Hooks#call]
+        - [jdk.internal.reflect.Reflection#getCallerClass, com.example.bridge.Hooks#call]
+
+  - id: gc-pressure
+    title: Memory cleaning takes a lot of work
+    tags: [jvm, gc]
+    when:
+      frame:
+        class: [libjvm.so, libjvm.dylib]
+        methodPrefix:
+          - "G1CardSet::"
+          - "G1ParScanThreadState::"
+          - "G1RemSet::"
+          - "G1CollectedHeap::"
+          - "G1BarrierSet::"
+          - "G1BarrierSetRuntime::"
+          - "G1YoungCollector::"
+          - "G1CMTask::"
+          - "G1AllocRegion::"
+          - "G1DirtyCardQueueSet::"
+          - "AccessInternal::PostRuntimeDispatch<G1BarrierSet"
+          - "MemAllocator::allocate"
+          - "MemAllocator::mem_allocate"
+          - "InstanceKlass::allocate_instance"
+          - "InstanceKlass::allocate_objArray"
+          - "ObjArrayKlass::allocate"
+          - "TypeArrayKlass::allocate"
+          - "ObjArrayAllocator::initialize"
+          - "OptoRuntime::new_instance_C"
+          - "Runtime1::new_instance"
+    why: >-
+      These are parts of Java's memory manager, which has to make room for new objects and clean up
+      old ones. The more objects the server creates, the more often this runs.
+    fix:
+      owner: >-
+        Record a memory profile with `/spark profiler start --alloc` to see which plugins or mods
+        create the most objects. Use Aikar's flags, and do not give the server more memory than the
+        machine has free.
+      developer: >-
+        Create fewer objects on busy paths: reuse results that do not change, such as a scoreboard
+        line or a parsed message, and give collections their size up front.
+    source: https://docs.papermc.io/paper/aikars-flags/
+    checked: 2026-12-30
+    examples:
+      match:
+        - ["libjvm.so#G1ParScanThreadState::copy_to_survivor_space"]
+        - ["libjvm.so#MemAllocator::mem_allocate_inside_tlab_slow", com.example.shop.Page#build]
+      miss:
+        - ["libjvm.so#Monitor::wait_without_safepoint_check"]
+        - ["libc.so.6#malloc"]
+
+  - id: jit-churn
+    title: Java is still compiling code
+    tags: [jvm, jit]
+    when:
+      frame:
+        any:
+          - class: [libjvm.so, libjvm.dylib]
+            methodPrefix:
+              - "Compile::"
+              - "Compilation::"
+              - "C2Compiler::compile_method"
+              - "Compiler::compile_method"
+              - "CompileBroker::"
+              - "JVMCICompiler::"
+              - "JVMCIRuntime::compile_method"
+              - "JVMCIEnv::call_HotSpotJVMCIRuntime_compileMethod"
+              - "CompilerToVM::"
+              - "PhaseIdealLoop::"
+              - "PhaseChaitin::Register_Allocate"
+              - "Matcher::match"
+              - "ClassFileParser::parse_stream"
+          - class: [libjvmcicompiler.so, libjvmcicompiler.dylib]
+    why: >-
+      Java turns busy code into fast machine code while the server runs. This is normal in the first
+      minutes after a start or reload, and a sign of trouble when it never ends.
+    fix:
+      owner: >-
+        Record a new profile when the server has been up for an hour. If this is still high, look for
+        a plugin that keeps reloading scripts or itself, and restart instead of using /reload.
+      developer: Do not create classes while the server runs. Cache compiled scripts, proxies and generated classes.
+    source: https://docs.oracle.com/en/java/javase/21/vm/java-hotspot-virtual-machine-performance-enhancements.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - ["libjvm.so#PhaseIdealLoop::build_and_optimize", "libjvm.so#Compile::Optimize", "libjvm.so#CompileBroker::compiler_thread_loop"]
+      miss:
+        - ["libjvm.so#SystemDictionary::resolve_or_null", com.example.shop.Shop#open]
+
+  - id: lock-contention
+    title: Threads waiting for each other
+    tags: [jvm]
+    when: { wait: lock }
+    why: >-
+      Only one thread at a time can hold a lock, and this one is waiting for its turn. While it
+      waits it does nothing. On a tick thread, that time delays the tick.
+    fix:
+      owner: If the lock is in the server or a plugin, look for a newer build, or report it to its developers with this profile.
+      developer: >-
+        Stop sharing the data, or use something built for it, such as ConcurrentHashMap or LongAdder.
+        If it must be shared, do the slow work before taking the lock, and never read files or the
+        network while holding it.
+    source: https://docs.oracle.com/javase/tutorial/essential/concurrency/liveness.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [jdk.internal.misc.Unsafe#park, java.util.concurrent.locks.LockSupport#park, java.util.concurrent.locks.AbstractQueuedSynchronizer#acquire, java.util.concurrent.locks.ReentrantLock#lock, com.example.shop.Shops#save]
+      miss:
+        - [java.util.concurrent.locks.ReentrantLock#unlock, com.example.shop.Shops#save]
+
+  - id: string-concat-hot
+    title: Text put together over and over
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: java.lang.String, method: format }
+          - { class: java.util.Formatter, method: format }
+          - { class: java.lang.StringConcatHelper }
+          - { class: [java.lang.StringBuilder, java.lang.AbstractStringBuilder], method: [append, insert, toString, appendChars, ensureCapacityInternal, ensureCapacityNewCoder, ensureCapacitySameCoder, newCapacity, inflateToUTF16] }
+      maxDepth: 6
+    why: Text for scoreboards, action bars and logs is often rebuilt every tick although nothing in it changed. String.format is the slowest way to do it.
+    fix:
+      developer: Keep the finished text and rebuild it only when a value in it changes. On busy paths join text with + instead of String.format.
+    scan:
+      match: ["String.format("]
+      examples:
+        match: ['player.sendMessage(String.format("Level %d", level));']
+        miss: ['formatter.format(date);']
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Formatter.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.Formatter#parse, java.util.Formatter#format, java.lang.String#format, com.example.board.Lines#level]
+      miss:
+        - [java.lang.StringBuilder#charAt, com.example.board.Lines#level]
+
+  - id: classload-hot
+    title: Classes loaded while the server runs
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: java.lang.ClassLoader, method: [loadClass, defineClass, defineClass1, defineClass0] }
+          - { class: java.net.URLClassLoader, method: findClass }
+          - class: [jdk.internal.loader.BuiltinClassLoader, jdk.internal.loader.ClassLoaders$AppClassLoader, jdk.internal.loader.ClassLoaders$BootClassLoader, jdk.internal.loader.URLClassPath, jdk.internal.loader.URLClassPath$JarLoader]
+    why: Loading a class reads it from a jar file and checks it. This is normal after a start or reload, but should stop once the server is warm.
+    fix:
+      owner: Record a new profile when the server has been up for an hour. If this is still high, look for a plugin that keeps reloading scripts or itself.
+      developer: Do not look classes up by name or create them on busy paths. Keep the class once it is found, and remember names that do not exist.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ClassLoader.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.zip.ZipFile#getEntry, jdk.internal.loader.URLClassPath$JarLoader#getResource, java.net.URLClassLoader#findClass, java.lang.ClassLoader#loadClass, com.example.bridge.Hooks#find]
+      miss:
+        - [jdk.internal.loader.NativeLibraries#load, com.example.natives.Zstd#load]
+
+  - id: stream-overhead
+    title: Java streams on a busy path
+    tags: [jvm]
+    when:
+      frame: { package: java.util.stream }
+      maxDepth: 2
+    why: Every stream creates several helper objects before it does any work. That is fine once, but adds up when it runs for each entity on each tick.
+    fix:
+      developer: Use a plain for loop here. Streams are fine in code that runs rarely.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/package-summary.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.stream.AbstractPipeline#copyInto, java.util.stream.AbstractPipeline#evaluate, java.util.stream.ReferencePipeline#collect, com.example.shop.Shops#open]
+      miss:
+        - [com.example.shop.Prices#load, com.example.shop.Shop#price, com.example.shop.Shops$$Lambda#apply, java.util.stream.ReferencePipeline$3$1#accept, com.example.shop.Shops#open]
+
+  - id: iterator-alloc
+    title: Walking through a very long list or map
+    tags: [jvm]
+    when:
+      frame:
+        class: [java.util.ArrayList$Itr, java.util.AbstractList$Itr, java.util.LinkedList$ListItr, java.util.HashMap$HashIterator, java.util.HashMap$KeyIterator, java.util.HashMap$ValueIterator, java.util.HashMap$EntryIterator, java.util.LinkedHashMap$LinkedHashIterator]
+        method: [next, hasNext, nextNode]
+      maxDepth: 1
+    why: The time goes into stepping from one entry to the next, not into what is done with them. Either there are very many entries, or they are walked through very often.
+    fix:
+      developer: Go through fewer entries. Keep a smaller list or map of just the ones needed, or do the work when an entry changes instead of on a timer.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.HashMap$HashIterator#nextNode, java.util.HashMap$ValueIterator#next, com.example.shop.Shops#tick]
+      miss:
+        - [com.example.shop.Shop#tick, com.example.shop.Shops#tick]
+
+  - id: temporal-format-hot
+    title: Dates turned into text over and over
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: java.time.format.DateTimeFormatter, method: [format, formatTo, ofPattern] }
+          - { class: java.text.DateFormat, method: format }
+          - { class: java.text.SimpleDateFormat, method: [format, subFormat, parse, subParse, <init>] }
+    why: Writing a date as text is slow, and creating a new formatter each time is slower still.
+    fix:
+      developer: Keep one DateTimeFormatter in a static final field, and rebuild the text only when the shown time changes. Do not share a SimpleDateFormat between threads, because it gives wrong results.
+    scan:
+      match: [new SimpleDateFormat, DateTimeFormatter.ofPattern]
+      except: [static]
+      examples:
+        match: ['String time = new SimpleDateFormat("HH:mm").format(date);']
+        miss: ['private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");']
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/format/DateTimeFormatter.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.time.format.DateTimeFormatterBuilder$NumberPrinterParser#format, java.time.format.DateTimeFormatter#formatTo, java.time.format.DateTimeFormatter#format, com.example.board.Lines#clock]
+      miss:
+        - [java.time.Instant#now, com.example.board.Lines#clock]
+
+  - id: atomic-contention
+    title: Many threads changing one counter
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: jdk.internal.misc.Unsafe, method: [getAndAddLong, getAndAddInt] }
+          - { class: java.util.concurrent.atomic.Striped64, method: longAccumulate }
+      maxDepth: 2
+    why: The processor cores have to pass the counter around, because only one of them can change it at a time.
+    fix:
+      developer: Use a LongAdder for counters that are changed often and read rarely, or count per thread and add the numbers up later.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/atomic/LongAdder.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [jdk.internal.misc.Unsafe#getAndAddLong, java.util.concurrent.atomic.AtomicLong#incrementAndGet, com.example.stats.Counter#add]
+      miss:
+        - [java.util.concurrent.atomic.AtomicLong#get, com.example.stats.Counter#read]
+
+  - id: shared-random-contention
+    title: Random numbers from a shared generator
+    tags: [jvm]
+    when:
+      frame: { class: java.util.Random, method: next }
+      maxDepth: 2
+    why: java.util.Random is safe to share between threads, and pays for that on every number. It gets much slower when several threads use the same one, as Math.random() does.
+    fix:
+      developer: Use ThreadLocalRandom.current(). If the numbers must be repeatable, give each object its own SplittableRandom.
+    scan:
+      match: [Math.random()]
+      examples:
+        match: ["if (Math.random() < 0.1) {"]
+        miss: ["if (ThreadLocalRandom.current().nextDouble() < 0.1) {"]
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Random.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.concurrent.atomic.AtomicLong#compareAndSet, java.util.Random#next, java.util.Random#nextInt, com.example.loot.Table#roll]
+      miss:
+        - [java.util.concurrent.ThreadLocalRandom#nextInt, com.example.loot.Table#roll]
+
+  - id: threadlocal-get-hot
+    title: ThreadLocal read inside a loop
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: java.lang.ThreadLocal, method: get }
+          - { class: java.lang.ThreadLocal$ThreadLocalMap, method: [getEntry, getEntryAfterMiss] }
+      maxDepth: 2
+    why: Each read looks the value up in a small table of the thread. It is quick once, but not thousands of times in a loop.
+    fix:
+      developer: Read it once before the loop and keep it in a local variable. Many getEntryAfterMiss frames mean the table is crowded, so check that values are removed again.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ThreadLocal.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.ThreadLocal$ThreadLocalMap#getEntry, java.lang.ThreadLocal#get, com.example.math.Buffers#next]
+      miss:
+        - [com.example.math.Buffer#<init>, com.example.math.Buffers$$Lambda#get, java.lang.ThreadLocal#setInitialValue, java.lang.ThreadLocal#get, com.example.math.Buffers#next]
+
+  - id: charset-encode-hot
+    title: Text turned into bytes and back
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: java.lang.String, method: [getBytes, encode, encodeUTF8, encodeUTF8_UTF16, encodeASCII, encode8859_1, encodeWithEncoder, decodeWithDecoder, decodeUTF8_UTF16] }
+          - { class: java.lang.StringCoding }
+      maxDepth: 3
+    why: Every conversion between text and bytes makes a full copy.
+    fix:
+      developer: Convert once and keep the bytes. For large messages write straight into the output buffer.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/String.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.String#encodeUTF8, java.lang.String#encode, java.lang.String#getBytes, com.example.sync.Message#write]
+      miss:
+        - [java.lang.String#length, com.example.sync.Message#write]
+
+  - id: uuid-parse-format
+    title: Player ids turned into text and back
+    tags: [jvm]
+    when:
+      frame: { class: java.util.UUID, method: [fromString, fromString1, toString] }
+      maxDepth: 3
+    why: A UUID is two numbers. Writing it as 36 letters or reading it back creates new objects each time.
+    fix:
+      developer: Keep and pass the UUID itself, also as the key of maps. Turn it into text only when saving or sending it.
+    scan:
+      match: [UUID.fromString, getUniqueId().toString(), uniqueId.toString()]
+      examples:
+        match: ["data.get(player.getUniqueId().toString());"]
+        miss: ["data.get(player.getUniqueId());"]
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/UUID.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.Long#parseLong, java.util.UUID#fromString, com.example.data.Users#find]
+      miss:
+        - [java.util.UUID#hashCode, java.util.HashMap#get, com.example.data.Users#find]
+
+  - id: enum-values-valueof
+    title: Enum constants looked up by name
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: java.lang.Enum, method: valueOf }
+          - { class: java.lang.Class, method: enumConstantDirectory }
+      maxDepth: 3
+    why: Finding an enum constant by its name takes a map lookup, and a name that does not exist also throws an exception. The values() method copies all constants on every call.
+    fix:
+      developer: Store the constant instead of its name, and keep values() in a static final field.
+    scan:
+      match: ["Material.values()", "EntityType.values()"]
+      except: [static]
+      examples:
+        match: ["for (Material material : Material.values()) {"]
+        miss: ["private static final Material[] ALL = Material.values();", "for (Shop shop : shops.values()) {"]
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Enum.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.HashMap#get, java.lang.Enum#valueOf, com.example.shop.Kind#valueOf, com.example.shop.Shop#kind]
+      miss:
+        - [java.lang.Enum#hashCode, com.example.shop.Shop#kind]
+
+  - id: linkedlist-random-access
+    title: LinkedList read by position
+    tags: [jvm]
+    when:
+      frame: { class: java.util.LinkedList, method: [get, node] }
+      maxDepth: 2
+    why: To reach an entry in the middle, a LinkedList has to step through all entries before it.
+    fix:
+      developer: Use an ArrayList. For a queue, use an ArrayDeque.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/LinkedList.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.LinkedList#node, java.util.LinkedList#get, com.example.queue.Jobs#at]
+      miss:
+        - [java.util.LinkedList#removeFirst, com.example.queue.Jobs#next]
+
+  - id: split-hot
+    title: Text split with a regular expression
+    tags: [jvm]
+    when:
+      frame: { class: java.lang.String, method: split }
+      maxDepth: 6
+    why: String.split is quick for a single plain character. Anything longer, or a special character such as a dot or a bar, is compiled as a regular expression on every call.
+    fix:
+      developer: Split on one plain character, use indexOf and substring, or keep a compiled Pattern and call its split method.
+    scan:
+      match: ['.split("*\\*")']
+      except: ['.split("\\.")', '.split("\\|")', '.split("\\+")']
+      examples:
+        match: ['String[] words = line.split("\\s+");']
+        miss: ['String[] parts = key.split(":");', 'String[] parts = version.split("\\.");']
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/String.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.regex.Pattern#compile, java.lang.String#split, java.lang.String#split, com.example.data.Rows#read]
+      miss:
+        - [java.lang.String#substring, com.example.data.Rows#read]
+
+  - id: blocking-io-compute-thread
+    title: Files read on a tick thread
+    tags: [jvm, minecraft]
+    applies: { minecraft: ">=1.20.5" }
+    when:
+      frame:
+        any:
+          - { class: java.nio.file.Files, method: [readAllLines, readAllBytes, readString, newBufferedReader, lines, write, writeString, copy, move] }
+          - { class: java.io.BufferedReader, method: readLine }
+          - { class: java.io.FileInputStream, method: [read, readBytes, readAllBytes] }
+          - { class: java.io.FileOutputStream, method: [write, writeBytes] }
+          - { class: java.io.RandomAccessFile, method: [read, readBytes, write, writeBytes] }
+      under: tick
+    why: The tick has to wait for the disk, so a slow moment of the disk becomes a lag spike for everyone.
+    fix:
+      owner: Look in the settings of the plugin named here for saving less often or in the background. Keep the server on a fast local disk, not a network drive.
+      developer: Read files at startup or on another thread and keep the result in memory. Collect changes and save them together in the background.
+    scan:
+      match: [Files.readAllLines, Files.readAllBytes, Files.readString, Files.newBufferedReader, new FileReader]
+      examples:
+        match: ["List<String> lines = Files.readAllLines(path);"]
+        miss: ["Files.exists(path);"]
+    source: https://docs.papermc.io/paper/dev/scheduler/
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.io.FileInputStream#readBytes, java.io.FileInputStream#read, com.example.shop.Data#load, com.example.shop.Shop#open, net.minecraft.server.MinecraftServer#tickServer]
+      miss:
+        - [java.io.FileInputStream#readBytes, java.io.FileInputStream#read, com.example.shop.Data#load, java.lang.Thread#run]
+
+  - id: digest-zip-hot
+    title: Compressing or hashing data
+    tags: [jvm]
+    when:
+      frame:
+        any:
+          - { class: [java.util.zip.Deflater, java.util.zip.Inflater], methodPrefix: [deflate, inflate] }
+          - { class: [java.security.MessageDigest, java.security.MessageDigest$Delegate], method: [digest, update, engineDigest, engineUpdate] }
+          - { class: sun.security.provider.DigestBase, method: [engineUpdate, engineDigest, implCompressMultiBlock] }
+    why: Compression and checksums such as SHA-256 keep the processor busy for every byte.
+    fix:
+      developer: >-
+        Compress less often, use a faster level such as Deflater.BEST_SPEED, and leave small messages
+        uncompressed. For a cache key, a quick hash is enough. Reuse one Deflater or MessageDigest per
+        thread instead of creating new ones.
+    source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/zip/Deflater.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.zip.Deflater#deflateBytesBytes, java.util.zip.Deflater#deflate, com.example.sync.Message#pack]
+      miss:
+        - [java.util.zip.CRC32#update, com.example.sync.Message#pack]

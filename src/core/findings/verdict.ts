@@ -10,7 +10,8 @@ import { isGameClient } from '../classify/threads.ts';
 import type { Model } from '../format/types.ts';
 import { aggregationMode } from '../tree/windows.ts';
 import { profilerCommand } from './capture.ts';
-import type { Verdict, VerdictNumbers } from './types.ts';
+import { spikePattern } from './spikes.ts';
+import type { SpikePattern, Verdict, VerdictNumbers } from './types.ts';
 
 const DEFAULT_TPS = 20;
 /** Below this part of the target rate, players notice. */
@@ -56,11 +57,12 @@ export function judge(model: Model, environment: Environment | null, severalTick
     const host = client ? "the game's built-in server" : 'the server';
     const numbers = readNumbers(model, environment);
     const { tps1m, tps5m, targetTps, medianMs, p95Ms, maxMs, idealMs, worstWindowMs } = numbers;
-    const verdict = (level: Verdict['level'], headline: string, reasons: string[], capture: Verdict['capture'] = null): Verdict => ({
+    const verdict = (level: Verdict['level'], headline: string, reasons: string[], pattern: SpikePattern | null = null, capture: Verdict['capture'] = null): Verdict => ({
         level,
         headline: client ? `${headline} This report is from a game client, and its frame rate cannot be judged from it.` : headline,
         reasons: client && reasons.length ? [...reasons, "these figures are those of the game's built-in server, not frames per second"] : reasons,
         numbers,
+        pattern,
         capture,
     });
 
@@ -71,6 +73,7 @@ export function judge(model: Model, environment: Environment | null, severalTick
             headline: 'A proxy has no ticks, so there is no tick rate to judge. Below is only what it spent its time on.',
             reasons: [],
             numbers: none,
+            pattern: null,
             capture: null,
         };
     }
@@ -106,21 +109,44 @@ export function judge(model: Model, environment: Environment | null, severalTick
             ? 'Overloaded: some regions take too long and fall behind.'
             : `Overloaded: ${host} cannot finish its ticks in time.`, reasons);
     }
+    const pattern = spikePattern(model, idealMs);
     if (slowRate || slowOften || freeze) {
-        return verdict('spikes', `Lag spikes: most ticks${client ? ` of ${host}` : ''} are fine, but some take far too long.`, reasons, spikeCapture(model, numbers, severalTickThreads));
+        const most = `most ticks${client ? ` of ${host}` : ''} are fine`;
+        // a low rate or many slow ticks are more than the one freeze
+        const once = pattern?.kind === 'once' && !slowOften && (tps5m ?? targetTps) >= targetTps * LOW_TPS;
+        const shown = pattern?.kind === 'once' && !once ? { ...pattern, kind: 'sometimes' as const } : pattern;
+        const headline = once ? `One freeze of ${ms(shown!.worstMs)} in ${shown!.minutes} minutes. Apart from it, ${most}.`
+            : shown?.kind === 'repeating' ? `Lag spikes that keep coming: ${most}, but in ${shown.slowMinutes} of ${shown.minutes} minutes one takes far too long.`
+                : `Lag spikes: ${most}, but some take far too long.`;
+        return verdict('spikes', headline, [...reasons, ...howOften(shown)], shown, spikeCapture(model, numbers, severalTickThreads, once));
     }
 
-    if (worstWindowMs !== null && maxMs !== null && worstWindowMs >= idealMs * FREEZE) {
-        reasons.push(`one tick in the recording took ${ms(worstWindowMs)}, too rare to call a pattern`);
+    if (worstWindowMs !== null && pattern && (worstWindowMs >= idealMs * FREEZE || pattern.kind === 'repeating')) {
+        reasons.push(...howOften(pattern).map((reason) => (pattern.kind === 'repeating' ? reason : `${reason}, too rare to call it a problem`)));
+    } else if (worstWindowMs !== null && maxMs !== null && worstWindowMs >= idealMs * FREEZE) {
+        reasons.push(`one tick in the recording took ${ms(worstWindowMs)}`);
     }
     const tight = (medianMs !== null && medianMs >= idealMs * TIGHT) || (p95Ms !== null && p95Ms >= idealMs * TIGHT);
     return verdict('healthy', tight
         ? `No problem found: ${host} keeps up, but with little room left.`
-        : `No problem found: ${host} keeps up.`, reasons);
+        : `No problem found: ${host} keeps up.`, reasons, pattern);
+}
+
+/** Says how often a long tick comes, which tells a single event from something on a timer. */
+function howOften(pattern: SpikePattern | null): string[] {
+    if (!pattern) {
+        return [];
+    }
+    const { kind, minutes, slowMinutes, overMs, usualMs, worstMs } = pattern;
+    if (kind === 'once') {
+        return [`the freeze of ${ms(worstMs)} happened once in ${minutes} minutes`];
+    }
+    const often = `a tick took over ${ms(overMs)} in ${slowMinutes} of ${minutes} minutes`;
+    return [kind === 'repeating' ? `${often}, usually about ${ms(usualMs)}${worstMs >= usualMs * 2 ? ` and once ${ms(worstMs)}` : ''}` : `${often}, the longest ${ms(worstMs)}`];
 }
 
 /** A normal recording averages spikes away. Null when this one already kept only slow ticks. */
-function spikeCapture(model: Model, numbers: VerdictNumbers, severalTickThreads: boolean): Verdict['capture'] {
+function spikeCapture(model: Model, numbers: VerdictNumbers, severalTickThreads: boolean, once: boolean): Verdict['capture'] {
     if (aggregationMode(model.metadata).kind === 'ticks-over') {
         return null;
     }
@@ -128,8 +154,10 @@ function spikeCapture(model: Model, numbers: VerdictNumbers, severalTickThreads:
     const threshold = Math.max(numbers.idealMs * 2, Math.ceil((numbers.p95Ms ?? 0) / 50) * 50);
     const hasTicks = Object.values(model.windowStats).some((window) => (window.ticks ?? 0) > 0);
     return {
-        why: 'This recording averages fast and slow ticks, so what causes the spikes may not be on top. Record only the slow ticks:'
+        why: (once
+            ? 'This recording covers normal ticks, so what caused the freeze may not be in the list. Leave this running until it comes back:'
+            : 'This recording averages fast and slow ticks, so what causes the spikes may not be on top. Record only the slow ticks:')
             + (hasTicks || !severalTickThreads ? '' : ' (this server reports no tick count, so spark may refuse; then record while it lags)'),
-        command: profilerCommand(model.metadata, 900, [`--only-ticks-over ${Math.round(threshold)}`]),
+        command: profilerCommand(model.metadata, once ? 7200 : 900, [`--only-ticks-over ${Math.round(threshold)}`]),
     };
 }

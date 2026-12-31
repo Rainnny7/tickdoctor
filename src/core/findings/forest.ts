@@ -7,20 +7,22 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { Node, Thread } from '../format/types.ts';
+import type { Thread } from '../format/types.ts';
+import { IDLE, perFrame, RUNNING } from '../tree/calltree.ts';
 import type { FrameTable } from './frames.ts';
 
 export interface Forest {
     count: number;
-    nodes: Node[];
-    /** The thread's own node list, which `waitFrame` indexes. */
-    owners: Node[][];
-    /** Each node's index in that list. */
+    /** The thread each node belongs to, which holds its state, line and time per window. */
+    owners: Thread[];
+    /** Each node's number in that thread. */
     index: Int32Array;
-    /** Position of each node in this layout, per thread list. */
-    positions: Map<Node[], Int32Array>;
+    /** Position of each node in this layout, per thread. */
+    positions: Map<Thread, Int32Array>;
     frame: Int32Array;
     parent: Int32Array;
+    /** Frames above this one. */
+    depth: Int32Array;
     /** One past the last node beneath this one. */
     end: Int32Array;
     /** The node's own cost, 0 for idle time. */
@@ -42,25 +44,17 @@ export interface ForestOptions {
     skipPacing: boolean;
 }
 
-const sum = (values: Float64Array): number => {
-    let total = 0;
-    for (let i = 0; i < values.length; i++) {
-        total += values[i]!;
-    }
-    return total;
-};
-
 /** Lays out the call trees of the given threads. */
 export function buildForest(threads: Thread[], table: FrameTable, options: ForestOptions): Forest {
-    const size = threads.reduce((count, thread) => count + thread.nodes.length, 0);
+    const size = threads.reduce((count, thread) => count + thread.count, 0);
     const forest: Forest = {
         count: 0,
-        nodes: new Array<Node>(size),
-        owners: new Array<Node[]>(size),
+        owners: new Array<Thread>(size),
         index: new Int32Array(size),
         positions: new Map(),
         frame: new Int32Array(size),
         parent: new Int32Array(size),
+        depth: new Int32Array(size),
         end: new Int32Array(size),
         cost: new Float64Array(size),
         total: 0,
@@ -70,40 +64,36 @@ export function buildForest(threads: Thread[], table: FrameTable, options: Fores
     };
     const paced = new Uint8Array(size);
 
-    for (const thread of threads) {
-        const position = new Int32Array(thread.nodes.length).fill(-1);
-        forest.positions.set(thread.nodes, position);
-        const stack = [...thread.roots].reverse();
-        while (stack.length) {
-            const index = stack.pop()!;
-            const node = thread.nodes[index];
-            if (!node || position[index] !== -1) {
-                continue;
-            }
-            const at = forest.count++;
-            const parent = node.parent >= 0 ? position[node.parent]! : -1;
-            position[index] = at;
-            forest.nodes[at] = node;
-            forest.owners[at] = thread.nodes;
-            forest.index[at] = index;
-            forest.parent[at] = parent;
-            forest.frame[at] = table.idOf(node.className, node.methodName);
+    const idOf = perFrame((className, methodName) => table.idOf(className, methodName));
 
-            const between = (parent >= 0 && forest.between[parent] === 1) || table.frames[forest.frame[at]!]!.betweenTicks;
+    for (const thread of threads) {
+        const position = new Int32Array(thread.count).fill(-1);
+        const idOfFrame = idOf(thread.names);
+        forest.positions.set(thread, position);
+        for (const node of thread.order) {
+            const at = forest.count++;
+            const parent = thread.parent[node]! >= 0 ? position[thread.parent[node]!]! : -1;
+            const frame = idOfFrame(thread.frame[node]!);
+            position[node] = at;
+            forest.owners[at] = thread;
+            forest.index[at] = node;
+            forest.parent[at] = parent;
+            forest.depth[at] = parent >= 0 ? forest.depth[parent]! + 1 : 0;
+            forest.frame[at] = frame;
+
+            const between = (parent >= 0 && forest.between[parent] === 1) || table.frames[frame]!.betweenTicks;
             forest.between[at] = between ? 1 : 0;
-            const isPaced = options.skipPacing && ((parent >= 0 && paced[parent] === 1) || table.frames[forest.frame[at]!]!.pacing);
+            const isPaced = options.skipPacing && ((parent >= 0 && paced[parent] === 1) || table.frames[frame]!.pacing);
             paced[at] = isPaced ? 1 : 0;
-            const counted = node.state === 'running' || (node.state !== 'idle' && !options.runningOnly);
-            const own = counted ? sum(node.selfTimes) : 0;
+            const state = thread.state[node]!;
+            const counted = state === RUNNING || (state !== IDLE && !options.runningOnly);
+            const own = counted ? thread.selfTotal[node]! : 0;
             if (isPaced) {
                 forest.pacing += own;
             } else {
                 forest.cost[at] = own;
                 forest.total += own;
                 forest.betweenTotal += between ? own : 0;
-            }
-            for (let i = node.childrenRefs.length - 1; i >= 0; i--) {
-                stack.push(node.childrenRefs[i]!);
             }
         }
     }

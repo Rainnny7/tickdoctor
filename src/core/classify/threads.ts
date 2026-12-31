@@ -13,7 +13,8 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { Model, RawThreadNode, Thread } from '../format/types.ts';
+import type { CallTree, Model } from '../format/types.ts';
+import { perFrame } from '../tree/calltree.ts';
 
 /** What a thread is for. */
 export type ThreadRole = 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'other';
@@ -74,21 +75,17 @@ export function parseThreadLabel(label: string): { name: string; count: number }
     return pooled ? { name: pooled[1]!, count: Math.max(1, Number(pooled[2])) } : { name: label, count: 1 };
 }
 
-/** Finds a tick frame. Owners repeat across thousands of nodes, so each is matched once. */
-function createTickFrameTest(): (className: string, methodName: string) => boolean {
-    const methodsOf = new Map<string, RegExp | null>();
-    return (className, methodName) => {
-        let methods = methodsOf.get(className);
-        if (methods === undefined) {
-            methods = TICK_FRAMES.find(({ owner }) => owner.test(className))?.method ?? null;
-            methodsOf.set(className, methods);
-        }
-        return methods !== null && methods.test(methodName);
-    };
+const isTickFrame = perFrame((className, methodName) =>
+    TICK_FRAMES.find(({ owner }) => owner.test(className))?.method.test(methodName) ?? false);
+
+/** Whether the tick loop is anywhere in a thread's calls. */
+function hasTickFrame(tree: CallTree): boolean {
+    const isTick = isTickFrame(tree.names);
+    return tree.frame.some(isTick);
 }
 
-/** The job of a thread in a rebuilt model. Unrecognised threads are `other`, never a guess. */
-export function threadRole(thread: Thread): ThreadRole {
+/** The job of a thread. Unrecognised threads are `other`, never a guess. */
+export function threadRole(thread: CallTree): ThreadRole {
     // with every thread merged into one, no single role is true
     if (EVERY_THREAD.test(thread.name)) {
         return 'other';
@@ -97,8 +94,7 @@ export function threadRole(thread: Thread): ThreadRole {
     if (TICK_THREAD_NAME.test(name)) {
         return 'tick';
     }
-    const isTickFrame = createTickFrameTest();
-    if (thread.nodes.some((node) => isTickFrame(node.className, node.methodName))) {
+    if (hasTickFrame(thread)) {
         return 'tick';
     }
     return ROLE_NAMES.find(([, pattern]) => pattern.test(name))?.[0] ?? 'other';
@@ -112,20 +108,19 @@ export interface Detection {
     byName: number;
 }
 
-/** Finds the tick threads of a raw report, before the call trees are built. */
-export function detectTickThreads(threads: RawThreadNode[]): Detection {
+/** Finds the tick threads of a report. */
+export function detectTickThreads(threads: CallTree[]): Detection {
     const names = new Set<string>();
-    const isTickFrame = createTickFrameTest();
     let byFrame = 0;
     let byName = 0;
 
     for (const thread of threads) {
-        const label = thread.name ?? '';
+        const label = thread.name;
         if (EVERY_THREAD.test(label) || names.has(label)) {
             continue;
         }
         const { name, count } = parseThreadLabel(label);
-        if ((thread.children ?? []).some((node) => isTickFrame(node.class_name ?? '', node.method_name ?? ''))) {
+        if (hasTickFrame(thread)) {
             byFrame += count;
         } else if (TICK_THREAD_NAME.test(name)) {
             byName += count;

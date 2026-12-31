@@ -11,22 +11,22 @@ import { buildForest } from '../src/core/findings/forest.ts';
 import { createFrameTable } from '../src/core/findings/frames.ts';
 import { createInspector, RULE_COVERAGE } from '../src/core/findings/inspect.ts';
 import { pickProblems } from '../src/core/findings/pick.ts';
-import { PACKS, resolveRules } from '../src/core/rules/index.ts';
-import { buildModel } from '../src/core/tree/tree.ts';
-import type { SamplerData } from '../src/core/format/types.ts';
+import type { Rule } from '../src/core/rules/index.ts';
+import { detectPacks, PACKS, resolveRules } from '../src/rules/index.ts';
 import { madeUp } from './support/madeup.ts';
+import { modelOf as buildModel } from './support/raw.ts';
 
-test('folia pack auto-detects on regionised-threading frames and flags port hazards', async () => {
-    const { FOLIA_RULES } = await import('../src/core/rules/folia.ts');
-    const { detectPacks } = await import('../src/core/rules/index.ts');
-    const { buildModel } = await import('../src/core/tree/tree.ts');
-    const byId = new Map(FOLIA_RULES.map((r) => [r.id, r]));
+/** The rules of one built-in pack by id. */
+const rulesOf = (pack: string): Map<string, Rule> => new Map(resolveRules([pack]).map((rule) => [rule.id, rule]));
+
+test('folia pack auto-detects on regionised-threading frames and flags port hazards', () => {
+    const byId = rulesOf('folia');
 
     // BukkitRunnable is fine on Paper but throws on Folia, so the rule must catch it
-    assert.ok(byId.get('folia-legacy-scheduler-unsupported')!.source!.test('new BukkitRunnable().runTaskTimer(this, 1L, 1L)'));
-    assert.ok(byId.get('folia-sync-teleport')!.source!.test('p.teleport(loc)'));
-    assert.ok(!byId.get('folia-sync-teleport')!.source!.test('p.teleportAsync(loc)'), 'teleportAsync is the correct call, not flagged');
-    assert.ok(!byId.get('folia-legacy-scheduler-unsupported')!.source!.test('entity.getScheduler().run(plugin, t -> {}, null)'), 'Folia EntityScheduler is fine');
+    assert.ok(byId.get('folia-legacy-scheduler-unsupported')!.scan!.test('new BukkitRunnable().runTaskTimer(this, 1L, 1L)'));
+    assert.ok(byId.get('folia-sync-teleport')!.scan!.test('p.teleport(loc)'));
+    assert.ok(!byId.get('folia-sync-teleport')!.scan!.test('p.teleportAsync(loc)'), 'teleportAsync is the correct call, not flagged');
+    assert.ok(!byId.get('folia-legacy-scheduler-unsupported')!.scan!.test('entity.getScheduler().run(plugin, t -> {}, null)'), 'Folia EntityScheduler is fine');
 
     // the pack only turns on when io.papermc.paper.threadedregions is present
     const foliaProfile = {
@@ -40,7 +40,7 @@ test('folia pack auto-detects on regionised-threading frames and flags port haza
                 children: [{ class_name: 'io.papermc.paper.threadedregions.TickRegionScheduler$RegionScheduleHandle', method_name: 'runTick', times: [100], children_refs: [] }],
             },
         ],
-    } as unknown as SamplerData;
+    };
     assert.ok(detectPacks(buildModel(foliaProfile)).includes('folia'), 'folia pack enabled on threadedregions frames');
 
     // a plain Paper profile must NOT enable the folia pack (BukkitRunnable is fine there)
@@ -48,13 +48,12 @@ test('folia pack auto-detects on regionised-threading frames and flags port haza
         metadata: {},
         time_windows: [1],
         threads: [{ name: 'Server thread', times: [100], children_refs: [0], children: [{ class_name: 'net.minecraft.server.level.ServerLevel', method_name: 'tick', times: [100], children_refs: [] }] }],
-    } as unknown as SamplerData;
+    };
     assert.ok(!detectPacks(buildModel(paperProfile)).includes('folia'), 'folia pack stays off on regular Paper');
 });
 
-test('kotlin pack fires on real JDK 25 coroutine/reflection frames', async () => {
-    const { KOTLIN_RULES } = await import('../src/core/rules/kotlin.ts');
-    const byId = new Map(KOTLIN_RULES.map((r) => [r.id, r]));
+test('kotlin pack fires on real JDK 25 coroutine/reflection frames', () => {
+    const byId = rulesOf('kotlin');
     // frames lifted verbatim from a real JDK 25 spark dump (kotlinx-coroutines
     // heavy), each paired with the rule that must catch it.
     const expect: Array<[string, string]> = [
@@ -83,15 +82,14 @@ test('kotlin pack fires on real JDK 25 coroutine/reflection frames', async () =>
     // This guards against the fake-rigor rule the pack deliberately avoids.
     const noMatch = ['kotlin.collections.CollectionsKt___CollectionsKt#map', 'kotlin.jvm.internal.Intrinsics#checkNotNullParameter'];
     for (const frame of noMatch) {
-        for (const r of KOTLIN_RULES) {
-            if (r.trace) assert.ok(!r.trace.test(frame), `no rule should match inlined/negligible frame "${frame}" (matched ${r.id})`);
+        for (const rule of byId.values()) {
+            assert.ok(!rule.trace?.test(frame), `no rule should match inlined/negligible frame "${frame}" (matched ${rule.id})`);
         }
     }
 });
 
-test('inventory-full-resend fires on full resends, not on the per-tick delta it recommends', async () => {
-    const { PAPER_RULES } = await import('../src/core/rules/paper.ts');
-    const rule = PAPER_RULES.find((r) => r.id === 'inventory-full-resend')!;
+test('inventory-full-resend fires on full resends, not on the per-tick delta it recommends', () => {
+    const rule = rulesOf('paper').get('inventory-full-resend')!;
 
     assert.ok(rule.trace!.test('net.minecraft.world.inventory.AbstractContainerMenu#broadcastFullState'));
     assert.ok(rule.trace!.test('org.bukkit.craftbukkit.entity.CraftPlayer#updateInventory'));
@@ -166,9 +164,8 @@ test('a database call only counts on a tick thread', () => {
     assert.deepEqual(firedOn([...query, 'java.lang.Thread#run']), []);
 });
 
-test('work on the global region is not said to hold up every region', async () => {
-    const { PAPER_RULES } = await import('../src/core/rules/paper.ts');
-    const rule = PAPER_RULES.find((entry) => entry.id === 'folia-global-tick-bottleneck')!;
+test('work on the global region is not said to hold up every region', () => {
+    const rule = rulesOf('folia').get('folia-global-tick-bottleneck')!;
     assert.ok(!rule.trace!.test('io.papermc.paper.threadedregions.RegionizedServer#globalTick'), 'its ordinary work is nobody\'s mistake');
     const guide = readFileSync(new URL('../REMEDIATION.md', import.meta.url), 'utf8');
     assert.doesNotMatch(guide, /every region waits/);

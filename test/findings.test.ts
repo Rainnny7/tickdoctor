@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildClassifier } from '../src/core/classify/attribute.ts';
 import { findProblems, renderProblems, type FindingsResult, type ProblemGroup } from '../src/core/findings/index.ts';
-import { PACKS, resolveRules } from '../src/core/rules/index.ts';
+import { PACKS, resolveRules } from '../src/rules/index.ts';
 import { buildIndex, sourceLookup } from '../src/source/source.ts';
 import { ENTITIES, IDLE, madeUp, PARK, problemsOf, SHOP, TICK, ZOMBIE, type Stack } from './support/madeup.ts';
 import { projectConfig } from './support/profiles.ts';
@@ -88,7 +88,7 @@ test('a chunk loaded during the tick names the plugin code that asked for it', a
     assert.equal(problem!.title, 'Shop waits for chunks to load during the tick');
     assert.deepEqual(problem!.owner, { type: 'plugin', name: 'Shop' });
     assert.equal(problem!.evidence.callers[0]!.name, 'MoveListener#onMove');
-    assert.match(problem!.advice[0]!.text, /newer Shop \(you run 2\.0\)/, 'an owner cannot change the code of someone else');
+    assert.match(problem!.advice[1]!.text, /newer Shop \(you run 2\.0\)/, 'an owner cannot change the code of someone else');
 });
 
 test('a plugin owns the server work it asks for, and no sample is counted twice', async () => {
@@ -196,12 +196,13 @@ test('a lock report ranks waiting, and says when there is too little to matter',
 });
 
 test('changes players would notice come last, with their effect and the way back', async () => {
-    const spawning = (await problemsOf({ stacks: [[SPAWNING, 10_000]] })).main!.problems[0]!;
+    const lagging = { stacks: [[SPAWNING, 10_000]] as Stack[], tps: 14, medianMs: 70, files: { 'bukkit.yml': { 'spawn-limits': { monsters: 70 }, 'ticks-per': { 'monster-spawns': 1 } } } };
+    const spawning = (await problemsOf(lagging)).main!.problems[0]!;
     assert.equal(spawning.advice[0]!.gameplay, null);
-    assert.match(spawning.advice.at(-1)!.gameplay!.effect, /fewer mobs/);
+    assert.match(spawning.advice.at(-1)!.gameplay!.effect, /fewer monsters/);
     assert.ok(spawning.advice.at(-1)!.gameplay!.undo);
-    const text = renderProblems(await problemsOf({ stacks: [[SPAWNING, 10_000]] })).replace(/\s+/g, ' ');
-    assert.match(text, /Players notice: fewer mobs.*To undo, /);
+    const text = renderProblems(await problemsOf(lagging)).replace(/\s+/g, ' ');
+    assert.match(text, /Players notice: fewer monsters.*To undo, /);
 
     const modded = (await problemsOf({ platform: 'Fabric', stacks: [[SPAWNING, 10_000]] })).main!.problems[0]!;
     assert.doesNotMatch(JSON.stringify(modded.advice), /bukkit\.yml|spigot\.yml/, 'files this server does not have');
@@ -315,13 +316,17 @@ test('only your own code gets a fix in code', async () => {
     const stacks: Stack[] = [[[...TICK, 'net.minecraft.world.level.Level#getText', parse], 10_000]];
     const server = (await problemsOf({ stacks })).main!.problems[0]!;
     const plugin = (await problemsOf({ stacks: [[[...SHOP, parse], 10_000]] })).main!.problems[0]!;
-    const { fix, why } = resolveRules(Object.keys(PACKS)).find((rule) => rule.id === 'minimessage-per-tick')!;
+    const { fixes, why } = resolveRules(Object.keys(PACKS)).find((rule) => rule.id === 'minimessage-per-tick')!;
     for (const problem of [server, plugin]) {
         assert.equal(problem.rule, 'minimessage-per-tick');
-        assert.ok(!problem.advice.some(({ text }) => text.includes(fix)) && problem.explanation !== why);
+        assert.ok(!problem.advice.some(({ text }) => text.includes(fixes.developer!)) && problem.explanation !== why);
     }
     assert.match(server.advice.map(({ text }) => text).join(' '), /server software/);
-    assert.match(plugin.advice[0]!.text, /newer Shop/);
+    assert.match(plugin.advice[0]!.text, new RegExp(fixes.owner!), 'what the owner can do comes first');
+    assert.match(plugin.advice[1]!.text, /newer Shop/);
+    assert.ok(!server.advice.some(({ text }) => text === fixes.owner), 'it speaks of a plugin, and none is involved');
+    assert.deepEqual(plugin.developer!.change, [fixes.developer]);
+    assert.equal(plugin.developer!.why, why);
 });
 
 test('one thread is spoken of as one', async () => {

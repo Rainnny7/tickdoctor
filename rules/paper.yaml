@@ -1,0 +1,511 @@
+# Costs of a Minecraft server: chunks, mobs, items, packets and what plugins ask
+# of them. Rules tagged `minecraft` use Minecraft's own class names, which can
+# only be read on Paper and Forge since 1.20.5, and everywhere since 26.1.
+#
+# Class and method names were checked against Minecraft 1.20.6, 1.21.1, 1.21.4,
+# 1.21.11, 26.1.2, 26.3 and 26.4.1, and against the Paper source of 26.4.
+#
+# @author Braydon (Rainnny)
+pack: paper
+about: Costs of a Minecraft server, for Paper, its forks and modded servers.
+applies: { platform: any, minecraft: ">=1.20.5" }
+detect: { package: [net.minecraft, org.bukkit, io.papermc] }
+rules:
+  # ---- chunks ----
+  - id: chunk-load-on-tick
+    title: The tick waits for a chunk to load
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.server.level.ServerChunkCache, method: syncLoad }
+          - { class: [net.minecraft.util.thread.BlockableEventLoop, net.minecraft.server.level.ServerChunkCache$MainThreadExecutor], method: managedBlock }
+      under: { class: net.minecraft.server.level.ServerChunkCache, method: getChunk }
+    why: Something asked for a chunk that was not loaded, so the server stops until it is read from disk or even generated.
+    fix:
+      owner: Pre-generate the world with a plugin such as Chunky and set a world border, so that no chunk has to be generated while people play.
+      developer: Check world.isChunkLoaded(x >> 4, z >> 4) first, or use getChunkAtAsync and continue in its callback. getBlockAt loads the chunk too when its type is read.
+    scan:
+      match: [".getChunkAt(", ".loadChunk("]
+      examples:
+        match: ["Chunk chunk = world.getChunkAt(x, z);"]
+        miss: ["world.getChunkAtAsync(x, z).thenAccept(this::fill);"]
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/server/level/ServerChunkCache.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.Thread#yield, net.minecraft.server.level.ServerChunkCache#syncLoad, net.minecraft.server.level.ServerChunkCache#getChunk, net.minecraft.world.level.Level#getChunk, com.example.shop.Shop#open]
+        - [net.minecraft.util.thread.BlockableEventLoop#managedBlock, net.minecraft.server.level.ServerChunkCache#getChunk, com.example.shop.Shop#open]
+      miss:
+        - [net.minecraft.server.level.ServerChunkCache#getChunk, net.minecraft.world.level.Level#getChunk, com.example.shop.Shop#open]
+        - [net.minecraft.util.thread.BlockableEventLoop#managedBlock, net.minecraft.server.MinecraftServer#waitUntilNextTick]
+
+  - id: chunk-generate-on-tick
+    title: New land generated on a tick thread
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator, method: [fillFromNoise, doFill, buildSurface, applyCarvers, doCreateBiomes, buildTerrain, generateCarvingMask] }
+          - { class: net.minecraft.world.level.chunk.ChunkGenerator, method: [applyBiomeDecoration, createStructures, createReferences, doCreateNoiseBiomes] }
+          # Minecraft 26.4 joined noise, surface and carvers into buildTerrain
+          - { class: net.minecraft.world.level.chunk.status.ChunkStatusTasks, method: [generateStructureStarts, generateStructureReferences, generateBiomes, generateNoise, generateSurface, generateCarvers, generateNoiseBiomes, buildTerrain, generateFeatures, generateSpawn] }
+      under: tick
+    why: Creating a chunk that never existed takes far longer than loading one, and here the tick waits for it.
+    fix:
+      owner: Pre-generate the world with a plugin such as Chunky and set a world border at the edge of it.
+      developer: Do not ask for chunks outside the generated area, for example when picking random places. Use getChunkAtAsync with generation turned off.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/world/level/chunk/status/ChunkStatusTasks.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#doFill, net.minecraft.world.level.chunk.status.ChunkStatusTasks#generateNoise, net.minecraft.server.level.ServerChunkCache#getChunk, net.minecraft.server.MinecraftServer#tickServer]
+        - [net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#buildTerrain, net.minecraft.world.level.chunk.status.ChunkStatusTasks#buildTerrain, net.minecraft.server.MinecraftServer#tickServer]
+      miss:
+        - [net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#doFill, net.minecraft.world.level.chunk.status.ChunkStatusTasks#generateNoise, java.lang.Thread#run]
+        - [net.minecraft.world.level.chunk.ChunkGenerator#getMobsAt, net.minecraft.world.level.NaturalSpawner#spawnForChunk, net.minecraft.server.MinecraftServer#tickServer]
+
+  - id: region-file-io-sync
+    title: World files read or written on a tick thread
+    tags: [minecraft, paper]
+    when:
+      frame:
+        class: [net.minecraft.world.level.chunk.storage.RegionFile, net.minecraft.world.level.chunk.storage.RegionFile$ChunkBuffer, net.minecraft.world.level.chunk.storage.RegionFileStorage]
+      under: tick
+    why: The tick waits for the disk while a part of the world is read or saved. The server normally does this in the background.
+    fix:
+      owner: Check that the disk is a fast local one and not nearly full. If a plugin is named above, report it to its developers with this profile.
+      developer: Find the call that forces a chunk to load or save right now, and use the async version instead.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/world/level/chunk/storage/RegionFileStorage.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.io.RandomAccessFile#readBytes, net.minecraft.world.level.chunk.storage.RegionFile#getChunkDataInputStream, net.minecraft.world.level.chunk.storage.RegionFileStorage#read, net.minecraft.server.MinecraftServer#tickServer]
+      miss:
+        - [ca.spottedleaf.moonrise.patches.chunk_system.io.MoonriseRegionFileIO#scheduleSave, net.minecraft.server.MinecraftServer#tickServer]
+        - [net.minecraft.world.level.chunk.storage.RegionFileStorage#read, java.lang.Thread#run]
+
+  - id: chunk-serialize-cost
+    title: Chunks packed for saving or unpacked after loading
+    tags: [minecraft, paper]
+    when:
+      frame:
+        # ChunkSerializer until 1.21.1, SerializableChunkData from 1.21.2
+        class: [net.minecraft.world.level.chunk.storage.ChunkSerializer, net.minecraft.world.level.chunk.storage.SerializableChunkData]
+        method: [parse, read, write, copyOf, postLoadChunk]
+    why: Saving and loading a chunk rebuilds all of its blocks, containers and entities. A lot of it means that chunks keep loading and unloading, or that very full chunks are saved.
+    fix:
+      owner: Look for chunks packed with chests, hoppers or item frames, and for players flying far and fast.
+      developer: Do not load and unload the same chunks again and again. Keep them loaded with a plugin chunk ticket while they are needed.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/world/level/chunk/storage/SerializableChunkData.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.nbt.CompoundTag#put, net.minecraft.world.level.chunk.storage.SerializableChunkData#write, java.lang.Thread#run]
+        - [net.minecraft.nbt.CompoundTag#getCompound, net.minecraft.world.level.chunk.storage.ChunkSerializer#read, java.lang.Thread#run]
+      miss:
+        - [net.minecraft.nbt.CompoundTag#put, net.minecraft.world.entity.Entity#saveWithoutId, java.lang.Thread#run]
+
+  # ---- world access ----
+  - id: nearby-entity-scan
+    title: Searching for entities nearby
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: org.bukkit.craftbukkit.CraftWorld, method: getNearbyEntities }
+          - { class: [net.minecraft.world.level.EntityGetter, net.minecraft.world.level.Level], method: [getEntities, getEntitiesOfClass] }
+          - { class: [ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup, ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices], method: [getEntities, getHardCollidingEntities] }
+    why: The server checks every entity in an area. Twice the radius is up to eight times the space, and crowded places cost the most.
+    fix:
+      owner: Look for places packed with mobs, items or armour stands, and thin them out.
+      developer: Search a smaller area, less often, and for one kind of entity. Better, keep your own list of the entities you need and update it when they appear and disappear.
+    scan:
+      match: ["getNearbyEntities(", "getEntitiesByClass(", "getEntitiesByClasses(", "world.getEntities()"]
+      examples:
+        match: ["for (Entity entity : location.getNearbyEntities(10, 10, 10)) {"]
+        miss: ["for (Player player : world.getPlayers()) {"]
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/features/0003-Moonrise-optimisation-patches.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices#getEntities, net.minecraft.world.level.Level#getEntities, org.bukkit.craftbukkit.CraftWorld#getNearbyEntities, com.example.pets.Pet#look]
+      miss:
+        - [ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup#moveEntity, net.minecraft.world.entity.Entity#setPosRaw]
+
+  - id: block-state-lookup-loop
+    title: Many blocks looked up one by one
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.world.level.Level, method: [getBlockState, getChunkAt] }
+          - { class: org.bukkit.craftbukkit.CraftWorld, method: getBlockAt }
+          - { class: org.bukkit.craftbukkit.block.CraftBlock, method: [getType, getBlockData, getState] }
+      # deeper than this it is a chunk being loaded, which has its own rule
+      maxDepth: 5
+    why: Each lookup finds the chunk again before it finds the block. Block#getState also copies everything a chest or sign holds.
+    fix:
+      developer: Look at fewer blocks, one chunk at a time, or read a ChunkSnapshot on another thread. Use getType() unless you need what is inside the block.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.world.level.Level#getBlockState, org.bukkit.craftbukkit.block.CraftBlock#getType, com.example.mine.Region#count]
+      miss:
+        - [org.bukkit.craftbukkit.block.CraftBlock#getX, com.example.mine.Region#count]
+
+  - id: chunk-object-alloc
+    title: Chunk looked up just to read its position
+    tags: [paper]
+    why: Getting the Chunk object looks the chunk up, and loads it when it is not loaded yet.
+    fix:
+      developer: "Work the position out from the block position: x >> 4 and z >> 4."
+    scan:
+      match: [".getChunk().getX(", ".getChunk().getZ(", ".chunk.x", ".chunk.z"]
+      examples:
+        match: ["int x = location.getChunk().getX();"]
+        miss: ["int x = location.getBlockX() >> 4;"]
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java
+    checked: 2026-12-30
+
+  # ---- items and data ----
+  - id: itemstack-nms-conversion
+    title: Items copied over and over
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: org.bukkit.craftbukkit.inventory.CraftItemStack, method: [asNMSCopy, asBukkitCopy, asCraftCopy] }
+          - { class: net.minecraft.world.item.ItemStack, method: [copy, copyWithCount] }
+          - { class: net.minecraft.core.component.PatchedDataComponentMap, method: [copy, ensureMapOwnership, fromPatch, applyPatch] }
+    why: Plugins and the server use different item objects, and switching between them makes a copy. A menu that rebuilds its items every tick does this for each slot and viewer.
+    fix:
+      developer: Keep finished items and rebuild them only when something in them changes. Compare the type and amount before copying the whole item.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemStack.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.world.item.ItemStack#copy, org.bukkit.craftbukkit.inventory.CraftItemStack#asNMSCopy, com.example.menu.Menu#refresh]
+      miss:
+        - [net.minecraft.core.component.PatchedDataComponentMap#get, net.minecraft.world.item.ItemStack#getMaxStackSize]
+        - [org.bukkit.craftbukkit.inventory.CraftItemStack#asCraftMirror, com.example.menu.Menu#refresh]
+
+  - id: nbt-serialize-cost
+    title: Saved data copied or written
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.nbt.CompoundTag, method: [copy, write] }
+          - { class: net.minecraft.nbt.NbtIo, method: [read, write, readCompressed, writeCompressed] }
+    why: Minecraft's saved data (NBT) is copied piece by piece. The larger it is, the longer that takes.
+    fix:
+      owner: Look for items and containers that hold very much, such as backpacks inside backpacks.
+      developer: Keep the data in memory in its final form instead of writing and reading it again. Store large data in a file or database of your own.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/nbt/CompoundTag.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.nbt.CompoundTag#copy, com.example.backpack.Backpack#save]
+      miss:
+        - [net.minecraft.nbt.CompoundTag#getInt, com.example.backpack.Backpack#size]
+
+  - id: pdc-read-hot
+    title: Plugin data read from an item or entity
+    tags: [paper]
+    applies: { minecraft: any }
+    when:
+      frame:
+        any:
+          - class: [org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer, org.bukkit.craftbukkit.persistence.DirtyCraftPersistentDataContainer, io.papermc.paper.persistence.PaperPersistentDataContainerView]
+            method: [get, has, getOrDefault, set, remove, getTag, put, getKeys, toTagCompound, copyTo, putAll]
+          - { class: org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry, method: [extract, wrap, isInstanceOf, getOrCreateAdapter] }
+    why: Reading a value that a plugin stored on an item or entity turns it from saved form into a usable one on every read. It is not as quick as reading a field.
+    fix:
+      developer: Read it once when the entity appears or the player joins, keep it in a map by UUID, and write only when it changes.
+    source: https://docs.papermc.io/paper/dev/pdc/
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry#extract, io.papermc.paper.persistence.PaperPersistentDataContainerView#get, com.example.pets.Pets#ownerOf]
+      miss:
+        - [org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer#isEmpty, net.minecraft.world.entity.Entity#saveWithoutId]
+
+  # ---- mobs ----
+  - id: pathfinder-cost
+    title: Mobs searching for a path
+    tags: [minecraft]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.world.level.pathfinder.PathFinder, method: findPath }
+          - { class: net.minecraft.world.entity.ai.navigation.PathNavigation, method: [createPath, recomputePath] }
+          - { class: net.minecraft.world.level.pathfinder.WalkNodeEvaluator, method: [getPathType, getPathTypeStatic, getCachedPathType, getPathTypeFromState, getPathTypeOfMob] }
+    why: To find a way, a mob checks the blocks around it step by step. It takes longest when there is no way, because the mob then looks everywhere it can reach.
+    fix:
+      owner: Look for mobs that cannot reach what they want, for example in farms or behind glass, and for large groups in one place.
+      developer: Turn off the AI of mobs that are only decoration with setAI(false), or setAware(false) if they should still be pushed around.
+    gameplay:
+      change: Lower the monster spawn limit (in bukkit.yml, or config/paper-world-defaults.yml from Paper 26.4), so fewer mobs search for paths.
+      effect: fewer mobs, and slower mob farms
+      undo: put the old value back and restart
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/world/entity/ai/navigation/PathNavigation.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.world.level.pathfinder.WalkNodeEvaluator#getPathTypeStatic, net.minecraft.world.level.pathfinder.PathFinder#findPath, net.minecraft.world.entity.ai.navigation.PathNavigation#createPath, net.minecraft.world.entity.Mob#serverAiStep]
+      miss:
+        - [net.minecraft.world.entity.ai.navigation.PathNavigation#isDone, net.minecraft.world.entity.Mob#serverAiStep]
+
+  - id: mob-ai-goal-cost
+    title: Mobs deciding what to do
+    tags: [minecraft]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.world.entity.ai.goal.GoalSelector, method: [tick, tickRunningGoals] }
+          - { class: net.minecraft.world.entity.ai.Brain, method: [tick, tickSensors, tickEachRunningBehavior, startEachNonRunningBehavior] }
+          - { package: net.minecraft.world.entity.ai.behavior, method: [tick, tickOrStop, tryStart] }
+    why: Mobs keep checking what is around them to decide what to do next. Villagers do the most of this.
+    fix:
+      owner: Find where mobs gather, such as farms and villager halls, and spread them out or thin them out.
+      developer: Turn off the AI of mobs that are only decoration with setAI(false) or setAware(false).
+    gameplay:
+      change: Lower the entity activation range (in spigot.yml, or config/paper-world-defaults.yml from Paper 26.4), so far mobs think less often.
+      effect: mobs away from players react late, and some farms slow down
+      undo: put the old value back and restart
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/world/entity/ai/behavior/Behavior.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.world.entity.ai.behavior.GateBehavior#tickOrStop, net.minecraft.world.entity.ai.Brain#tick, net.minecraft.world.entity.npc.Villager#customServerAiStep]
+      miss:
+        - [net.minecraft.world.entity.ai.Brain#getMemory, net.minecraft.world.entity.LivingEntity#travel]
+
+  - id: entity-tracker-broadcast
+    title: Entity movement sent to players
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.server.level.ServerEntity, method: [sendChanges, sendPairingData, sendDirtyEntityData, addPairing] }
+          - { class: net.minecraft.server.level.ChunkMap$TrackedEntity, method: [updatePlayer, updatePlayers, broadcast, sendToTrackingPlayers] }
+          - { class: net.minecraft.network.syncher.SynchedEntityData, method: [packDirty, getNonDefaultValues] }
+    why: For every entity the server checks which players can see it, and sends each of them what changed. The cost is entities times players.
+    fix:
+      owner: Look for places with many entities and many players at once, such as spawn or a shop full of holograms and armour stands.
+      developer: Change text, position or other visible data of an entity only when it really is different, and hide display entities from players who are far away.
+    gameplay:
+      change: Lower the entity tracking range (in spigot.yml, or config/paper-world-defaults.yml from Paper 26.4).
+      effect: entities appear only when closer
+      undo: put the old value back and restart
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/server/level/ServerEntity.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.network.syncher.SynchedEntityData#packDirty, net.minecraft.server.level.ServerEntity#sendDirtyEntityData, net.minecraft.server.level.ServerEntity#sendChanges, net.minecraft.server.level.ChunkMap#tick]
+      miss:
+        - [net.minecraft.network.syncher.SynchedEntityData#get, net.minecraft.world.entity.Entity#isInvisible]
+
+  # ---- plugins and the server ----
+  - id: event-dispatch-hot
+    title: Plugin listening to an event that happens all the time
+    tags: [paper]
+    applies: { platform: [paper, folia, spigot], minecraft: any }
+    when:
+      frame:
+        any:
+          - { class: [org.bukkit.plugin.SimplePluginManager, io.papermc.paper.plugin.manager.PaperPluginManagerImpl, io.papermc.paper.plugin.manager.PaperEventManager, org.bukkit.plugin.RegisteredListener], method: callEvent }
+          - { class: [co.aikar.timings.TimedEventExecutor, io.papermc.paper.event.executor.MethodHandleEventExecutorTemplate], method: execute }
+      # further out than this, the cost belongs to the listener, not to the event
+      maxDepth: 6
+    why: Events such as a player moving or a block updating happen thousands of times a second, and every listener runs each time.
+    fix:
+      owner: The plugin named here does work on a very frequent event. Look in its settings for turning that feature off, or report it to its developers.
+      developer: Leave the listener as early as possible. On PlayerMoveEvent, return unless hasChangedBlock() is true. Do not listen to events you ignore almost every time.
+    source: https://docs.papermc.io/paper/dev/event-listeners/
+    checked: 2026-12-30
+    examples:
+      match:
+        - [com.example.region.Listener#onMove, co.aikar.timings.TimedEventExecutor#execute, org.bukkit.plugin.RegisteredListener#callEvent, io.papermc.paper.plugin.manager.PaperEventManager#callEvent, org.bukkit.plugin.SimplePluginManager#callEvent]
+      miss:
+        - [java.util.HashMap#get, a.A#a, a.B#b, a.C#c, a.D#d, com.example.region.Listener#onMove, org.bukkit.plugin.RegisteredListener#callEvent]
+
+  - id: player-name-lookup
+    title: The tick waits for Mojang to answer
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          # the last one is the new name from authlib 10, which Minecraft 26.4 uses
+          - { class: [com.destroystokyo.paper.profile.PaperGameProfileRepository, com.mojang.authlib.yggdrasil.YggdrasilGameProfileRepository, com.mojang.authlib.services.MinecraftServicesProfileRepository], method: [findProfilesByNames, findProfileByName] }
+          # GameProfileCache until 1.21.8, CachedUserNameToIdResolver from 1.21.9
+          - { class: [net.minecraft.server.players.GameProfileCache, net.minecraft.server.players.CachedUserNameToIdResolver], method: lookupGameProfile }
+      under: tick
+    why: A player who is not known to the server was looked up by name, so the server asks Mojang over the internet and stops until the answer arrives.
+    fix:
+      owner: Look in the settings of the plugin named here for storing players by UUID, or report it to its developers.
+      developer: Store and look up players by UUID. For names use getOfflinePlayerIfCached, or fetch the profile on another thread.
+    scan:
+      match: ['.getOfflinePlayer("*")']
+      examples:
+        match: ['OfflinePlayer owner = Bukkit.getOfflinePlayer("Notch");']
+        miss: ["OfflinePlayer owner = Bukkit.getOfflinePlayer(uuid);"]
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/com/destroystokyo/paper/profile/PaperGameProfileRepository.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [sun.nio.ch.Net#poll, com.destroystokyo.paper.profile.PaperGameProfileRepository#findProfilesByNames, net.minecraft.server.players.CachedUserNameToIdResolver#lookupGameProfile, org.bukkit.craftbukkit.CraftServer#getOfflinePlayer, net.minecraft.server.MinecraftServer#tickServer]
+      miss:
+        - [org.bukkit.craftbukkit.CraftServer#getPlayer, org.bukkit.Bukkit#getPlayer, com.example.pets.Pets#ownerOf, net.minecraft.server.MinecraftServer#tickServer]
+
+  - id: bukkit-api-async
+    title: World changed from the wrong thread
+    tags: [paper]
+    applies: { platform: [paper, folia, spigot], minecraft: any }
+    when:
+      # the check runs on every guarded call, so only its error counts
+      frame:
+        any:
+          - { class: java.lang.Throwable, method: [<init>, fillInStackTrace] }
+          - { class: java.lang.IllegalStateException, method: <init> }
+          - { package: [org.slf4j, org.apache.logging.log4j] }
+      under: { class: org.spigotmc.AsyncCatcher, method: catchOp }
+    why: Blocks and entities may only be changed on the thread that owns them. The server stopped this code with an error, because it could have damaged the world.
+    fix:
+      owner: This is a mistake in the plugin. Report it to its developers with the error from the server log.
+      developer: Do the slow part on another thread, then go back to the server thread, or on Folia the thread of that entity or place, before touching the world.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/src/main/java/org/spigotmc/AsyncCatcher.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.lang.Throwable#fillInStackTrace, java.lang.Throwable#<init>, java.lang.IllegalStateException#<init>, org.spigotmc.AsyncCatcher#catchOp, com.example.shop.Shop#open]
+      miss:
+        - [org.spigotmc.AsyncCatcher#catchOp, com.example.shop.Shop#open]
+
+  # ---- packets ----
+  - id: inventory-full-resend
+    title: Whole inventory sent again
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: org.bukkit.craftbukkit.entity.CraftPlayer, method: updateInventory }
+          - { class: net.minecraft.world.inventory.AbstractContainerMenu, method: broadcastFullState }
+    why: Every slot is packed and sent to the player again, even if only one item changed.
+    fix:
+      developer: Set the one slot that changed, and the server sends only that. Call updateInventory() only when the player sees something wrong.
+    scan:
+      match: [".updateInventory()"]
+      examples:
+        match: ["player.updateInventory();"]
+        miss: ["menu.updateInventoryTitle(title);"]
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/world/inventory/AbstractContainerMenu.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.world.inventory.AbstractContainerMenu#sendAllDataToRemote, org.bukkit.craftbukkit.entity.CraftPlayer#updateInventory, com.example.menu.Menu#refresh]
+      miss:
+        - [net.minecraft.world.inventory.AbstractContainerMenu#broadcastChanges, net.minecraft.server.level.ServerPlayer#tick]
+
+  - id: display-packet-churn
+    title: Scoreboards and boss bars updated all the time
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - class: net.minecraft.server.ServerScoreboard
+            method: [broadcastAll, onScoreChanged, onPlayerRemoved, onPlayerScoreRemoved, onObjectiveAdded, onObjectiveChanged, onObjectiveRemoved, addPlayerToTeam, removePlayerFromTeam, onTeamAdded, onTeamChanged, onTeamRemoved]
+          - { class: org.bukkit.craftbukkit.scoreboard.CraftScoreboard, method: [registerNewObjective, registerNewTeam, resetScores] }
+          - { class: net.minecraft.server.level.ServerBossEvent, method: broadcast }
+          - { class: io.papermc.paper.adventure.BossBarImplementationImpl, method: [maybeBroadcast, bossBarNameChanged, bossBarProgressChanged, bossBarColorChanged, bossBarOverlayChanged, bossBarFlagsChanged] }
+    why: Every change to a scoreboard, name tag or boss bar is sent to all players who see it. Plugins often rebuild all lines each tick.
+    fix:
+      owner: Raise the update interval in the settings of the scoreboard, tab list or boss bar plugin. Two updates a second still look smooth.
+      developer: Send only the lines that changed, and set the text in place instead of removing and adding teams or objectives.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/server/ServerScoreboard.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.server.network.ServerCommonPacketListenerImpl#send, net.minecraft.server.ServerScoreboard#broadcastAll, net.minecraft.server.ServerScoreboard#onTeamChanged, com.example.board.Board#update]
+      miss:
+        - [org.bukkit.craftbukkit.scoreboard.CraftScoreboard#getEntryTeam, com.example.board.Board#teamOf]
+
+  - id: broadcast-all-players
+    title: Something done for every online player
+    tags: [paper]
+    applies: { minecraft: any }
+    why: A loop over all players gets slower with each player who joins. Particles and sounds sent this way also reach players who are too far away to notice.
+    fix:
+      developer: Send effects only to players nearby, and only when something changed.
+    scan:
+      match: ["for (... getOnlinePlayers()", "getOnlinePlayers().forEach"]
+      examples:
+        match: ["for (Player player : Bukkit.getOnlinePlayers()) {", "Bukkit.getOnlinePlayers().forEach(this::update);"]
+        miss: ["int online = Bukkit.getOnlinePlayers().size();"]
+    source: https://docs.papermc.io/paper/dev/particles/
+    checked: 2026-12-30
+
+  - id: command-tree-resend
+    title: List of commands sent to players
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.commands.Commands, method: [sendCommands, sendAsync, fillUsableCommands] }
+          - { class: org.bukkit.craftbukkit.entity.CraftPlayer, method: updateCommands }
+    why: The server goes through every command and checks whether the player may use it. With many plugins that is a long list, sent on join and whenever a plugin asks for it.
+    fix:
+      owner: Look for a permission or command plugin that refreshes commands on a timer, and turn that off.
+      developer: Call updateCommands() only for the player whose permissions changed.
+    source: https://github.com/PaperMC/Paper/blob/c1d8e97b24895ee8722544dec29077413015fc3c/paper-server/patches/sources/net/minecraft/commands/Commands.java.patch
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.minecraft.commands.Commands#fillUsableCommands, net.minecraft.commands.Commands#sendCommands, org.bukkit.craftbukkit.entity.CraftPlayer#updateCommands, com.example.ranks.Ranks#refresh]
+      miss:
+        - [net.minecraft.commands.Commands#performCommand, net.minecraft.server.network.ServerGamePacketListenerImpl#performUnsignedChatCommand]
+
+  # ---- storage and text ----
+  - id: database-on-tick
+    title: The tick waits for a database
+    tags: [minecraft, paper]
+    when:
+      frame:
+        package: [com.mongodb, dev.morphia, io.lettuce, org.redisson, redis.clients.jedis, com.zaxxer.hikari, org.mariadb.jdbc, com.mysql, org.postgresql, org.sqlite, org.h2]
+      under: tick
+    why: The server stops until the database has answered, so one slow answer becomes a lag spike for everyone.
+    fix:
+      owner: Look in the settings of the plugin named here for saving in the background, and keep the database on the same machine or network.
+      developer: Ask the database on another thread and hand the answer back to the server. Collect frequent changes in memory and save them together every few seconds and when the player leaves.
+    source: https://docs.papermc.io/paper/dev/using-databases/
+    checked: 2026-12-30
+    examples:
+      match:
+        - [sun.nio.ch.Net#poll, org.postgresql.core.PGStream#receiveChar, com.example.shop.Data#load, net.minecraft.server.MinecraftServer#tickServer]
+      miss:
+        - [org.postgresql.core.PGStream#receiveChar, com.example.shop.Data#load, java.lang.Thread#run]
+
+  - id: minimessage-per-tick
+    title: Text formatting read again and again
+    tags: [paper]
+    applies: { minecraft: any }
+    when:
+      frame: { package: net.kyori.adventure.text.minimessage }
+    why: MiniMessage has to read the whole text and its tags on every call. For a scoreboard or action bar that can be every tick for every player.
+    fix:
+      owner: Raise the update interval of the scoreboard, tab list or hologram plugin named here.
+      developer: Turn the text into a Component once and keep it. Do it again only when a value in the text changes.
+    scan:
+      match: ["miniMessage().deserialize("]
+      examples:
+        match: ['player.sendActionBar(MiniMessage.miniMessage().deserialize("<red>" + left));']
+        miss: ["private static final MiniMessage MINI = MiniMessage.miniMessage();"]
+    source: https://docs.papermc.io/adventure/minimessage/api/
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.kyori.adventure.text.minimessage.internal.parser.TokenParser#parseString, net.kyori.adventure.text.minimessage.MiniMessageImpl#deserialize, com.example.board.Lines#title]
+      miss:
+        - [net.kyori.adventure.text.TextComponentImpl#create, com.example.board.Lines#title]

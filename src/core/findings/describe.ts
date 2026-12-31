@@ -5,14 +5,20 @@
  */
 import type { Rule } from '../rules/index.ts';
 import { NO_SOURCE, type SourceLookup } from '../format/source.ts';
-import { AREAS, CONTEXTS } from './areas.ts';
+import { AREAS, CONTEXTS, NESTED_AREAS, playerPart, type AreaId } from './areas.ts';
 import type { Forest } from './forest.ts';
-import { outerClass, shortClass, shortMethod, type FrameTable } from './frames.ts';
+import { outerClass, shortClass, shortMethod, type FrameFacts, type FrameTable } from './frames.ts';
 import { guideFor, type GuideSubject } from './guides.ts';
 import { callerOf, createInspector, RULE_COVERAGE, tally, type Inspector } from './inspect.ts';
 import { stepsTo } from './steps.ts';
+import { writeBrief, type BriefContext } from './brief/brief.ts';
+import { checkFor, targetText, type CheckContext } from './brief/check.ts';
+import { developerTask } from './brief/developer.ts';
+import { adviseSettings, show, type SettingsContext } from './settings/advice.ts';
+import { settingsFor } from './settings/dials.ts';
+import { forkSettingsFor } from './settings/fork.ts';
 import type { Pick } from './pick.ts';
-import type { Advice, Cost, Evidence, Measure, Part, Problem, ProblemOwner } from './types.ts';
+import type { Advice, Cost, Evidence, ForkSetting, Measure, Part, Problem, ProblemOwner, SettingAdvice } from './types.ts';
 
 /** Facts about the report that every problem of a group shares. */
 export interface GroupContext {
@@ -31,10 +37,18 @@ export interface GroupContext {
     /** Whether this is the game itself rather than a server. */
     client: boolean;
     bukkit: boolean;
+    /** Name of the server fork, or null on the common servers. */
+    fork: string | null;
     versions: ReadonlyMap<string, string>;
     /** Rules not used yet. A rule explains one problem per report. */
     rules: Set<Rule>;
     source: SourceLookup;
+    /** Null when nobody handed in the settings, or this is the game itself. */
+    settings: SettingsContext | null;
+    /** Whether several threads tick at once, each for a part of the world. */
+    regions: boolean;
+    check: CheckContext;
+    brief: Omit<BriefContext, 'version' | 'settingsChecked'>;
 }
 
 const MEGABYTE = 1024 ** 2;
@@ -100,6 +114,8 @@ function titleOf(pick: Pick, owner: ProblemOwner, context: GroupContext, deepest
             return `Other ${context.addon}s, each small`;
         case 'hot-method':
             return `${pick.subject} itself`;
+        case 'shared-method':
+            return `${pick.subject}, asked for by several parts of the ${host}`;
         case 'rest':
             return CONTEXTS[pick.context!].rest;
         case 'server':
@@ -109,9 +125,32 @@ function titleOf(pick: Pick, owner: ProblemOwner, context: GroupContext, deepest
             if (pick.context === 'entities' || pick.context === 'block-entities') {
                 return `${CONTEXTS[pick.context].title}: ${entityName(pick.subject!)}`;
             }
+            if (context.fork && context.onTick && pick.key.startsWith('class:')) {
+                return `${pick.subject}, a feature of ${context.fork}`;
+            }
             // the method the cost really goes to says more than the one that starts it
             return deepest ?? pick.subject!;
     }
+}
+
+/** The method a problem starts at. */
+const factsOfAnchor = (pick: Pick, { forest, table }: GroupContext): FrameFacts => table.frames[forest.frame[pick.anchors[0]!]!]!;
+
+const NESTED: ReadonlySet<AreaId | null> = new Set<AreaId | null>(NESTED_AREAS);
+
+/** Steps on the way to what the update of a player really does. */
+const PLAYER_STEP = /#(tick|doTick|aiStep|baseTick|m_8119_|m_9240_)$/;
+
+/** What one sample of a player's update was spent on. */
+function partOfPlayer(forest: Forest, table: FrameTable, sample: number, anchor: number): string | null {
+    let part: string | null = null;
+    let method: string | null = null;
+    for (let up = sample; up >= anchor; up = forest.parent[up]!) {
+        const facts = table.frames[forest.frame[up]!]!;
+        part = playerPart(facts.key) ?? part;
+        method = facts.library || PLAYER_STEP.test(facts.key) ? method : shortMethod(facts);
+    }
+    return part ?? method;
 }
 
 /** The plugin's own method nearest to a sample: the one its developer can change. */
@@ -160,8 +199,22 @@ function evidenceOf(pick: Pick, context: GroupContext, inspector: Inspector, par
             }
             return typed ? entityName(name) : shortMethod(factsAt(anchor));
         });
-    } else if (pick.kind === 'server') {
-        callers = pick.area || pick.context ? [] : tally(forest, pick, calledBy);
+    } else if (pick.kind === 'server' || pick.kind === 'shared-method') {
+        const named = (pick.area && !NESTED.has(pick.area)) || pick.context;
+        callers = named ? [] : tally(forest, pick, calledBy);
+        if (pick.area === 'players') {
+            inside = tally(forest, pick, (sample, anchor) => partOfPlayer(forest, table, sample, anchor));
+        } else if (pick.key.startsWith('class:')) {
+            // which of its own methods the time goes to, whatever those call
+            inside = tally(forest, pick, (sample, anchor) => {
+                const feature = outerClass(factsAt(anchor).className);
+                let up = sample;
+                while (up > anchor && outerClass(factsAt(up).className) !== feature) {
+                    up = forest.parent[up]!;
+                }
+                return shortMethod(factsAt(up));
+            });
+        }
     } else {
         sites = pick.kind === 'hot-method' ? [] : tally(forest, pick, siteOf);
         // a plugin's wait is its own doing, however many server methods lie between
@@ -201,7 +254,7 @@ async function sourceOf(pick: Pick, context: GroupContext): Promise<Problem['sou
                 continue;
             }
             const entry = costs.get(facts.id) ?? { cost: 0, lines: new Map<number, number>() };
-            const line = forest.nodes[up]!.lineNumber;
+            const line = forest.owners[up]!.line[forest.index[up]!]!;
             entry.cost += forest.cost[sample]!;
             entry.lines.set(line, (entry.lines.get(line) ?? 0) + forest.cost[sample]!);
             costs.set(facts.id, entry);
@@ -252,7 +305,7 @@ function confidenceOf(pick: Pick, evidence: Evidence, context: GroupContext): Pr
     if (samples !== null && samples < 200) {
         return { level: 'medium', reason: `only ${samples} samples, so the share is rough` };
     }
-    if (context.javaEngine && context.measure === 'time' && (pick.kind === 'server' || pick.kind === 'hot-method' || pick.kind === 'plugin')) {
+    if (context.javaEngine && context.measure === 'time' && (pick.kind === 'server' || pick.kind === 'hot-method' || pick.kind === 'shared-method' || pick.kind === 'plugin')) {
         return { level: 'medium', reason: "spark's Java sampler cannot tell working from queueing for a lock" };
     }
     const steady = windows ? `, in ${windows.present} of ${windows.of} minutes` : '';
@@ -268,11 +321,80 @@ function limitOf(pick: Pick, context: GroupContext): string | null {
             return pick.context === 'entities' || pick.context === 'block-entities' || pick.area === 'mob-spawning'
                 ? 'The report does not say where in the world this is.' : null;
         case 'hot-method':
+        case 'shared-method':
         case 'plugin':
             return context.javaEngine && context.measure === 'time' ? 'Waiting for a lock would look like work here.' : null;
         default:
             return null;
     }
+}
+
+/** Costs that belong to the game itself, which its settings can change. */
+const SET_BY_SERVER: ReadonlySet<Pick['kind']> = new Set<Pick['kind']>(['server', 'rest', 'hot-method', 'shared-method']);
+
+/** The settings that bear on a problem, as this server has them. */
+function settingsOf(pick: Pick, rule: Rule | null, evidence: Evidence, percent: number, context: GroupContext): SettingAdvice[] {
+    // the settings are about the length of a tick, which bytes and lock waits do not measure
+    if (!context.settings || context.measure !== 'time' || !context.onTick || !SET_BY_SERVER.has(pick.kind)) {
+        return [];
+    }
+    const single = pick.kind === 'server' && (pick.context === 'entities' || pick.context === 'block-entities');
+    return adviseSettings(settingsFor({
+        area: pick.area,
+        context: pick.context,
+        className: single ? factsOfAnchor(pick, context).className : null,
+        rule: rule?.origin.builtIn ? rule.id : null,
+        parts: evidence.inside.map(({ name }) => name),
+    }), percent, context.settings);
+}
+
+/** Settings whose names fit a feature of the fork. */
+function forkSettingsOf(pick: Pick, evidence: Evidence, context: GroupContext): ForkSetting[] {
+    if (!context.settings || !context.fork || pick.kind !== 'server' || !pick.key.startsWith('class:')) {
+        return [];
+    }
+    const { className, key } = factsOfAnchor(pick, context);
+    const methods = [key, ...evidence.inside.map(({ name }) => name)].map((name) => name.slice(name.indexOf('#') + 1));
+    return forkSettingsFor(shortClass(outerClass(className)), [...new Set(methods)], context.settings.files);
+}
+
+/** The middle of a sentence, from text written as one. */
+const fragment = (text: string): string => `${text[0]?.toLowerCase() ?? ''}${text.slice(1)}`.replace(/\.$/, '');
+
+/** A setting to change, as advice. */
+function settingStep({ status, key, file, world, now, suggested, effect, undo }: SettingAdvice): Advice {
+    const where = `${key} in ${file}${world === null ? '' : ` of the world ${world}`}`;
+    return {
+        text: status === 'change'
+            ? `Set ${where} from ${show(now!)} to ${show(suggested!)}, the default.`
+            : `Try ${show(suggested!)} instead of ${show(now!)} for ${where}, as one step to measure and not a known best value.`,
+        gameplay: { effect: fragment(effect), undo: fragment(undo) },
+        from: null,
+    };
+}
+
+/** Advice for a plugin says nothing where no plugin is involved. */
+const ABOUT_A_PLUGIN = /\bplugin named here\b|\bin the plugin\./;
+
+/** What to do, for whoever runs the server. Changes that players feel come last. */
+function adviceOf(kind: Pick['kind'], rule: Rule | null, guide: Advice[], owner: ProblemOwner, settings: SettingAdvice[], bukkit: boolean): Advice[] {
+    const from = rule && !rule.origin.builtIn ? rule.origin.name : null;
+    const step = (text: string | null | undefined): Advice[] => (text ? [{ text, gameplay: null, from }] : []);
+    const { owner: forOwner, developer: forDeveloper } = rule?.fixes ?? {};
+    const fitting = owner.type === 'server' && ABOUT_A_PLUGIN.test(forOwner ?? '') ? null : forOwner;
+    // how to change code only helps those who can
+    // for these two the rules and the guide say the same
+    const repeated = fitting && owner.type === 'server' && (kind === 'lock' || kind === 'chunk');
+    const safe = owner.type !== 'yours' ? [...step(fitting), ...(repeated ? [] : guide)]
+        : forDeveloper || forOwner ? [...step(forDeveloper), ...step(forOwner)] : guide;
+
+    const felt = settings.filter(({ suggested }) => suggested !== null).map(settingStep);
+    // a rule can only speak of settings in general. Its files are those of Bukkit servers
+    if (rule?.gameplay && settings.length === 0 && (bukkit || from)) {
+        const { change, effect, undo } = rule.gameplay;
+        felt.push({ text: change, gameplay: { effect: fragment(effect), undo: fragment(undo) }, from });
+    }
+    return [...safe.filter(({ gameplay }) => !gameplay), ...safe.filter(({ gameplay }) => gameplay), ...felt];
 }
 
 /** Describes the problems of one group, largest first. */
@@ -286,42 +408,52 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
         const rule = chooseRule(pick, context, inspector, frames);
         const subject: GuideSubject = {
             pick, owner,
-            bukkit: context.bukkit,
+            fork: context.fork,
             client: context.client,
             addon: context.addon,
             version: context.versions.get(owner.name) ?? null,
             measure: context.measure,
             onTick: context.onTick,
+            block: /^net\.minecraft\.world\.level\.block\./.test(factsOfAnchor(pick, context).className),
         };
         const guide = guideFor(subject);
-        // a rule tells how to change code, which only helps those who can
-        const yours = owner.type === 'yours';
-        const advice: Advice[] = rule && yours ? [{ text: rule.fix, gameplay: null }] : [...guide.advice];
-        // its settings are in the files of Bukkit servers
-        if (rule?.gameplay && context.bukkit && !advice.some(({ gameplay }) => gameplay)) {
-            const { change, effect, undo } = rule.gameplay;
-            advice.push({ text: change, gameplay: { effect, undo } });
-        }
-        advice.sort((a, b) => Number(a.gameplay !== null) - Number(b.gameplay !== null));
-
         const title = titleOf(pick, owner, context, deepest ? shortMethod(deepest) : null);
         const evidence = evidenceOf(pick, context, inspector, parts.filter((part) => part.name !== title));
         const cost = costOf(pick, context);
-        problems.push({
+        const settings = settingsOf(pick, rule, evidence, cost.percent, context);
+        const source = await sourceOf(pick, context);
+        // nobody who plays the game can change its code
+        const developer = context.client && owner.type === 'server' ? null : developerTask({
+            kind: pick.kind, title, owner, evidence, source, rule,
+            code: pick.kind !== 'server' || (!pick.area && !pick.context),
+            measure: context.measure,
+            bukkit: context.bukkit,
+            regions: context.regions,
+            onTick: context.onTick,
+        });
+        const check = checkFor({ kind: pick.kind, cost, samples: evidence.samples, unevenness: inspector.unevenness(pick), settings, developer }, context.check);
+        const problem: Problem = {
             id: pick.key,
             kind: pick.kind,
             title,
             cost,
             owner,
             evidence,
-            source: await sourceOf(pick, context),
-            explanation: rule && yours ? rule.why : guide.explanation,
-            advice,
+            source,
+            explanation: rule && owner.type === 'yours' ? rule.why : guide.explanation,
+            advice: adviceOf(pick.kind, rule, guide.advice, owner, settings, context.bukkit),
+            settings,
+            forkSettings: forkSettingsOf(pick, evidence, context),
+            developer,
+            check,
+            brief: '',
             rule: rule?.id ?? null,
             confidence: confidenceOf(pick, evidence, context),
-            confirm: `Record again the same way ${context.client ? 'in the same place' : 'with a similar number of players'}. This row should fall clearly below ${cost.percent.toFixed(0)}%.`,
+            confirm: `Record again with "${check.command}". ${targetText(check, title)[1]}`,
             limit: limitOf(pick, context),
-        });
+        };
+        problem.brief = writeBrief(problem, { ...context.brief, version: subject.version, settingsChecked: context.settings !== null });
+        problems.push(problem);
     }
     return problems;
 }

@@ -14,23 +14,14 @@
  */
 import type { Advice } from './types.ts';
 
-/** Advice, and whether it is a setting only Bukkit-based servers have. */
-export type AreaAdvice = Advice & { bukkitOnly?: true };
-
-/** What a server owner should know about one area. */
+/** What a server owner should know about one area. Its settings are in settings/dials.ts. */
 export interface AreaGuide {
     title: string;
     explanation: string;
-    advice: AreaAdvice[];
+    advice: Advice[];
 }
 
-const safe = (text: string): Advice => ({ text, gameplay: null });
-const felt = (text: string, effect: string, undo: string): Advice => ({ text, gameplay: { effect, undo } });
-
-/** The same, for a setting of bukkit.yml, spigot.yml or the like. */
-const feltOnBukkit = (text: string, effect: string, undo: string): AreaAdvice => ({ ...felt(text, effect, undo), bukkitOnly: true });
-
-const RESTORE = 'put the old value back and restart';
+const safe = (text: string): Advice => ({ text, gameplay: null, from: null });
 
 export const AREAS = {
     'mob-spawning': {
@@ -38,7 +29,6 @@ export const AREAS = {
         explanation: 'The server looks for places to spawn mobs around every player, and counts the mobs that already exist to respect the limits.',
         advice: [
             safe('Check whether farms or chunk loaders keep many chunks active. Every active chunk is tried for spawning.'),
-            feltOnBukkit('Lower the spawn limits or spawn less often (spawn-limits and ticks-per in bukkit.yml).', 'fewer mobs, and slower mob farms', RESTORE),
         ],
     },
     'random-ticks': {
@@ -46,7 +36,6 @@ export const AREAS = {
         explanation: 'Each loaded chunk near a player updates a few random blocks per tick. The cost follows the number of loaded chunks.',
         advice: [
             safe('Check that the randomTickSpeed game rule is at its default. A raised value multiplies this cost.'),
-            felt('Lower the simulation distance.', 'crops, mobs and redstone further from players stop working', RESTORE),
         ],
     },
     'scheduled-ticks': {
@@ -64,7 +53,6 @@ export const AREAS = {
         explanation: 'The server works out which chunks each player should see and sends them.',
         advice: [
             safe('Pre-generate the world, so chunks only need loading.'),
-            felt('Lower the view distance.', 'players see less far', RESTORE),
         ],
     },
     'entity-tracking': {
@@ -72,13 +60,33 @@ export const AREAS = {
         explanation: 'For each entity the server checks which players are near and sends them its changes. The cost is entities times nearby players.',
         advice: [
             safe('Look for spots with many entities and many players together, and for plugins that change display entities every tick.'),
-            feltOnBukkit('Lower entity-tracking-range in spigot.yml.', 'entities appear only when closer', RESTORE),
         ],
     },
     players: {
         title: 'Updating the players themselves',
         explanation: 'Movement, effects, hunger and the inventory of each player, every tick. The cost follows the number of players.',
         advice: [safe('See which part takes the time. An effect, enchantment or attribute added by a plugin or mod is the usual surprise.')],
+    },
+    'item-comparison': {
+        title: 'Comparing items to see whether they changed',
+        explanation: 'Every tick the server compares every inventory slot of every player with what it held before. Since Minecraft 1.20.5 that is nearly free, until something replaces an item by an equal copy. From then on the whole item, with its name and description, is compared again every tick.',
+        advice: [
+            safe('Look for what rewrites items that did not change: menus that set the same buttons again, plugins that convert items as players receive or hold them, and timers that refresh items. It should set an item only when it differs.'),
+            safe('To find out which, record once while nobody has a menu open, then on a test server without one suspect at a time. This row shrinks when the right one is gone.'),
+        ],
+    },
+    advancements: {
+        title: 'Checking advancements',
+        explanation: 'Each time an item in an inventory changes, the server tests every advancement and recipe the player does not have yet. Other actions of players do the same for theirs.',
+        advice: [
+            safe('Look for plugins that change items in inventories all the time, such as a counter or timer in the item text. Each change starts all these tests again.'),
+            safe('Data packs with many advancements make each test longer.'),
+        ],
+    },
+    'inventory-sync': {
+        title: 'Keeping player inventories up to date',
+        explanation: 'Every tick the server goes through each slot of the inventory or menu a player has open, and sends what changed.',
+        advice: [safe('Look for menus that are open for long and refresh all their buttons on a timer.')],
     },
     explosions: {
         title: 'Explosions',
@@ -99,6 +107,13 @@ export const AREAS = {
 
 export type AreaId = keyof typeof AREAS;
 
+/**
+ * Areas that lie inside others and are called from several of them. Each gets a
+ * row over all its callers when it is large enough, the most specific one first,
+ * and stays part of its callers otherwise.
+ */
+export const NESTED_AREAS = ['item-comparison', 'advancements'] as const satisfies readonly AreaId[];
+
 /** What passed-through frames say about the work beneath them. */
 export const CONTEXTS = {
     entities: {
@@ -107,7 +122,6 @@ export const CONTEXTS = {
         explanation: 'Mobs, items and other entities are updated one by one every tick, so the cost follows how many are loaded.',
         advice: [
             safe('Count entities per type and find where they gather. Farms and forgotten item piles are the usual places.'),
-            feltOnBukkit('Lower the entity activation range in spigot.yml, or cap how many of a type may exist in a chunk.', 'mobs further away act less, and farms may slow down', RESTORE),
         ],
     },
     'block-entities': {
@@ -140,7 +154,6 @@ export const CONTEXTS = {
         explanation: 'Housekeeping for every loaded chunk. The cost follows how many chunks are loaded.',
         advice: [
             safe('Look for chunk loaders and plugins that keep areas loaded without players.'),
-            felt('Lower the simulation distance.', 'crops, mobs and redstone further from players stop working', RESTORE),
         ],
     },
     saving: { rest: 'Saving the world and players, many small parts', ...AREAS.saving },
@@ -163,10 +176,28 @@ const AREA_FRAMES: Array<[AreaId, RegExp]> = [
     ['chunk-unloading', /^net\.minecraft\.server\.level\.ChunkMap#(processUnloads|m_140353_)$|^ca\.spottedleaf\.moonrise\..*ChunkHolderManager#(processUnloads|unloadChunks)$/],
     ['chunk-sending', /^ca\.spottedleaf\.moonrise\..*(RegionizedPlayerChunkLoader(\$PlayerChunkLoaderData)?#(tick|updateQueues|update)|ChunkHolderManager#processTicketUpdates\w*)$|^net\.minecraft\.server\.network\.PlayerChunkSender#/],
     ['entity-tracking', new RegExp(`^${CHUNK_SOURCE}#(newTrackerTick|m_140421_|method_18727)$|^net\\.minecraft\\.server\\.level\\.(ServerEntity#sendChanges|ChunkMap\\$TrackedEntity#)|^net\\.minecraft\\.entity\\.EntityTracker#`)],
-    ['players', /^net\.minecraft\.(server\.level\.ServerPlayer|class_3222)#(doTick|m_9240_|method_14226)$|^net\.minecraft\.entity\.player\.EntityPlayerMP#func_71127_g$/],
+    ['players', /^net\.minecraft\.(server\.level\.ServerPlayer|class_3222)#(tick|doTick|m_8119_|m_9240_|method_5773|method_14226)$|^net\.minecraft\.entity\.player\.EntityPlayerMP#(func_70071_h_|func_71127_g)$/],
+    ['item-comparison', /^net\.minecraft\.world\.item\.ItemStack#(matches|isSameItemSameComponents|isSameItemSameTags|m_41728_|m_150942_)$|^net\.minecraft\.core\.component\.PatchedDataComponentMap#equals$|^net\.minecraft\.class_1799#(method_7973|method_31577)$|^net\.minecraft\.item\.ItemStack#func_77989_b$/],
+    ['advancements', /^net\.minecraft\.advancements\.(\w+\.)*\w+Trigger(\$\w+)?#/],
+    ['inventory-sync', /^net\.minecraft\.world\.inventory\.(AbstractContainerMenu|InventoryMenu)#(broadcastChanges|broadcastFullState|broadcastSlotChange|m_38946_)$|^net\.minecraft\.class_1703#method_7623$|^net\.minecraft\.inventory\.Container#func_75142_b$/],
     ['explosions', /^net\.minecraft\.world\.level\.(Explosion|ServerExplosion)#(explode|m_46061_|finalizeExplosion)$/],
     ['command-list', /^net\.minecraft\.commands\.Commands#(sendCommands|sendAsync|fillUsableCommands)$/],
 ];
+
+/** What the update of a player is made of, in words. */
+const PLAYER_PARTS: Array<[string, RegExp]> = [
+    ['comparing items', /^net\.minecraft\.world\.item\.ItemStack#(matches|isSameItemSame\w+)$/],
+    ['checking advancements', /^net\.minecraft\.(advancements\.|server\.PlayerAdvancements#)/],
+    ['keeping the inventory up to date', /^net\.minecraft\.world\.inventory\.\w+Menu#/],
+    ['checking equipment for changes', /^net\.minecraft\.world\.entity\.(LivingEntity|player\.Player)#(detectEquipmentUpdates|collectEquipmentChanges)$/],
+    ['effects of worn and held items', /^net\.minecraft\.world\.entity\.player\.(Player#tickItemEffects|Inventory#tick)$|^net\.minecraft\.world\.item\.(ItemStack#(inventoryTick|tickItemEnchantments)|enchantment\.)/],
+    ['movement and collisions', /^net\.minecraft\.world\.entity\.(LivingEntity|player\.Player|Entity)#(travel\w*|move|applyMovementInput|pushEntities)$/],
+    ['touching blocks and water', /^net\.minecraft\.world\.entity\.Entity#(applyEffectsFromBlocks\w*|checkInsideBlocks|updateFluid\w*|updateInWater\w*)$/],
+    ['potion effects', /^net\.minecraft\.world\.entity\.LivingEntity#tickEffects$/],
+];
+
+/** The part of a player's update that a method stands for, or null. */
+export const playerPart = (key: string): string | null => PLAYER_PARTS.find(([, pattern]) => pattern.test(key))?.[0] ?? null;
 
 const PASSED_FRAMES: Array<[ContextId | null, RegExp]> = [
     ['saving', new RegExp(`^${SERVER}#(saveEverything|saveAllChunks|autoSave|m_195514_|m_129885_|func_71267_a)$|^${LEVEL}#(save|saveLevelData|m_8643_|saveIncrementally)$|^${CHUNK_SOURCE}#(save|saveAllChunks|saveIncrementally|m_8419_)$`)],
@@ -176,7 +207,7 @@ const PASSED_FRAMES: Array<[ContextId | null, RegExp]> = [
     ['block-entities', new RegExp(`^${LEVEL}#(tickBlockEntities|m_46463_|method_18471)$|^net\\.minecraft\\.world\\.level\\.chunk\\.LevelChunk\\$\\w*(TickingBlockEntity|BlockEntityTicker)\\w*#`)],
     ['chunk-ticking', new RegExp(`^${CHUNK_SOURCE}#(tick|tickChunks|iterateTickingChunksFaster|collectTickingChunks|m_201912_|m_8490_|method_12127|method_14161)$`)],
     ['events', /^org\.bukkit\.plugin\.|^io\.papermc\.paper\.(plugin\.manager\.|event\.executor\.)|^co\.aikar\.timings\.|^net\.(minecraftforge|neoforged)\.eventbus\.|^cpw\.mods\.fml\.common\.eventhandler\.|^net\.fabricmc\.fabric\.(api|impl)\.(base\.)?event\.|^org\.bukkit\.craftbukkit\.(v\w+\.)?event\.CraftEventFactory#/],
-    ['tasks', new RegExp(`^${SERVER}#(pollTask|pollTaskInternal|doRunTask|runAllTasks|managedBlock|waitUntilNextTick|m_7245_|m_129961_|m_6367_|method_16075|method_18859)$`)],
+    ['tasks', new RegExp(`^${SERVER}#(pollTask|pollTaskInternal|doRunTask|runAllTasks|managedBlock|waitUntilNextTick|recordTaskExecutionTimeWhileWaiting|m_7245_|m_129961_|m_6367_|method_16075|method_18859)$`)],
     ['tasks', /^net\.minecraft\.(util\.thread\.\w+|server\.TickTask|server\.level\.ServerChunkCache\$MainThreadExecutor|class_1255|class_3738)#/],
     [null, new RegExp(`^${SERVER}#(run|runServer|spin|tick|tickServer|tickChildren|processPacketsAndTick|m_130011_|m_5705_|m_5703_|m_177918_|method_29741|method_29739|method_3748|method_3813|func_71217_p|func_71190_q|func_71197_b)$`)],
     [null, new RegExp(`^${LEVEL}#(tick|doTick|m_8793_|method_18765|func_72835_b)$`)],

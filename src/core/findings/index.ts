@@ -9,7 +9,7 @@
  */
 import type { Classifier } from '../classify/attribute.ts';
 import type { Environment } from '../runtime/environment.ts';
-import type { Rule } from '../rules/index.ts';
+import { targetOf, type Rule, type Setting } from '../rules/index.ts';
 import { NO_SOURCE, type SourceLookup } from '../format/source.ts';
 import { isGameClient, parseThreadLabel, RENDER_THREAD, threadRole, type ThreadRole } from '../classify/threads.ts';
 import type { Model, Thread } from '../format/types.ts';
@@ -17,10 +17,12 @@ import { aggregationMode, profileDurationMs } from '../tree/windows.ts';
 import { modeFlags, profilerCommand } from './capture.ts';
 import { describeProblems } from './describe.ts';
 import { buildForest, type Forest } from './forest.ts';
-import { createFrameTable } from './frames.ts';
+import { createFrameTable, type FrameTable } from './frames.ts';
+import { openSettings } from './settings/files.ts';
 import { findMachineCauses } from './machine.ts';
-import { pickProblems } from './pick.ts';
-import type { Answerable, FindingsResult, Measure, ProblemGroup, Verdict } from './types.ts';
+import { pickProblems, type Pick } from './pick.ts';
+import { findSuspect } from './spikes.ts';
+import type { Answerable, FindingsResult, Measure, Problem, ProblemGroup, Suspect, Verdict } from './types.ts';
 import { judge } from './verdict.ts';
 
 export type * from './types.ts';
@@ -50,6 +52,22 @@ export interface FindingsInput {
     rules: Rule[];
     /** Adds file and line where your own code is involved. */
     source?: SourceLookup | undefined;
+    /**
+     * The catalogue of settings, and the settings files the report carries, as spark
+     * wrote them. Both are named by the caller, because a cleaned report has lost its
+     * files and "the report has none" would be wrong then. Without this, advice names
+     * no settings. Only values of catalogued settings a problem names reach the result.
+     */
+    settings?: { catalogue: Map<string, Setting>; files: Record<string, string> | undefined } | undefined;
+    /** Sees the samples behind each group while they are at hand. They are too large to keep. */
+    onGroup?: (group: ProblemGroup, samples: GroupSamples) => void;
+}
+
+/** Where the problems of a group sit in its call trees. A pick's `key` is the `id` of its problem. */
+export interface GroupSamples {
+    forest: Forest;
+    table: FrameTable;
+    picks: Pick[];
 }
 
 /** Threads that share a job, and so a denominator. */
@@ -159,7 +177,17 @@ function canAnswer(model: Model, measure: Measure, forest: Forest | null, sample
     };
 }
 
-function groupTitle(measure: Measure, group: ThreadGroup, healthy: boolean, included: boolean): string {
+/** Servers without features of their own beyond the common ones. */
+const COMMON_SERVERS = /^(paper|spigot|craftbukkit|bukkit|folia)$/i;
+
+/** The name of the fork a Bukkit server runs, or null for the common servers and everything else. */
+function forkName(model: Model, bukkit: boolean): string | null {
+    const platform = model.metadata.platform_metadata;
+    const name = platform?.brand || platform?.name;
+    return bukkit && name && !COMMON_SERVERS.test(name) ? name : null;
+}
+
+function groupTitle(measure: Measure, group: ThreadGroup, verdict: Verdict, included: boolean): string {
     if (measure === 'allocation') {
         return `What allocates the most memory on ${group.label}`;
     }
@@ -169,7 +197,10 @@ function groupTitle(measure: Measure, group: ThreadGroup, healthy: boolean, incl
     if (!included || group.render) {
         return `Where the time goes on ${group.label}`;
     }
-    return healthy ? `Largest costs on ${group.label} (no problem found)` : `What to fix first on ${group.label}`;
+    if (verdict.level === 'spikes' && verdict.pattern?.kind === 'once') {
+        return `Largest costs on ${group.label} over the whole recording, not during the freeze`;
+    }
+    return verdict.level === 'healthy' ? `Largest costs on ${group.label} (no problem found)` : `What to fix first on ${group.label}`;
 }
 
 /**
@@ -184,8 +215,10 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     const measure: Measure = model.mode === 'ALLOCATION' ? 'allocation' : model.mode === 'LOCK' ? 'lock-wait' : 'time';
     const client = isGameClient(model);
     const mods = /fabric|forge|quilt/i.test(`${metadata.platform_metadata?.name} ${metadata.platform_metadata?.brand}`);
+    const bukkit = !client && metadata.platform_metadata?.type === 'SERVER' && !mods;
+    const fork = forkName(model, bukkit);
     const groups = groupThreads(model, input.threads ?? (() => true));
-    const table = createFrameTable(classifier, new Set(Object.keys(metadata.sources ?? {}).map((name) => name.toLowerCase())));
+    const table = createFrameTable(classifier, new Set(Object.keys(metadata.sources ?? {}).map((name) => name.toLowerCase())), fork !== null);
     const durationMs = profileDurationMs(model);
     // execution reports count the interval in microseconds, allocation reports in bytes
     const interval = (metadata.interval ?? 0) / (measure === 'time' ? 1000 : 1);
@@ -212,6 +245,17 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     const answerable = canAnswer(model, measure, main?.forest ?? null, samples, main?.group ?? null);
 
     const rules = new Set(input.rules);
+    // one freeze says nothing about the settings, and apart from it the server keeps up
+    const keepsUp = verdict.level === 'healthy' || (verdict.level === 'spikes' && verdict.pattern?.kind === 'once');
+    const settings = input.settings && !client ? {
+        catalogue: input.settings.catalogue, files: openSettings(input.settings.files), target: targetOf(model), healthy: keepsUp,
+    } : null;
+    const players = metadata.platform_statistics?.player_count || null;
+    const seconds = durationMs ? durationMs / 1000 : null;
+    const platform = metadata.platform_metadata;
+    // the ticks of a game client say nothing about how smoothly it draws
+    const check = { metadata, seconds, onlyTickThreads: model.threads.every((thread) => threadRole(thread) === 'tick'), client, players, healthy: keepsUp && !client };
+    let suspect: Suspect | null = null;
     const describe = async ({ group, forest }: (typeof built)[number], limit: number): Promise<ProblemGroup> => {
         const { picks, unexplained, leftovers, sparkCost } = pickProblems(forest, table, limit);
         const share = (cost: number): number => (forest.total > 0 ? (cost / forest.total) * 100 : 0);
@@ -226,6 +270,7 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
         // only the slow ticks were kept in such a recording, so its mean is not that of all ticks
         const comparable = measure === 'time' && aggregationMode(metadata).kind !== 'ticks-over';
         const ticks = tickCount(model, group);
+        const mode = aggregationMode(metadata);
         const mismatch = comparable && exceedsTicks(forest, ticks, environment, verdict);
         if (mismatch) {
             notes.push(forest.betweenTotal >= forest.total * MUCH_BETWEEN
@@ -239,30 +284,43 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
             const single = group.threadCount === 1;
             notes.push(`${single ? 'This thread runs' : 'These threads run'} beside the tick and ${single ? 'does' : 'do'} not slow it directly, unless the machine runs out of processor time.`);
         }
-        return {
+        const problems = await describeProblems(picks, {
+            forest, table, measure, samplesPerCost, rules,
+            ticks: mismatch ? null : ticks,
+            seconds,
+            windowCount: model.windowCount,
+            javaEngine: metadata.sampler_engine === 'JAVA',
+            onTick: isTick,
+            addon: mods ? 'mod' : 'plugin',
+            client, bukkit, fork, versions,
+            source: input.source ?? NO_SOURCE,
+            settings, check,
+            regions: severalTickThreads,
+            brief: {
+                threads: group.label, measure, players, seconds, client,
+                platform: [platform?.brand || platform?.name, platform?.minecraft_version].filter(Boolean).join(' ') || null,
+                slowTicksOverMs: mode.kind === 'ticks-over' ? mode.thresholdMs : null,
+            },
+        });
+        if (isTick && comparable && !group.render && verdict.level === 'spikes') {
+            suspect ??= findSuspect(model, forest, picks, problems, verdict.pattern);
+        }
+        const found: ProblemGroup = {
+            id: group.render ? 'render' : group.role,
             role: group.role,
             label: group.label,
-            title: groupTitle(measure, group, verdict.level === 'healthy', isTick && group === main?.group),
+            title: groupTitle(measure, group, verdict, isTick && group === main?.group),
             threadCount: group.threadCount,
             total: forest.total,
+            slowTicksOverMs: mode.kind === 'ticks-over' ? mode.thresholdMs : null,
             samples: samplesPerCost > 0 ? Math.round(forest.total * samplesPerCost) : null,
             averageBusyThreads: measure === 'time' && durationMs ? forest.total / durationMs : null,
-            problems: await describeProblems(picks, {
-                forest, table, measure, samplesPerCost, rules,
-                ticks: mismatch ? null : ticks,
-                seconds: durationMs ? durationMs / 1000 : null,
-                windowCount: model.windowCount,
-                javaEngine: metadata.sampler_engine === 'JAVA',
-                onTick: isTick,
-                addon: mods ? 'mod' : 'plugin',
-                client,
-                bukkit: !client && metadata.platform_metadata?.type === 'SERVER' && !mods,
-                versions,
-                source: input.source ?? NO_SOURCE,
-            }),
+            problems,
             unexplained: { percent: share(unexplained), largest: leftovers.map(({ name, cost }) => ({ name, percent: share(cost) })) },
             notes,
         };
+        input.onGroup?.(found, { forest, table, picks });
+        return found;
     };
 
     const heavy = built.filter(({ group, forest }) => {
@@ -298,5 +356,14 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     if (groups.length > 0 && groups.every((group) => group.role === 'tick') && measure === 'time') {
         limits.push('Only the tick was recorded or selected, so other threads are not judged. Add --thread * to the command to include them.');
     }
-    return { measure, verdict, answerable, main: mainGroup, others, machine: findMachineCauses(model, environment, verdict), limits };
+    return { measure, verdict, suspect, answerable, main: mainGroup, others, machine: findMachineCauses(model, environment, verdict), limits };
+}
+
+/** The problem a person or an agent asks for: by its number in the main list, its id, or `group/id`. */
+export function findProblem({ main, others }: FindingsResult, wanted: string): Problem | null {
+    if (/^\d+$/.test(wanted)) {
+        return main?.problems[Number(wanted) - 1] ?? null;
+    }
+    const known = [main, ...others].flatMap((group) => (group ? group.problems.map((problem) => ({ group: group.id, problem })) : []));
+    return known.find(({ group, problem }) => problem.id === wanted || `${group}/${problem.id}` === wanted)?.problem ?? null;
 }

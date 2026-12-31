@@ -1,8 +1,7 @@
-import { blameFrame, isShadedLibrary, normaliseClass, type Classifier, type Owner } from '../classify/attribute.ts';
-import { frameKey, stackOf } from './tree.ts';
-import type { Model, Node, Thread, ThreadState } from '../format/types.ts';
-import type { WaitKind } from '../classify/waits/classify.ts';
-import { describeWait } from '../classify/waits/site.ts';
+import { isShadedLibrary, normaliseClass, type Classifier, type Owner } from '../classify/attribute.ts';
+import type { FrameNames, Model, Thread, ThreadState } from '../format/types.ts';
+import { WAIT_KINDS, type WaitKind } from '../classify/waits/classify.ts';
+import { addSelf, frameKey, IDLE, perFrame, stateAt } from './calltree.ts';
 
 /**
  * Splits every hot frame by the method it was doing work FOR, per node.
@@ -46,10 +45,9 @@ export interface AttributedFrame extends SelfSeries {
     /** Groups rows in the report: the blamed method when blamed, else the frame. */
     groupKey: string;
     blameLine: number;
-    /** Full stack of the heaviest node in this bucket, innermost first. */
-    stack: Node[];
-    /** Leaf up to and including the blamed frame. What the rules match against. */
-    ownStack: Node[];
+    /** The heaviest node in this bucket, whose stack stands for all of it. */
+    thread: Thread;
+    node: number;
 }
 
 const SEP = '\u0000';
@@ -64,9 +62,11 @@ interface Bucket {
     lines: Set<number>;
     selfByWindow: Float64Array;
     threads: Set<string>;
-    repThread: Thread | null;
+    repThread: Thread;
     repIndex: number;
     repSelf: number;
+    /** The owned frame above the representative node, or -1. */
+    repBlame: number;
 }
 
 /**
@@ -76,23 +76,21 @@ interface Bucket {
  * once per ancestor walk. A server stack is 40+ frames tall and a thread pool
  * runs to tens of thousands of nodes, so the naive walk is quadratic.
  */
-function blameTargets(thread: Thread, classifier: Classifier): Int32Array {
-    const nodes = thread.nodes;
-    const target = new Int32Array(nodes.length).fill(-2);
+function blameTargets(thread: Thread, isOurs: (frame: number) => boolean): Int32Array {
+    const target = new Int32Array(thread.count).fill(-2);
     const path: number[] = [];
 
-    for (let i = 0; i < nodes.length; i++) {
+    for (let i = 0; i < thread.count; i++) {
         if (target[i] !== -2) continue;
         path.length = 0;
         let j = i;
         while (j >= 0 && target[j] === -2) {
-            const n = nodes[j]!;
-            if (classifier.isOurs(classifier.ownerOf(n.className, n.methodName))) {
+            if (isOurs(thread.frame[j]!)) {
                 target[j] = j;
                 break;
             }
             path.push(j);
-            j = n.parent;
+            j = thread.parent[j]!;
         }
         const base = j < 0 ? -1 : target[j]!;
         for (const p of path) target[p] = base;
@@ -101,14 +99,16 @@ function blameTargets(thread: Thread, classifier: Classifier): Int32Array {
     return target;
 }
 
-function blameDescription(node: Node, owner: Owner): NonNullable<AttributedFrame['blame']> {
-    const norm = normaliseClass(node.className);
+/** The method to name for a blamed frame. A closure is named after the method it was written inside. */
+function blameDescription(names: FrameNames, frame: number, classifier: Classifier): NonNullable<AttributedFrame['blame']> {
+    const className = names.classNames[frame]!;
+    const methodName = names.methodNames[frame]!;
+    const norm = normaliseClass(className);
     return {
         className: norm.className,
-        // a closure's `doCall` is not a name anyone searches for, so report the
-        // method the closure was written inside
-        methodName: norm.declaredIn ?? node.methodName,
-        owner,
+        // a closure's `doCall` is not a name anyone searches for
+        methodName: norm.declaredIn ?? methodName,
+        owner: classifier.ownerOf(className, methodName),
         viaClosure: norm.synthetic,
     };
 }
@@ -130,130 +130,129 @@ const PASS_THROUGH = new Set<Owner>(['jdk', 'netty', 'native', 'unknown', 'other
 
 export function ownerSelfTime(model: Model, classifier: Classifier): Map<Owner, number> {
     const out = new Map<Owner, number>();
+    const ownerOf = perFrame((className, methodName) => classifier.ownerOf(className, methodName));
+    const passesThrough = perFrame((className, methodName) => PASS_THROUGH.has(classifier.ownerOf(className, methodName)) || isShadedLibrary(className));
 
     for (const thread of model.threads) {
-        const nodes = thread.nodes;
-        const owners: Owner[] = nodes.map((n) => classifier.ownerOf(n.className, n.methodName));
+        const owner = ownerOf(thread.names);
+        const passes = passesThrough(thread.names);
 
-        for (let i = 0; i < nodes.length; i++) {
-            const node = nodes[i]!;
-            if (node.state === 'idle') continue;
-
-            let self = 0;
-            for (let w = 0; w < node.selfTimes.length; w++) self += node.selfTimes[w]!;
-            if (self <= 0) continue;
-
-            let owner = owners[i]!;
-            let j = i;
-            while (
-                (PASS_THROUGH.has(owner) || isShadedLibrary(nodes[j]!.className)) &&
-                nodes[j]!.parent >= 0
-            ) {
-                j = nodes[j]!.parent;
-                owner = owners[j]!;
+        for (let i = 0; i < thread.count; i++) {
+            const self = thread.selfTotal[i]!;
+            if (thread.state[i] === IDLE || self <= 0) {
+                continue;
             }
-
-            out.set(owner, (out.get(owner) ?? 0) + self);
+            let up = i;
+            while (thread.parent[up]! >= 0 && passes(thread.frame[up]!)) {
+                up = thread.parent[up]!;
+            }
+            const responsible = owner(thread.frame[up]!);
+            out.set(responsible, (out.get(responsible) ?? 0) + self);
         }
     }
 
     return out;
 }
 
+/** Room for every state and wait kind in the number of a bucket. */
+const WAIT_CODES = 32;
+
 export function attributeFrames(model: Model, classifier: Classifier): AttributedFrame[] {
     const buckets = new Map<string, Bucket>();
+    const isOurs = perFrame((className, methodName) => classifier.isOurs(classifier.ownerOf(className, methodName)));
+
+    // The same methods meet again and again, so the names are only put together
+    // the first time. Two pairs of frames can still share one bucket: a method
+    // and a closure inside it are blamed as one.
+    const known = new Map<number, Bucket>();
+    const bucketOf = (thread: Thread, node: number, blamed: number): Bucket => {
+        const { names } = thread;
+        const waiting = thread.waitFrame[node]! >= 0;
+        const charged = thread.frame[waiting ? thread.waitFrame[node]! : node]!;
+        const blamedFrame = blamed < 0 ? -1 : thread.frame[blamed]!;
+        const waitCode = waiting ? 1 + thread.state[node]! * 8 + thread.waitKind[node]! : 0;
+        const number = ((blamedFrame + 1) * names.classNames.length + charged) * WAIT_CODES + waitCode;
+        let bucket = known.get(number);
+        if (bucket) {
+            return bucket;
+        }
+
+        const fkey = frameKey(names, charged);
+        const blame = blamed < 0 ? null : blameDescription(names, blamedFrame, classifier);
+        const groupKey = blame ? `${blame.className}#${blame.methodName}` : fkey;
+        const state = stateAt(thread, node) as AttributedFrame['state'];
+        const wait = waiting ? WAIT_KINDS[thread.waitKind[node]!]! : null;
+        // one bucket per (method we blame, hot frame it ran). Rolling every
+        // call path of the same pair together keeps the bucket count near the
+        // frame count, so a method split across 50 call sites still ranks on
+        // its total rather than on its largest single path.
+        // The same method running and waiting are two rows of one group.
+        const place = blame ? `${groupKey}${SEP}${fkey}` : fkey;
+        const key = wait ? `${place}${SEP}${state}:${wait}` : place;
+        bucket = buckets.get(key);
+        if (!bucket) {
+            bucket = {
+                key,
+                state,
+                wait,
+                groupKey,
+                className: names.classNames[charged]!,
+                methodName: names.methodNames[charged]!,
+                lines: new Set<number>(),
+                selfByWindow: new Float64Array(model.windowCount),
+                threads: new Set<string>(),
+                repThread: thread,
+                repIndex: node,
+                repSelf: -1,
+                repBlame: blamed,
+            };
+            buckets.set(key, bucket);
+        }
+        known.set(number, bucket);
+        return bucket;
+    };
 
     for (const thread of model.threads) {
-        const targets = blameTargets(thread, classifier);
-        const groupKeys = new Map<number, string>();
+        const targets = blameTargets(thread, isOurs(thread.names));
 
-        for (let i = 0; i < thread.nodes.length; i++) {
-            const node = thread.nodes[i]!;
-            if (node.state === 'idle') continue;
-
-            let self = 0;
-            for (let w = 0; w < node.selfTimes.length; w++) self += node.selfTimes[w]!;
-            if (self <= 0) continue;
-
-            const wait = describeWait(thread.nodes, i);
-            const charged = wait?.site ?? node;
-            const fkey = frameKey(charged.className, charged.methodName);
-            const blameIndex = targets[i]!;
-
-            let groupKey: string;
-            if (blameIndex < 0) {
-                groupKey = fkey;
-            } else {
-                let g = groupKeys.get(blameIndex);
-                if (g === undefined) {
-                    const bn = thread.nodes[blameIndex]!;
-                    const d = blameDescription(bn, classifier.ownerOf(bn.className, bn.methodName));
-                    g = `${d.className}#${d.methodName}`;
-                    groupKeys.set(blameIndex, g);
-                }
-                groupKey = g;
+        for (let i = 0; i < thread.count; i++) {
+            const self = thread.selfTotal[i]!;
+            if (thread.state[i] === IDLE || self <= 0) {
+                continue;
             }
-
-            // one bucket per (method we blame, hot frame it ran). Rolling every
-            // call path of the same pair together keeps the bucket count near the
-            // frame count, so a method split across 50 call sites still ranks on
-            // its total rather than on its largest single path.
-            // The same method running and waiting are two rows of one group.
-            const place = blameIndex < 0 ? fkey : `${groupKey}${SEP}${fkey}`;
-            const key = wait ? `${place}${SEP}${node.state}:${wait.kind}` : place;
-
-            let b = buckets.get(key);
-            if (!b) {
-                b = {
-                    key,
-                    state: node.state,
-                    wait: wait?.kind ?? null,
-                    groupKey,
-                    className: charged.className,
-                    methodName: charged.methodName,
-                    lines: new Set<number>(),
-                    selfByWindow: new Float64Array(model.windowCount),
-                    threads: new Set<string>(),
-                    repThread: null,
-                    repIndex: -1,
-                    repSelf: -1,
-                };
-                buckets.set(key, b);
+            const bucket = bucketOf(thread, i, targets[i]!);
+            addSelf(bucket.selfByWindow, thread, i);
+            const line = thread.line[thread.waitFrame[i]! >= 0 ? thread.waitFrame[i]! : i]!;
+            if (line) {
+                bucket.lines.add(line);
             }
-
-            for (let w = 0; w < b.selfByWindow.length; w++) b.selfByWindow[w]! += node.selfTimes[w] ?? 0;
-            if (charged.lineNumber) b.lines.add(charged.lineNumber);
-            b.threads.add(thread.name);
-            if (self > b.repSelf) {
-                b.repSelf = self;
-                b.repThread = thread;
-                b.repIndex = i;
+            bucket.threads.add(thread.name);
+            if (self > bucket.repSelf) {
+                bucket.repSelf = self;
+                bucket.repThread = thread;
+                bucket.repIndex = i;
+                bucket.repBlame = targets[i]!;
             }
         }
     }
 
-    const out: AttributedFrame[] = [];
-    for (const b of buckets.values()) {
-        const stack = b.repThread ? stackOf(b.repThread, b.repIndex) : [];
-        const blamed = blameFrame(stack, classifier);
-
-        out.push({
-            key: b.key,
-            state: b.state,
-            wait: b.wait,
-            className: b.className,
-            methodName: b.methodName,
-            lines: b.lines,
-            selfByWindow: b.selfByWindow,
-            selfTotal: b.selfByWindow.reduce((a, v) => a + v, 0),
-            threads: b.threads,
-            blame: blamed ? blameDescription(blamed.node, blamed.owner) : null,
-            groupKey: b.groupKey,
-            blameLine: blamed?.node.lineNumber ?? 0,
-            stack,
-            ownStack: blamed ? stack.slice(0, blamed.depth + 1) : stack,
-        });
-    }
-
-    return out;
+    return [...buckets.values()].map((bucket): AttributedFrame => {
+        const { repThread: thread, repBlame: blamed } = bucket;
+        return {
+            key: bucket.key,
+            state: bucket.state,
+            wait: bucket.wait,
+            className: bucket.className,
+            methodName: bucket.methodName,
+            lines: bucket.lines,
+            selfByWindow: bucket.selfByWindow,
+            selfTotal: bucket.selfByWindow.reduce((total, value) => total + value, 0),
+            threads: bucket.threads,
+            blame: blamed < 0 ? null : blameDescription(thread.names, thread.frame[blamed]!, classifier),
+            groupKey: bucket.groupKey,
+            blameLine: blamed < 0 ? 0 : thread.line[blamed]!,
+            thread,
+            node: bucket.repIndex,
+        };
+    });
 }

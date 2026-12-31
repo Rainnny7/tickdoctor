@@ -10,9 +10,10 @@ import test from 'node:test';
 import { buildClassifier } from '../src/core/classify/attribute.ts';
 import { attributeFrames, ownerSelfTime } from '../src/core/tree/blame.ts';
 import { activeByThread, nativeWorkKind, splitTime } from '../src/core/classify/idle.ts';
-import { buildModel } from '../src/core/tree/tree.ts';
-import type { Model, SamplerData, SamplerMode } from '../src/core/format/types.ts';
+import type { Model, SamplerMode } from '../src/core/format/types.ts';
 import { describeWait } from '../src/core/classify/waits/site.ts';
+import { stateAt } from '../src/core/tree/calltree.ts';
+import { modelOf } from './support/raw.ts';
 
 interface Stack {
     frames: string[];
@@ -43,17 +44,16 @@ function thread(name: string, stacks: Stack[]) {
 
 function model(threads: Array<ReturnType<typeof thread>>, mode: SamplerMode = 'EXECUTION'): Model {
     const windows = threads[0]!.times.map((_, i) => i + 1);
-    return buildModel({ metadata: { sampler_mode: mode }, time_windows: windows, threads } as unknown as SamplerData);
+    return modelOf({ metadata: { sampler_mode: mode }, time_windows: windows, threads });
 }
 
-/** The state of one stack's leaf, with its wait written as "kind site < caller". */
+/** The state of one stack's leaf, with its wait written as "kind site". */
 function read(frames: string[], mode: SamplerMode = 'EXECUTION'): string {
-    const { nodes } = model([thread('any', [{ frames, times: [10] }])], mode).threads[0]!;
-    const leaf = nodes.length - 1;
-    const wait = describeWait(nodes, leaf);
-    const short = (node: { className: string; methodName: string } | null) =>
-        node ? `${node.className.split('.').pop()}#${node.methodName}` : '-';
-    return wait ? `${nodes[leaf]!.state}: ${wait.kind} ${short(wait.site)} < ${short(wait.caller)}` : nodes[leaf]!.state;
+    const only = model([thread('any', [{ frames, times: [10] }])], mode).threads[0]!;
+    const leaf = only.count - 1;
+    const wait = describeWait(only, leaf);
+    const state = stateAt(only, leaf);
+    return wait ? `${state}: ${wait.kind} ${wait.site.className.split('.').pop()}#${wait.site.methodName}` : state;
 }
 
 const FUTEX = ['libc.so.6#___pthread_cond_wait', 'libc.so.6#__futex_abstimed_wait_common'];
@@ -109,18 +109,18 @@ test('a thread that had work is blocked, and the wait is named after the code th
         [
             'contended monitor',
             [...FOLIA_TICK, 'net.minecraft.server.level.ChunkMap#tick', 'net.minecraft.world.entity.ai.village.poi.PoiManager#tick', ...MONITOR],
-            'blocked: lock PoiManager#tick < ChunkMap#tick',
+            'blocked: lock PoiManager#tick',
         ],
         [
             'monitor on JDK 21 inside a JDK class',
             [...TICK, 'com.example.shop.Prices#get', 'java.util.Hashtable#get', 'libjvm.so#ObjectMonitor::enter', 'libjvm.so#ObjectMonitor::EnterI', ...FUTEX],
-            'blocked: lock Prices#get < ServerLevel#tick',
+            'blocked: lock Prices#get',
         ],
-        ['spinning for a monitor', [...TICK, 'com.example.shop.Prices#get', 'libjvm.so#ObjectMonitor::try_spin'], 'blocked: lock Prices#get < ServerLevel#tick'],
+        ['spinning for a monitor', [...TICK, 'com.example.shop.Prices#get', 'libjvm.so#ObjectMonitor::try_spin'], 'blocked: lock Prices#get'],
         [
             'ReentrantLock',
             [...POOL, 'com.example.shop.Saver#save', 'java.util.concurrent.locks.ReentrantLock#lock', 'java.util.concurrent.locks.AbstractQueuedSynchronizer#acquire', ...PARK],
-            'blocked: lock Saver#save < -',
+            'blocked: lock Saver#save',
         ],
         [
             'Folia chunk ticket lock',
@@ -131,7 +131,7 @@ test('a thread that had work is blocked, and the wait is named after the code th
                 'ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ThreadedTicketLevelPropagator$UpdateQueue#await',
                 ...PARK,
             ],
-            'blocked: lock ThreadedTicketLevelPropagator#performUpdates < ChunkHolderManager#processTicketUpdates',
+            'blocked: lock ThreadedTicketLevelPropagator#performUpdates',
         ],
         [
             'synchronous chunk load',
@@ -145,10 +145,10 @@ test('a thread that had work is blocked, and the wait is named after the code th
                 'net.minecraft.util.thread.BlockableEventLoop#waitForTasks',
                 ...PARK,
             ],
-            'blocked: chunk ServerChunkCache#getChunk < CraftWorld#getChunkAt',
+            'blocked: chunk ServerChunkCache#getChunk',
         ],
-        ['future', [...TICK, ...LISTENER, 'java.util.concurrent.CompletableFuture#join', ...PARK], 'blocked: future MoveListener#onMove < RegisteredListener#callEvent'],
-        ['future in a pool task', [...POOL, 'com.example.shop.Saver#save', 'java.util.concurrent.CompletableFuture#join', ...PARK], 'blocked: future Saver#save < -'],
+        ['future', [...TICK, ...LISTENER, 'java.util.concurrent.CompletableFuture#join', ...PARK], 'blocked: future MoveListener#onMove'],
+        ['future in a pool task', [...POOL, 'com.example.shop.Saver#save', 'java.util.concurrent.CompletableFuture#join', ...PARK], 'blocked: future Saver#save'],
         [
             'connection pool',
             [
@@ -159,7 +159,7 @@ test('a thread that had work is blocked, and the wait is named after the code th
                 'java.util.concurrent.SynchronousQueue#poll',
                 ...PARK,
             ],
-            'blocked: database HikariPool#getConnection < MoveListener#onMove',
+            'blocked: database HikariPool#getConnection',
         ],
         [
             'query, seen by the Java engine',
@@ -171,22 +171,22 @@ test('a thread that had work is blocked, and the wait is named after the code th
                 'java.net.SocketInputStream#read',
                 'java.net.SocketInputStream#socketRead0',
             ],
-            'blocked: database PgPreparedStatement#executeQuery < Saver#save',
+            'blocked: database PgPreparedStatement#executeQuery',
         ],
         [
             'web request',
             [...TICK, ...LISTENER, 'sun.net.www.protocol.http.HttpURLConnection#getInputStream', 'java.net.SocketInputStream#socketRead0'],
-            'blocked: network MoveListener#onMove < RegisteredListener#callEvent',
+            'blocked: network MoveListener#onMove',
         ],
-        ['lock in a task of a Paper worker', [...PAPER_TASK, ...MONITOR], 'blocked: lock RegionFile#read < BalancedPrioritisedThreadPool$OrderedStreamGroup#executeTask'],
+        ['lock in a task of a Paper worker', [...PAPER_TASK, ...MONITOR], 'blocked: lock RegionFile#read'],
         [
             'future in a task of a Paper worker',
             [...PAPER_TASK, 'java.util.concurrent.CompletableFuture#join', ...PARK],
-            'blocked: future RegionFile#read < BalancedPrioritisedThreadPool$OrderedStreamGroup#executeTask',
+            'blocked: future RegionFile#read',
         ],
-        ['a signal the tick waits for', [...TICK, ...LISTENER, ...NOTIFIER], 'blocked: other MoveListener#onMove < RegisteredListener#callEvent'],
-        ['region file', [...POOL, 'net.minecraft.world.level.chunk.storage.RegionFile#read', 'sun.nio.ch.FileDispatcherImpl#pread0', 'libc.so.6#pread64'], 'blocked: file RegionFile#read < -'],
-        ['sleep on the tick thread', [...TICK, ...LISTENER, 'java.lang.Thread#sleep', 'java.lang.Thread#sleepNanos0'], 'blocked: other MoveListener#onMove < RegisteredListener#callEvent'],
+        ['a signal the tick waits for', [...TICK, ...LISTENER, ...NOTIFIER], 'blocked: other MoveListener#onMove'],
+        ['region file', [...POOL, 'net.minecraft.world.level.chunk.storage.RegionFile#read', 'sun.nio.ch.FileDispatcherImpl#pread0', 'libc.so.6#pread64'], 'blocked: file RegionFile#read'],
+        ['sleep on the tick thread', [...TICK, ...LISTENER, 'java.lang.Thread#sleep', 'java.lang.Thread#sleepNanos0'], 'blocked: other MoveListener#onMove'],
         [
             'a task run while waiting for the next tick',
             [
@@ -198,7 +198,7 @@ test('a thread that had work is blocked, and the wait is named after the code th
                 'java.util.concurrent.CompletableFuture#join',
                 ...PARK,
             ],
-            'blocked: future Saver#save < MinecraftServer#pollTask',
+            'blocked: future Saver#save',
         ],
         [
             'blocking call in a packet handler',
@@ -210,7 +210,7 @@ test('a thread that had work is blocked, and the wait is named after the code th
                 'java.util.concurrent.CompletableFuture#get',
                 ...PARK,
             ],
-            'blocked: future PacketTap#channelRead < AbstractChannelHandlerContext#invokeChannelRead',
+            'blocked: future PacketTap#channelRead',
         ],
     ];
     for (const [name, frames, expected] of cases) {
@@ -260,17 +260,17 @@ test('a thread with nothing to do stays idle', () => {
 test('a wait the frames do not explain is unclear, never blocked', () => {
     assert.equal(
         read([...POOL, 'com.example.shop.Mailer#run', 'java.lang.Object#wait']),
-        'unclear: other Mailer#run < -',
+        'unclear: other Mailer#run',
         'a pool task on a bare wait may be a loop or may be stuck',
     );
     assert.equal(
         read(['java.lang.Thread#run', 'com.example.shop.Main#run', 'java.util.concurrent.CountDownLatch#await', ...PARK]),
-        'unclear: future Main#run < -',
+        'unclear: future Main#run',
         'a thread of its own may be waiting for the shutdown signal',
     );
     assert.equal(
         read([...TICK, 'com.example.shop.Engine#step', 'libengine.so#wait_ready', 'libc.so.6#__futex_abstimed_wait_common']),
-        'unclear: other Engine#step < ServerLevel#tick',
+        'unclear: other Engine#step',
         'asleep inside a native library',
     );
 });
@@ -289,7 +289,7 @@ test('spinning, non-blocking sockets and memory copies are running', () => {
 
 test('a lock-mode report is blocked throughout, and an allocation report has no waits', () => {
     const stack = [...TICK, 'net.minecraft.world.entity.ai.village.poi.PoiManager#tick'];
-    assert.equal(read(stack, 'LOCK'), 'blocked: lock PoiManager#tick < ServerLevel#tick');
+    assert.equal(read(stack, 'LOCK'), 'blocked: lock PoiManager#tick');
     assert.equal(read(stack), 'running', 'the same stack in a normal report');
     assert.equal(read(['com.example.shop.Mailer#run', 'java.lang.Object#wait'], 'ALLOCATION'), 'running');
 });

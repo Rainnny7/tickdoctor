@@ -1,0 +1,119 @@
+/**
+ * Loads and judges reports for the tools, and keeps the last ones, since an agent
+ * asks several questions about the same report.
+ *
+ * @author Braydon (Rainnny)
+ */
+import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { load, parseTarget, type Target } from '../cli/fetch.ts';
+import { buildClassifier } from '../core/classify/attribute.ts';
+import { analyseHeap } from '../core/details/heap.ts';
+import { findProblems, type FindingsInput } from '../core/findings/index.ts';
+import { decode } from '../core/format/decode.ts';
+import type { Model } from '../core/format/types.ts';
+import { callPaths, heapResult, problemIds, profileResult, safeReport, type CallPaths, type ReportResult } from '../core/result/index.ts';
+import { selectRules, targetOf } from '../core/rules/index.ts';
+import { modelEnvironment } from '../core/runtime/environment.ts';
+import { buildModel } from '../core/tree/tree.ts';
+import { detectPacks, readSettings, resolveRules } from '../rules/index.ts';
+
+/** Room for several of the largest reports seen. */
+const MAX_KEPT_BYTES = 512 * 1024 * 1024;
+
+/** A judged report. */
+export interface OpenReport {
+    result: ReportResult;
+    /** The call paths of a problem of this report. Null for an id it does not have. */
+    pathsOf(id: string): Promise<CallPaths | null>;
+    /** Roughly how much memory it takes. */
+    bytes: number;
+}
+
+/** The arrays of the call trees are nearly all of a model. */
+const weigh = (model: Model): number =>
+    model.threads.flatMap((thread) => Object.values(thread)).reduce((sum, value) => (ArrayBuffer.isView(value) ? sum + value.byteLength : sum), 0);
+
+async function open(target: Target): Promise<OpenReport> {
+    const { buffer, type } = await load(target);
+    const raw = decode(buffer, type);
+    // taken before the report is cleaned: only values that a problem names are shown
+    const settingsFiles = raw.data.metadata?.server_configurations;
+    const decoded = safeReport(raw);
+    if (decoded.type === 'heap') {
+        const result = heapResult(decoded.data, analyseHeap(decoded.data, buildClassifier({ codebases: [] })));
+        return { result, pathsOf: async () => null, bytes: JSON.stringify(result).length * 2 };
+    }
+
+    const model = buildModel(decoded.data);
+    if (!model.threads.length) {
+        throw new Error('this report holds no threads, so there is nothing to look at');
+    }
+    const rules = selectRules(resolveRules(detectPacks(model)), targetOf(model));
+    const input: FindingsInput = {
+        model,
+        environment: modelEnvironment(model),
+        classifier: buildClassifier({ codebases: [] }, model.classSources),
+        rules: rules.rules,
+    };
+    return {
+        result: profileResult({ model, findings: await findProblems({ ...input, settings: { catalogue: readSettings(), files: settingsFiles } }), rules }),
+        // looked up again on demand: it takes less than a second, and the samples would double the memory.
+        // The settings change no path, so the private files are not kept for it
+        pathsOf: async (id) => {
+            let paths: CallPaths | null = null;
+            await findProblems({
+                ...input,
+                onGroup: (group, samples) => {
+                    const pick = samples.picks[problemIds(group).findIndex((known) => known === id)];
+                    paths ??= pick ? callPaths(model, samples, pick) : null;
+                },
+            });
+            return paths;
+        },
+        bytes: weigh(model),
+    };
+}
+
+/** Makes the function that opens a report by link, code or path. It forgets the ones not used for longest. */
+export function createReports(maxBytes = MAX_KEPT_BYTES): (named: string) => Promise<OpenReport> {
+    // a Map keeps the order of insertion, so the first is the one not used for longest
+    const kept = new Map<string, { report: Promise<OpenReport>; bytes: number }>();
+
+    const makeRoom = (): void => {
+        let total = [...kept.values()].reduce((sum, { bytes }) => sum + bytes, 0);
+        for (const [key, { bytes }] of kept) {
+            if (total <= maxBytes) {
+                break;
+            }
+            kept.delete(key);
+            total -= bytes;
+        }
+    };
+
+    return async (named) => {
+        const target = parseTarget(named.trim(), { sparkOnly: true });
+        let key = target.code;
+        if (target.kind === 'file') {
+            // a file that was written again is another report
+            const info = await stat(target.path).catch(() => null);
+            key = `${resolve(target.path)}\n${info?.mtimeMs}\n${info?.size}`;
+        }
+        let entry = kept.get(key);
+        kept.delete(key);
+        if (!entry) {
+            const created = { report: open(target), bytes: 0 };
+            entry = created;
+            created.report.then(({ bytes }) => {
+                created.bytes = bytes;
+                makeRoom();
+            }, () => {
+                if (kept.get(key) === created) {
+                    kept.delete(key);
+                }
+            });
+        }
+        kept.set(key, entry);
+        return entry.report;
+    };
+}

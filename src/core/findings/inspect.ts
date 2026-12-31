@@ -5,6 +5,7 @@
  * @author Braydon (Rainnny)
  */
 import type { Rule } from '../rules/index.ts';
+import { addSelf } from '../tree/calltree.ts';
 import type { Forest } from './forest.ts';
 import { outerClass, shortMethod, type FrameFacts, type FrameTable } from './frames.ts';
 import type { Pick } from './pick.ts';
@@ -37,6 +38,15 @@ export function tally(forest: Forest, pick: Pick, nameOf: (sample: number, ancho
         .slice(0, 3);
 }
 
+/** What some samples cost in each minute. */
+export function costByWindow(forest: Forest, samples: number[], windowCount: number): Float64Array {
+    const byWindow = new Float64Array(windowCount);
+    for (const sample of samples) {
+        addSelf(byWindow, forest.owners[sample]!, forest.index[sample]!);
+    }
+    return byWindow;
+}
+
 /** The nearest method above `at` a person would name, outside the class of `at`. */
 export function callerOf(forest: Forest, table: FrameTable, at: number): FrameFacts | null {
     const own = outerClass(table.frames[forest.frame[at]!]!.className);
@@ -57,6 +67,8 @@ export interface Inspector {
     coverage(pick: Pick, rule: Rule, frames: Array<{ id: number; share: number }>): number;
     /** Whether the problem was there in each minute. */
     windows(pick: Pick): Evidence['windows'];
+    /** Standard error of the problem's share in percent, from how much it differs between minutes. Null with fewer than two. */
+    unevenness(pick: Pick): number | null;
 }
 
 /** Prepares the passes over a group's call trees. `samplesPerCost` turns cost into samples. */
@@ -70,10 +82,7 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
     const totalByWindow = new Float64Array(windowCount);
     for (let i = 0; i < forest.count; i++) {
         if (forest.cost[i]! > 0) {
-            const self = forest.nodes[i]!.selfTimes;
-            for (let w = 0; w < windowCount; w++) {
-                totalByWindow[w]! += self[w] ?? 0;
-            }
+            addSelf(totalByWindow, forest.owners[i]!, forest.index[i]!);
         }
     }
 
@@ -87,6 +96,18 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
             }
         }
         return out;
+    };
+
+    /** The problem's share in each minute with enough data, in percent. */
+    const minuteShares = (pick: Pick): number[] => {
+        const byWindow = costByWindow(forest, pick.samples, windowCount);
+        const shares: number[] = [];
+        for (let w = 0; w < windowCount; w++) {
+            if (totalByWindow[w]! * samplesPerCost >= MIN_WINDOW_SAMPLES) {
+                shares.push((byWindow[w]! / totalByWindow[w]!) * 100);
+            }
+        }
+        return shares;
     };
 
     const loadSamples = (pick: Pick): void => {
@@ -189,8 +210,8 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
             for (const [start, end] of stretches(pick)) {
                 for (let i = start; i < end; i++) {
                     // depth of the innermost match on the path, or -1
-                    lastMatch[i] = matching.has(forest.frame[i]!) && isCalled(i) ? forest.nodes[i]!.depth : i > start ? lastMatch[forest.parent[i]!]! : -1;
-                    if (own[i]! > 0 && lastMatch[i]! >= 0 && forest.nodes[i]!.depth - lastMatch[i]! < (rule.maxDepth ?? Infinity)) {
+                    lastMatch[i] = matching.has(forest.frame[i]!) && isCalled(i) ? forest.depth[i]! : i > start ? lastMatch[forest.parent[i]!]! : -1;
+                    if (own[i]! > 0 && lastMatch[i]! >= 0 && forest.depth[i]! - lastMatch[i]! < (rule.maxDepth ?? Infinity)) {
                         covered += own[i]!;
                     }
                 }
@@ -200,19 +221,7 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
         },
 
         windows(pick) {
-            const byWindow = new Float64Array(windowCount);
-            for (const sample of pick.samples) {
-                const self = forest.nodes[sample]!.selfTimes;
-                for (let w = 0; w < windowCount; w++) {
-                    byWindow[w]! += self[w] ?? 0;
-                }
-            }
-            const shares: number[] = [];
-            for (let w = 0; w < windowCount; w++) {
-                if (totalByWindow[w]! * samplesPerCost >= MIN_WINDOW_SAMPLES) {
-                    shares.push((byWindow[w]! / totalByWindow[w]!) * 100);
-                }
-            }
+            const shares = minuteShares(pick);
             if (shares.length < 2) {
                 return null;
             }
@@ -224,6 +233,16 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
                 lowestPercent: Math.min(...shares),
                 highestPercent: Math.max(...shares),
             };
+        },
+
+        unevenness(pick) {
+            const shares = minuteShares(pick);
+            if (shares.length < 2) {
+                return null;
+            }
+            const mean = shares.reduce((all, share) => all + share, 0) / shares.length;
+            const variance = shares.reduce((all, share) => all + (share - mean) ** 2, 0) / (shares.length - 1);
+            return Math.sqrt(variance / shares.length);
         },
     };
 }

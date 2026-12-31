@@ -7,9 +7,10 @@
 import { buildClassifier } from '../../src/core/classify/attribute.ts';
 import { describeEnvironment } from '../../src/core/runtime/environment.ts';
 import { findProblems, type FindingsResult } from '../../src/core/findings/index.ts';
-import { PACKS, resolveRules } from '../../src/core/rules/index.ts';
-import { buildModel } from '../../src/core/tree/tree.ts';
-import type { Model, SamplerData } from '../../src/core/format/types.ts';
+import { PACKS, readSettings, resolveRules } from '../../src/rules/index.ts';
+import type { Model } from '../../src/core/format/types.ts';
+import type { Rule } from '../../src/core/rules/index.ts';
+import { modelOf, type RawReport, type RawThread } from './raw.ts';
 
 /** Frames from the outside in as `class#method`, and the time spent in the last one: one number, or one per minute. */
 export type Stack = [frames: string[], cost: number | number[]];
@@ -29,6 +30,12 @@ export interface MadeUp {
     stacks?: Stack[];
     type?: 'SERVER' | 'PROXY' | 'CLIENT';
     platform?: string;
+    /** Minecraft version, or null for a report that does not say. */
+    minecraft?: string | null;
+    /** Settings files by name, as objects. Text stands for itself, to make a damaged one. */
+    files?: Record<string, unknown>;
+    threadDumper?: { type: 'ALL' | 'SPECIFIC' | 'REGEX'; patterns?: string[] };
+    players?: number;
     engine?: 'ASYNC' | 'JAVA';
     mode?: 'EXECUTION' | 'ALLOCATION' | 'LOCK';
     interval?: number;
@@ -47,7 +54,7 @@ export interface MadeUp {
     recentGc?: Record<string, { total: number; avg_time: number; avg_frequency: number }>;
 }
 
-function rawThread(name: string, stacks: Stack[], minutes: number): unknown {
+function rawThread(name: string, stacks: Stack[], minutes: number): RawThread {
     const pool: Array<{ class_name: string; method_name: string; children_refs: number[]; times: number[] }> = [];
     const roots: number[] = [];
     const total = new Array<number>(minutes).fill(0);
@@ -69,27 +76,31 @@ function rawThread(name: string, stacks: Stack[], minutes: number): unknown {
     return { name, times: total, children_refs: roots, children: pool };
 }
 
-/** The profile as the rest of the program sees it. */
-export function madeUp(options: MadeUp): Model {
-    const { type = 'SERVER', platform = 'Paper', engine = 'ASYNC', mode = 'EXECUTION', interval = 4000, minutes = 1 } = options;
+/** The profile as spark would send it. */
+export function madeUpReport(options: MadeUp): RawReport {
+    const { type = 'SERVER', platform = 'Paper', minecraft = '1.21.8', engine = 'ASYNC', mode = 'EXECUTION', interval = 4000, minutes = 1 } = options;
     const { tps = 20, ticks = 1200, medianMs = 20, p95Ms = 30, maxMs = 60, ticksOver } = options;
     const proxy = type === 'PROXY';
     const windows = Array.from({ length: minutes }, (_, i) => i + 1);
     const spread = { mean: medianMs, median: medianMs, percentile95: p95Ms, max: maxMs, min: 1 };
-    return buildModel({
+    return {
         metadata: {
-            platform_metadata: { type, name: platform, brand: platform, minecraft_version: '1.21.8' },
+            platform_metadata: { type, name: platform, brand: platform, ...(minecraft === null ? {} : { minecraft_version: minecraft }) },
             start_time: 1_000_000,
             end_time: 1_000_000 + minutes * 60_000,
             interval,
             sampler_mode: mode,
             sampler_engine: engine,
-            thread_dumper: { type: 'ALL' },
+            thread_dumper: options.threadDumper ?? { type: 'ALL' },
+            ...(options.files ? {
+                server_configurations: Object.fromEntries(Object.entries(options.files).map(([name, content]) => [name, typeof content === 'string' ? content : JSON.stringify(content)])),
+            } : {}),
             data_aggregator: ticksOver
                 ? { type: 'TICKED', tick_length_threshold: ticksOver.ms * 1000, number_of_included_ticks: ticksOver.included }
                 : { type: 'SIMPLE' },
             platform_statistics: {
                 gc: options.recentGc ?? {},
+                player_count: options.players ?? 0,
                 ...(proxy ? {} : { tps: { last1m: tps, last5m: tps, game_target_tps: 20 }, mspt: { last1m: spread, last5m: spread, game_max_ideal_mspt: 50 } }),
             },
             system_statistics: { uptime: 3_600_000, gc: options.gc ?? {} },
@@ -101,16 +112,20 @@ export function madeUp(options: MadeUp): Model {
             ? { duration: 60_000 }
             : { ticks, tps, mspt_median: medianMs, mspt_max: maxMs, duration: 60_000 }])),
         threads: Object.entries(options.threads ?? { 'Server thread': options.stacks ?? [] }).map(([name, stacks]) => rawThread(name, stacks, minutes)),
-    } as unknown as SamplerData);
+    } as RawReport;
 }
 
-/** Runs the findings on a made-up profile with every rule pack on. */
-export function problemsOf(options: MadeUp): Promise<FindingsResult> {
+/** The profile as the rest of the program sees it. */
+export const madeUp = (options: MadeUp): Model => modelOf(madeUpReport(options));
+
+/** Runs the findings on a made-up profile with every rule pack on, and rules a user added. */
+export function problemsOf(options: MadeUp, added: Rule[] = []): Promise<FindingsResult> {
     const model = madeUp(options);
     return findProblems({
         model,
         environment: describeEnvironment(model.metadata, { hasNativeSymbols: true, engine: options.engine ?? 'ASYNC' }),
         classifier: buildClassifier({ codebases: [] }, model.classSources),
-        rules: resolveRules(Object.keys(PACKS)),
+        rules: [...resolveRules(Object.keys(PACKS)), ...added],
+        settings: { catalogue: readSettings(), files: model.metadata.server_configurations },
     });
 }

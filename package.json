@@ -9,14 +9,19 @@
   "scripts": {
     "start": "node src/cli/cli.ts",
     "typecheck": "tsc --noEmit",
+    "schema": "node test/support/schema.ts",
+    "result-schema": "node test/support/result-schema.ts",
     "fixture": "node test/support/fixture.ts",
     "test": "node test/support/fixture.ts && node --test \"test/*.test.ts\""
   },
   "dependencies": {
-    "protobufjs": "^7.6.6"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "protobufjs": "^7.6.6",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",
+    "ajv": "^8.21.0",
     "typescript": "^5.8.2"
   },
   "engines": {

@@ -1,0 +1,457 @@
+# Costs of Groovy code. The pack turns itself on when the profile holds Groovy.
+#
+# Names were checked against Groovy 4.0.28. Most of these costs come from Groovy
+# deciding while the program runs which method to call.
+#
+# @author Braydon (Rainnny)
+pack: groovy
+about: Costs of Groovy code and scripts.
+applies: { platform: any, minecraft: any }
+detect: { package: [groovy, org.codehaus.groovy, org.apache.groovy] }
+rules:
+  # ---- calls ----
+  - id: groovy-closure-hot-path
+    title: Loops written with each, collect or find
+    tags: [groovy]
+    when:
+      frame: { class: org.codehaus.groovy.runtime.DefaultGroovyMethods, method: [each, eachWithIndex, collect, find, findAll, any, every] }
+      # your own closure runs beneath, so only the loop around it counts
+      maxDepth: 4
+    why: Each step of the loop calls a closure through Groovy's runtime, which is much slower than a plain loop.
+    fix:
+      developer: "Write a plain loop on busy paths: for (Shop shop : shops). Closures are fine everywhere else."
+    scan:
+      match: [".each {", ".eachWithIndex {", ".collect {", ".find {", ".findAll {", ".any {", ".every {"]
+      examples:
+        match: ["shops.each { shop -> shop.tick() }"]
+        miss: ["for (Shop shop : shops) {"]
+    source: https://docs.groovy-lang.org/latest/html/groovy-jdk/java/lang/Iterable.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [groovy.lang.Closure#call, org.codehaus.groovy.runtime.DefaultGroovyMethods#each, com.example.Shops#tick]
+      miss:
+        - [java.util.HashMap#get, com.example.Shop#price, com.example.Shop#tick, com.example.Shops$_tick_closure1#doCall, groovy.lang.Closure#call, org.codehaus.groovy.runtime.DefaultGroovyMethods#each, com.example.Shops#tick]
+
+  - id: dynamic-dispatch
+    title: Groovy finding out which method to call
+    tags: [groovy]
+    when:
+      frame:
+        any:
+          - { class: [org.codehaus.groovy.vmplugin.v7.IndyInterface, org.codehaus.groovy.vmplugin.v8.IndyInterface] }
+          - { class: groovy.lang.MetaClassImpl, method: [invokeMethod, getProperty, setProperty] }
+          - { package: org.codehaus.groovy.runtime.callsite }
+      maxDepth: 4
+    why: Without fixed types, Groovy searches for the right method while the code runs instead of when it is compiled.
+    fix:
+      developer: Add @CompileStatic to the class and give variables, parameters and closure parameters a type instead of def.
+    source: https://docs.groovy-lang.org/latest/html/documentation/#_static_compilation
+    checked: 2026-12-30
+    examples:
+      match:
+        - [groovy.lang.MetaClassImpl#getMethodWithCaching, groovy.lang.MetaClassImpl#invokeMethod, com.example.Shops#tick]
+      miss:
+        - [groovy.lang.MetaClassImpl#initialize, groovy.lang.GroovySystem#<clinit>]
+
+  - id: groovy-spread-operator
+    title: Spread operator on a busy path
+    tags: [groovy, jvm]
+    when:
+      frame:
+        class: org.codehaus.groovy.runtime.ScriptBytecodeAdapter
+        method: [despreadList, spreadMap, getPropertySpreadSafe, setPropertySpreadSafe, getGroovyObjectPropertySpreadSafe, invokeMethodNSpreadSafe, invokeMethod0SpreadSafe]
+    why: Code such as list*.name looks the property up again for every entry, and f(*args) builds a new list on every call.
+    fix:
+      developer: Use a typed loop, and pass arguments one by one.
+    scan:
+      match: ["*._"]
+      examples:
+        match: ["List<String> names = shops*.name"]
+        miss: ["int total = amount * price"]
+    source: https://docs.groovy-lang.org/latest/html/documentation/#_spread_operator
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.ScriptBytecodeAdapter#getProperty, org.codehaus.groovy.runtime.ScriptBytecodeAdapter#getPropertySpreadSafe, com.example.Shops#names]
+      miss:
+        - [org.codehaus.groovy.runtime.ScriptBytecodeAdapter#compareEqual, com.example.Shops#names]
+
+  - id: compilestatic-script-binding-fallback
+    title: Script variables looked up by name
+    tags: [groovy, jvm]
+    when:
+      frame: { class: [groovy.lang.Script, groovy.lang.Binding], method: [getProperty, setProperty, getVariable, setVariable] }
+    why: Variables of a script live in a map and are looked up by name on each use, also in code with @CompileStatic.
+    fix:
+      developer: Copy them into typed local variables or fields once, or move the busy code into a class.
+    source: https://docs.groovy-lang.org/latest/html/documentation/#_script_class
+    checked: 2026-12-30
+    examples:
+      match:
+        - [groovy.lang.Binding#getVariable, groovy.lang.Script#getProperty, com.example.script1#run]
+      miss:
+        - [groovy.lang.Script#run, com.example.Scripts#start]
+
+  # ---- numbers ----
+  - id: bigdecimal-divide
+    title: Whole numbers divided with /
+    tags: [groovy]
+    when:
+      frame: { class: org.codehaus.groovy.runtime.typehandling.BigDecimalMath, method: divideImpl }
+    why: In Groovy, / on whole numbers gives an exact BigDecimal, which is far slower than normal division. A result such as 1/3 even throws an exception inside.
+    fix:
+      developer: Use a.intdiv(b) for whole numbers, or make one side a double.
+    source: https://docs.groovy-lang.org/latest/html/documentation/#integer_division
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.math.BigDecimal#divide, org.codehaus.groovy.runtime.typehandling.BigDecimalMath#divideImpl, com.example.Prices#half]
+      miss:
+        - [java.math.BigDecimal#divide, com.example.Money#split]
+
+  - id: groovy-number-iteration-boxing
+    title: Counting loops with times, upto or ranges
+    tags: [groovy, jvm]
+    when:
+      frame:
+        any:
+          - { class: [groovy.lang.IntRange$IntRangeIterator, groovy.lang.NumberRange$StepIterator], method: next }
+          - { class: org.codehaus.groovy.runtime.DefaultGroovyMethods, method: [times, upto, downto, step] }
+      maxDepth: 4
+    why: Every number of the loop becomes an object, and times, upto and downto also call a closure for each one.
+    fix:
+      developer: "Write a plain loop: for (int i = 0; i < count; i++)."
+    scan:
+      match: [".times {", ".upto(", ".downto("]
+      examples:
+        match: ["9.times { slot -> menu.clear(slot) }"]
+        miss: ["for (int slot = 0; slot < 9; slot++) {"]
+    source: https://docs.groovy-lang.org/latest/html/groovy-jdk/java/lang/Number.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [groovy.lang.Closure#call, org.codehaus.groovy.runtime.DefaultGroovyMethods#times, com.example.Menu#clear]
+      miss:
+        - [groovy.lang.IntRange#size, com.example.Menu#clear]
+
+  # ---- text ----
+  - id: gstring-render-hot-path
+    title: Text with $ values built over and over
+    tags: [groovy, jvm]
+    when:
+      frame:
+        any:
+          - { class: [groovy.lang.GString, org.codehaus.groovy.runtime.GStringImpl], method: [toString, writeTo, calcInitialCapacity] }
+          - { class: org.codehaus.groovy.runtime.GStringUtil, method: [writeToImpl, calcInitialCapacityImpl] }
+    why: Text such as "$a/$b" is put together again each time it is used, not once when it is created.
+    fix:
+      developer: "Store it in a String variable once: String key = \"$a/$b\". On busy paths join the parts with +."
+    source: https://docs.groovy-lang.org/latest/html/documentation/#_string_interpolation
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.GStringUtil#writeToImpl, groovy.lang.GString#toString, com.example.Board#line]
+      miss:
+        - [groovy.lang.GString#getValueCount, com.example.Board#line]
+
+  - id: gstring-string-method-forwarding
+    title: Text method called on a value with $
+    tags: [groovy, jvm]
+    when:
+      frame: { class: groovy.lang.GString, method: invokeMethod }
+    why: Text with $ values is not a real String. Groovy first fails to find the method, then builds the text and tries again.
+    fix:
+      developer: Store it in a String variable first, and use String instead of def for parameters and fields.
+    scan:
+      match: ['"*$*".substring(', '"*$*".split(', '"*$*".replace(', '"*$*".trim(', '"*$*".toLowerCase(', '"*$*".toUpperCase(', '"*$*".startsWith(', '"*$*".endsWith(', '"*$*".contains(', '"*$*".indexOf(']
+      examples:
+        match: ['def key = "$world/$name".toLowerCase()']
+        miss: ['def key = "spawn".toLowerCase()']
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/groovy/lang/GString.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [groovy.lang.GString#toString, groovy.lang.GString#invokeMethod, com.example.Keys#of]
+      miss:
+        - [java.lang.String#toLowerCase, com.example.Keys#of]
+
+  - id: gstring-collection-interpolation
+    title: Whole list or map written into text
+    tags: [groovy, jvm]
+    when:
+      frame: { class: org.codehaus.groovy.runtime.FormatHelper, method: [write, append, toString, format, formatCollection, formatMap, toListString, toMapString, toArrayString] }
+    why: Putting a list or map into text writes out every entry in it.
+    fix:
+      developer: Write only what is needed, such as the size. Do not build log text that is not shown.
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/org/codehaus/groovy/runtime/FormatHelper.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.FormatHelper#formatCollection, org.codehaus.groovy.runtime.FormatHelper#write, com.example.Log#shops]
+      miss:
+        - [java.util.AbstractCollection#toString, com.example.Log#shops]
+
+  # ---- types ----
+  - id: groovy-truth-asboolean
+    title: Groovy deciding whether something counts as true
+    tags: [groovy, jvm]
+    when:
+      frame: { class: org.codehaus.groovy.runtime.typehandling.DefaultTypeTransformation, method: [castToBoolean, booleanUnbox] }
+    why: For if (list) or if (text), Groovy has to look up how that type answers the question, unless it is already true, false or null.
+    fix:
+      developer: "Write the check out: if (!list.isEmpty()) or if (shop != null)."
+    source: https://docs.groovy-lang.org/latest/html/documentation/#the-groovy-truth
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.InvokerHelper#invokeMethod, org.codehaus.groovy.runtime.typehandling.DefaultTypeTransformation#castToBoolean, com.example.Shops#tick]
+      miss:
+        - [org.codehaus.groovy.runtime.typehandling.DefaultTypeTransformation#compareEqual, com.example.Shops#tick]
+
+  - id: groovy-cast-to-type
+    title: Values converted with as
+    tags: [groovy, jvm]
+    when:
+      frame:
+        any:
+          - { class: org.codehaus.groovy.runtime.typehandling.DefaultTypeTransformation, method: [castToType, continueCastOnCollection, continueCastOnNumber, continueCastOnSAM, asCollection, castToNumber, primitiveArrayBox] }
+          - { class: org.codehaus.groovy.runtime.ScriptBytecodeAdapter, method: [castToType, asType] }
+          - { class: org.codehaus.groovy.runtime.typehandling.GroovyCastException, method: <init> }
+    why: Converting with as tries many possible conversions one after another. Converting a list copies all of it.
+    fix:
+      developer: "When you know the type, use a normal cast or a typed variable: Shop shop = (Shop) value. Keep as for real conversions, outside loops."
+    source: https://docs.groovy-lang.org/latest/html/documentation/#_coercion_operator
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.typehandling.DefaultTypeTransformation#castToType, org.codehaus.groovy.runtime.ScriptBytecodeAdapter#asType, com.example.Shops#read]
+      miss:
+        - [org.codehaus.groovy.runtime.ScriptBytecodeAdapter#compareEqual, com.example.Shops#read]
+
+  - id: groovy-switch-iscase-dispatch
+    title: Switch that asks every case in turn
+    tags: [groovy, jvm]
+    when:
+      frame:
+        any:
+          - { class: org.codehaus.groovy.runtime.ScriptBytecodeAdapter, method: [isCase, isNotCase] }
+          - { class: org.codehaus.groovy.runtime.DefaultGroovyMethods, method: isCase }
+    why: A switch over classes, ranges, lists or patterns checks its cases one by one until one fits.
+    fix:
+      developer: Switch on a String, number or enum, or look the answer up in a map. Otherwise put the most common case first.
+    source: https://docs.groovy-lang.org/latest/html/documentation/#_switch_case
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.DefaultGroovyMethods#isCase, org.codehaus.groovy.runtime.ScriptBytecodeAdapter#isCase, com.example.Menu#click]
+      miss:
+        - [java.lang.String#equals, com.example.Menu#click]
+
+  # ---- lists and maps ----
+  - id: dgm-sum-metaclass-dispatch
+    title: Numbers added up with sum()
+    tags: [groovy, jvm]
+    when:
+      frame: { class: org.codehaus.groovy.runtime.DefaultGroovyMethods, method: sum }
+    why: For every entry, sum() looks up how to add it, and stores the result as an object. @CompileStatic does not change that.
+    fix:
+      developer: "Add the numbers in a typed loop: long total = 0; for (Shop shop : shops) total += shop.sales."
+    scan:
+      match: [".sum()"]
+      examples:
+        match: ["int total = prices.sum()"]
+        miss: ["int total = summary.total()"]
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/org/codehaus/groovy/runtime/DefaultGroovyMethods.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [groovy.lang.MetaClassImpl#invokeMethod, org.codehaus.groovy.runtime.DefaultGroovyMethods#sum, com.example.Prices#total]
+      miss:
+        - [org.codehaus.groovy.runtime.DefaultGroovyMethods#max, com.example.Prices#highest]
+
+  - id: dgm-unique-quadratic
+    title: Duplicates removed with unique()
+    tags: [groovy, jvm]
+    when:
+      frame: { class: org.codehaus.groovy.runtime.DefaultGroovyMethods, method: [unique, uniqueItems, coercedEquals] }
+    why: unique() compares every entry with all entries kept so far, so twice as many entries take four times as long.
+    fix:
+      developer: "Use a set, which finds duplicates at once: new ArrayList<>(new LinkedHashSet<>(list))."
+    scan:
+      match: [".unique()", ".toUnique()"]
+      examples:
+        match: ["def owners = shops.collect { it.owner }.unique()"]
+        miss: ["def owners = new LinkedHashSet<>(names)"]
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/org/codehaus/groovy/runtime/DefaultGroovyMethods.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.DefaultGroovyMethods#coercedEquals, org.codehaus.groovy.runtime.DefaultGroovyMethods#unique, com.example.Shops#owners]
+      miss:
+        - [java.util.LinkedHashSet#add, com.example.Shops#owners]
+
+  - id: groovy-sort-closure-comparator
+    title: Sorting with a closure
+    tags: [groovy, jvm]
+    when:
+      frame: { class: [groovy.util.OrderBy, groovy.util.ClosureComparator, org.codehaus.groovy.runtime.NumberAwareComparator], method: compare }
+    why: The closure runs for every comparison, and one with a single parameter runs twice.
+    fix:
+      developer: "Use a typed comparator: list.sort(Comparator.comparingLong(Shop::getSales))."
+    scan:
+      match: [".sort {", ".toSorted {", ".max {", ".min {", ".sort({"]
+      examples:
+        match: ["shops.sort { it.sales }"]
+        miss: ["shops.sort(Comparator.comparingLong(Shop::getSales))"]
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/groovy/util/OrderBy.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [groovy.lang.Closure#call, groovy.util.OrderBy#compare, java.util.TimSort#sort, com.example.Top#update]
+      miss:
+        - [com.example.Top$ByKills#compare, java.util.TimSort#sort, com.example.Top#update]
+
+  - id: dgm-collectentries-inject-boxing
+    title: collectEntries and inject on a busy path
+    tags: [groovy, jvm]
+    when:
+      frame: { class: org.codehaus.groovy.runtime.DefaultGroovyMethods, method: [collectEntries, inject, addEntry, callClosureForMapEntry] }
+      maxDepth: 5
+    why: Both call a closure through Groovy's runtime for each entry, and collectEntries also creates a list or pair every time.
+    fix:
+      developer: Fill the map or add the numbers up in a typed loop.
+    scan:
+      match: [".collectEntries {", ".collectEntries(", ".inject("]
+      examples:
+        match: ["def byId = shops.collectEntries { [it.id, it] }"]
+        miss: ["byId.put(shop.id, shop)"]
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/org/codehaus/groovy/runtime/DefaultGroovyMethods.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.DefaultGroovyMethods#addEntry, org.codehaus.groovy.runtime.DefaultGroovyMethods#collectEntries, com.example.Shops#byId]
+      miss:
+        - [java.util.HashMap#put, com.example.Shops#byId]
+
+  - id: map-with-default-lookup
+    title: Map made with withDefault
+    tags: [groovy, jvm]
+    when:
+      frame: { class: groovy.lang.MapWithDefault, method: [get, getDefaultValue] }
+      maxDepth: 4
+    why: Every read searches the map twice, and a missing entry calls a closure and searches it again.
+    fix:
+      developer: Use a normal map with computeIfAbsent, or getOrDefault when you only read.
+    scan:
+      match: [".withDefault {"]
+      examples:
+        match: ["def visits = [:].withDefault { 0 }"]
+        miss: ["visits.computeIfAbsent(id, key -> new Visits())"]
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/groovy/lang/MapWithDefault.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.HashMap#containsKey, groovy.lang.MapWithDefault#get, com.example.Visits#of]
+      miss:
+        - [groovy.lang.MapWithDefault#size, com.example.Visits#count]
+
+  # ---- closures ----
+  - id: closure-call-metaclass-dispatch
+    title: Calling closures on a busy path
+    tags: [groovy, jvm]
+    when:
+      frame:
+        any:
+          - { class: groovy.lang.Closure, method: call }
+          - { class: org.codehaus.groovy.runtime.metaclass.ClosureMetaClass, method: [invokeMethod, pickClosureMethod] }
+      maxDepth: 4
+    why: Groovy searches for the code of a closure on each call instead of calling it directly.
+    fix:
+      developer: Use a Java interface such as Predicate or Function, or a normal method. If it stays a closure, give its parameters types.
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/groovy/lang/Closure.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.metaclass.ClosureMetaClass#invokeMethod, groovy.lang.Closure#call, com.example.Jobs#run]
+      miss:
+        - [groovy.lang.Closure#getDelegate, com.example.Jobs#run]
+
+  - id: closure-delegate-property-resolution
+    title: Names inside a closure looked up in the wrong place first
+    tags: [groovy, jvm]
+    when:
+      frame: { class: groovy.lang.Closure, method: [getProperty, setProperty, getPropertyOwnerFirst, getPropertyDelegateFirst, getPropertyTryThese, setPropertyTryThese] }
+    why: A name used in a closure is first looked up in the code around it. If it is not there, Groovy throws and catches an exception before it tries the delegate.
+    fix:
+      developer: Set resolveStrategy to Closure.DELEGATE_FIRST, or write the object out, such as it.price instead of price.
+    source: https://docs.groovy-lang.org/latest/html/documentation/#_delegation_strategy_2
+    checked: 2026-12-30
+    examples:
+      match:
+        - [groovy.lang.Closure#getPropertyTryThese, groovy.lang.Closure#getProperty, com.example.Menu$_build_closure1#doCall]
+      miss:
+        - [groovy.lang.Closure#getOwner, com.example.Menu#build]
+
+  - id: closure-memoize-key-allocation
+    title: Remembering results with memoize()
+    tags: [groovy, jvm]
+    when:
+      frame:
+        any:
+          - { class: org.codehaus.groovy.runtime.memoize.Memoize, method: generateKey }
+          - { class: [org.codehaus.groovy.runtime.memoize.Memoize$MemoizeFunction, org.codehaus.groovy.runtime.memoize.Memoize$SoftReferenceMemoizeFunction], method: [call, doCall] }
+      maxDepth: 4
+    why: Each call first builds a key from all arguments to see whether the result is known. For quick work that takes longer than doing it again.
+    fix:
+      developer: Use memoize() only for slow work that repeats often. Otherwise keep results in your own map.
+    source: https://github.com/apache/groovy/blob/GROOVY_4_0_28/src/main/java/org/codehaus/groovy/runtime/memoize/Memoize.java
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.memoize.Memoize#generateKey, org.codehaus.groovy.runtime.memoize.Memoize$MemoizeFunction#call, com.example.Prices#of]
+      miss:
+        - [com.example.Prices#of, com.example.Shop#open]
+
+  - id: closure-curry-arg-copy
+    title: Closures made with curry()
+    tags: [groovy, jvm]
+    when:
+      frame: { class: org.codehaus.groovy.runtime.CurriedClosure, method: getUncurriedArguments }
+      maxDepth: 2
+    why: Every call copies the stored and the new arguments into a new list.
+    fix:
+      developer: Use the values directly inside a closure, or a small class that holds them.
+    scan:
+      match: [".curry(", ".rcurry(", ".ncurry("]
+      examples:
+        match: ["def open = openShop.curry(player)"]
+        miss: ["def open = { openShop(player) }"]
+    source: https://docs.groovy-lang.org/latest/html/documentation/#_currying
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.runtime.CurriedClosure#getUncurriedArguments, groovy.lang.Closure#call, com.example.Jobs#run]
+      miss:
+        - [groovy.lang.Closure#call, com.example.Jobs#run]
+
+  # ---- scripts ----
+  - id: groovy-recompile
+    title: Scripts compiled while the server runs
+    tags: [groovy, jvm]
+    when:
+      frame:
+        any:
+          - { class: groovy.lang.GroovyClassLoader, method: parseClass }
+          - { class: org.codehaus.groovy.control.CompilationUnit }
+    why: Turning a script into code is slow and loads new classes each time. It is normal when scripts load, but not all the time.
+    fix:
+      owner: Turn off automatic reloading of scripts on a live server, and look for a script that is started again and again.
+      developer: Keep the compiled class and reuse it instead of reading the same script again.
+    source: https://docs.groovy-lang.org/latest/html/gapi/groovy/lang/GroovyClassLoader.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [org.codehaus.groovy.control.CompilationUnit#compile, groovy.lang.GroovyClassLoader#parseClass, com.example.Scripts#load]
+      miss:
+        - [groovy.lang.GroovyClassLoader#loadClass, com.example.Scripts#load]

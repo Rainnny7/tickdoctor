@@ -5,10 +5,11 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { Environment } from '../runtime/environment.ts';
+import type { Environment, GcStats } from '../runtime/environment.ts';
 import { isGameClient } from '../classify/threads.ts';
 import type { Model } from '../format/types.ts';
 import { sparkCommand } from './capture.ts';
+import { findStall, type Stall } from './stall.ts';
 import type { MachineCause, Verdict } from './types.ts';
 
 /** Mean pause that costs several ticks at once. */
@@ -21,6 +22,13 @@ const PAUSED_SHARE = 0.05;
 const HEAP_FULL = 0.8;
 /** Growth of what survives, as part of the heap, that is worth a warning. */
 const HEAP_RISE = 0.15;
+/** Memory left on the machine: below this part of it, and below this much, it is short. */
+const MEMORY_LEFT = 0.2;
+const MEMORY_LEFT_BYTES = 2 * 1024 ** 3;
+/** Memory moved to disk, as part of the machine's memory, that shows it really ran out. */
+const SWAPPED = 0.1;
+/** An average collection this long next to a freeze could have been the freeze. */
+const COULD_BE_FREEZE = 0.3;
 const CPU_BUSY = 0.85;
 const FEW_CORES = 4;
 const FEW_CORES_BUSY = 0.7;
@@ -60,6 +68,75 @@ function fullAfterCollection(model: Model, environment: Environment): { used: nu
     return lows.length >= 3 ? { used: [...lows].sort((a, b) => a - b)[lows.length >> 1]!, max: heapMax } : null;
 }
 
+/**
+ * Whether the machine ran out of memory. Judged on Linux only, where spark counts
+ * as used what the system cannot free, so its cache is no false alarm. Windows
+ * reports its swap including the memory itself, and macOS always looks full.
+ */
+function memoryShortage(model: Model): { title: string } | null {
+    const system = model.metadata.system_statistics;
+    const { physical, swap } = system?.memory ?? {};
+    const total = physical?.total ?? 0;
+    const used = physical?.used ?? 0;
+    const swapped = swap?.used ?? 0;
+    if (!system?.os?.name || /windows|mac ?os|darwin|bsd/i.test(system.os.name) || total <= 0 || used <= 0 || swapped < total * SWAPPED) {
+        return null;
+    }
+    if (swapped >= total) {
+        return { title: `The machine is short of memory: it moved ${gigabytes(swapped)} to disk, more than the ${gigabytes(total)} it has` };
+    }
+    return total - used < Math.min(total * MEMORY_LEFT, MEMORY_LEFT_BYTES)
+        ? { title: `The machine is short of memory: ${gigabytes(used)} of ${gigabytes(total)} are in use, and ${gigabytes(swapped)} more were moved to disk` }
+        : null;
+}
+
+/** What the collections in the report say about a freeze without samples. */
+function matchCollections(stall: Stall, pauses: GcStats[]): string {
+    const longest = Math.max(0, ...pauses.map((gc) => Math.max(gc.avgTimeMs, gc.recentAvgTimeMs ?? 0)));
+    if (longest <= 0) {
+        return 'The report lists no memory cleaning by Java to compare it with.';
+    }
+    return longest >= stall.tickMs * COULD_BE_FREEZE
+        ? `Java's own memory cleaning took up to ${Math.round(longest)} ms on average, so it can be part of this.`
+        : `Java's own memory cleaning took at most ${Math.round(longest)} ms on average. It fits only if one was far longer than the rest.`;
+}
+
+/** The entry for all collectors whose stops cost too much, or null. One entry, because the way out is the same. */
+function pauseCause(pauses: GcStats[], host: string, verdict: Verdict): MachineCause | null {
+    const latestOf = (gc: GcStats): number => gc.recentAvgTimeMs ?? gc.avgTimeMs;
+    const shareOf = (gc: GcStats): number => (gc.everyMs ? gc.avgTimeMs / (gc.everyMs + gc.avgTimeMs) : 0);
+    const long = pauses.filter((gc) => gc.generation !== 'old' && latestOf(gc) >= LONG_PAUSE_MS);
+    const frequent = pauses.filter((gc) => !long.includes(gc) && shareOf(gc) >= PAUSED_SHARE);
+    const paused = frequent.reduce((all, gc) => all + shareOf(gc), 0);
+    const often = `Java spent ${percent(paused)} of the time since ${host} started stopped to clean memory`;
+    const alsoRecent = (gc: GcStats): string => (gc.recentAvgTimeMs !== null ? ` During the recording a stop took ${Math.round(gc.recentAvgTimeMs)} ms on average.` : '');
+    const oftenDetail = frequent.map((gc) => `${sinceStart(gc, host)}${alsoRecent(gc)}`).join(' ');
+    if (long.length) {
+        const stops = long.map((gc) => `${Math.round(latestOf(gc))} ms at a time${gc.recentAvgTimeMs !== null ? ' during the recording' : ''}`);
+        const figures = long.map((gc) => (long.length > 1 ? `Those of ${Math.round(latestOf(gc))} ms, ${sinceStart(gc, host).replace('Since', 'since')}` : sinceStart(gc, host)));
+        return {
+            id: 'long-pauses',
+            title: `Java stopped ${host} for ${stops.join(', and for ')} to clean memory`,
+            detail: [`Each such stop is longer than a tick may take.`, ...figures, ...(frequent.length ? [`${often}. ${oftenDetail}`] : [])].join(' '),
+            advice: 'Reduce how much memory is allocated (record with --alloc to see who does), and check that the garbage collector settings suit the heap size.',
+            likelyCause: verdict.level === 'spikes' && long.some((gc) => latestOf(gc) >= verdict.numbers.idealMs),
+        };
+    }
+    return frequent.length ? {
+        id: 'frequent-pauses',
+        title: often,
+        detail: oftenDetail,
+        advice: 'Reduce how much memory is allocated (record with --alloc to see who does), or give Java more heap if the machine has room.',
+        likelyCause: (verdict.level === 'overloaded' || verdict.level === 'spikes') && paused >= 0.15,
+    } : null;
+}
+
+/** How often a collector stopped everything. The count and the interval cover the whole run, so only the average of the whole run goes with them. */
+function sinceStart({ total, everyMs, avgTimeMs }: GcStats, host: string): string {
+    return `Since ${host} started: ${total === 1 ? 'once' : `${total.toLocaleString('en-US')} times`}`
+        + `${everyMs && total > 1 ? `, about every ${interval(everyMs)}` : ''}, ${Math.round(avgTimeMs)} ms${total > 1 ? ' on average' : ''}.`;
+}
+
 /** Everything about the machine and Java that could explain the verdict, likely causes first. */
 export function findMachineCauses(model: Model, environment: Environment | null, verdict: Verdict): MachineCause[] {
     if (!environment) {
@@ -67,44 +144,52 @@ export function findMachineCauses(model: Model, environment: Environment | null,
     }
     const causes: MachineCause[] = [];
     const bad = verdict.level === 'overloaded' || verdict.level === 'spikes';
-    const { idealMs, maxMs } = verdict.numbers;
+    const { maxMs } = verdict.numbers;
     const client = isGameClient(model);
     const host = client ? 'the game' : 'the server';
 
-    for (const collector of environment.gc.filter((gc) => gc.kind === 'pause' && gc.total > 0)) {
-        // the count and the interval cover the whole run, so only the average of the whole run goes with them
-        const { avgTimeMs, recentAvgTimeMs, everyMs } = collector;
-        const latest = recentAvgTimeMs ?? avgTimeMs;
-        const period = recentAvgTimeMs !== null ? ' during the recording' : '';
-        const sinceStart = `Since ${host} started: ${collector.total === 1 ? 'once' : `${collector.total.toLocaleString('en-US')} times`}`
-            + `${everyMs && collector.total > 1 ? `, about every ${interval(everyMs)}` : ''}, ${Math.round(avgTimeMs)} ms${collector.total > 1 ? ' on average' : ''}.`;
-        const pausedShare = everyMs ? avgTimeMs / (everyMs + avgTimeMs) : 0;
+    const pauses = environment.gc.filter((gc) => gc.kind === 'pause' && gc.total > 0);
+
+    const shortage = memoryShortage(model);
+    const stall = findStall(model);
+    if (stall) {
+        const seconds = (milliseconds: number): string => (milliseconds / 1000).toFixed(1);
+        causes.push({
+            id: 'process-stopped',
+            title: `The whole process stood still during the ${Math.round(stall.tickMs)} ms tick${stall.times > 1 ? `, and during ${stall.times - 1} other long one${stall.times > 2 ? 's' : ''}` : ''}`,
+            detail: `The tick thread has no samples for ${seconds(stall.missingMs)} of the ${seconds(stall.windowMs)} seconds around it. Code that works or waits for something would have left some, so no plugin and nothing in the list explains it. ${matchCollections(stall, pauses)}`,
+            advice: shortage
+                ? 'The most likely reason is the shortage of memory described here. A paused virtual machine would look the same.'
+                : 'Check whether the machine ran out of memory at that time, whether its virtual machine was paused or moved (ask the host), and the log of the garbage collector for one very long stop.',
+            likelyCause: bad,
+        });
+    }
+    if (shortage) {
+        causes.push({
+            id: 'memory-short',
+            title: shortage.title,
+            detail: 'Memory on disk must be read back before the code that needs it can go on, and until then everything can stand still. The disk cache of the system is not counted here.',
+            advice: 'Give the machine more memory, stop other programs on it, or give Java less heap if it does not need it all. To see it happen, run "vmstat 1" on the machine during a freeze: si and so are memory moving from and to the disk.',
+            likelyCause: bad && stall !== null,
+        });
+    }
+
+    for (const collector of pauses) {
+        const latest = collector.recentAvgTimeMs ?? collector.avgTimeMs;
         if (collector.generation === 'old' && latest >= LONG_FULL_MS) {
             causes.push({
                 id: 'full-collections',
-                title: `Java stopped everything for ${Math.round(latest)} ms${period} to clean its whole memory`,
-                detail: `${sinceStart} Everything freezes meanwhile, and no method in the list is to blame for it.`,
+                title: `Java stopped everything for ${Math.round(latest)} ms${collector.recentAvgTimeMs !== null ? ' during the recording' : ''} to clean its whole memory`,
+                detail: `${sinceStart(collector, host)} Everything freezes meanwhile, and no method in the list is to blame for it.`,
                 advice: 'Find what fills the memory: record with --alloc, and compare memory use over a few hours. More heap only delays it if something leaks.',
                 // one collection in days does not explain spikes that keep coming
                 likelyCause: verdict.level === 'spikes' && collector.total > 1 && latest >= (maxMs ?? Infinity) * 0.3,
             });
-        } else if (collector.generation !== 'old' && latest >= LONG_PAUSE_MS) {
-            causes.push({
-                id: 'long-pauses',
-                title: `Java stopped ${host} for ${Math.round(latest)} ms at a time${period} to clean memory`,
-                detail: `Each such stop is longer than a tick may take. ${sinceStart}`,
-                advice: 'Reduce how much memory is allocated (record with --alloc to see who does), and check that the garbage collector settings suit the heap size.',
-                likelyCause: verdict.level === 'spikes' && latest >= idealMs,
-            });
-        } else if (pausedShare >= PAUSED_SHARE) {
-            causes.push({
-                id: 'frequent-pauses',
-                title: `Java spent ${percent(pausedShare)} of the time since ${host} started stopped to clean memory`,
-                detail: `${sinceStart}${recentAvgTimeMs !== null ? ` During the recording a stop took ${Math.round(recentAvgTimeMs)} ms on average.` : ''}`,
-                advice: 'Reduce how much memory is allocated (record with --alloc to see who does), or give Java more heap if the machine has room.',
-                likelyCause: bad && pausedShare >= 0.15,
-            });
         }
+    }
+    const paused = pauseCause(pauses.filter((gc) => gc.generation !== 'old' || (gc.recentAvgTimeMs ?? gc.avgTimeMs) < LONG_FULL_MS), host, verdict);
+    if (paused) {
+        causes.push(paused);
     }
 
     const kept = fullAfterCollection(model, environment);

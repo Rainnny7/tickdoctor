@@ -8,7 +8,8 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { Node, ThreadState } from '../../format/types.ts';
+import type { CallTree, SamplerMode, Thread } from '../../format/types.ts';
+import { BLOCKED, IDLE, perFrame, RUNNING, UNCLEAR } from '../../tree/calltree.ts';
 import {
     frameTraits,
     NATIVE_ASLEEP,
@@ -21,11 +22,13 @@ import {
 } from './frames.ts';
 
 /** What a stuck thread was waiting for. */
-export type WaitKind = 'lock' | 'chunk' | 'future' | 'database' | 'network' | 'file' | 'other';
+export const WAIT_KINDS = ['lock', 'chunk', 'future', 'database', 'network', 'file', 'other'] as const;
+export type WaitKind = (typeof WAIT_KINDS)[number];
 
 /** The outcome for one node. `waitFrame` is -1 when running or idle. */
 export interface WaitVerdict {
-    state: ThreadState;
+    /** One of the state numbers in calltree.ts. */
+    state: number;
     waitFrame: number;
     kind: WaitKind | null;
 }
@@ -42,25 +45,32 @@ export interface WaitVerdict {
  */
 type Strength = 'native' | 'bare' | 'pending' | 'socket' | 'quiet' | 'stuck';
 
-const RUNNING: WaitVerdict = { state: 'running', waitFrame: -1, kind: null };
-const IDLE: WaitVerdict = { state: 'idle', waitFrame: -1, kind: null };
+const IS_RUNNING: WaitVerdict = { state: RUNNING, waitFrame: -1, kind: null };
+const IS_IDLE: WaitVerdict = { state: IDLE, waitFrame: -1, kind: null };
 
 const topLevelClass = (className: string): string => {
     const dollar = className.indexOf('$');
     return dollar > 0 ? className.slice(0, dollar) : className;
 };
 
-const traitsAt = (nodes: Node[], index: number): FrameTraits => frameTraits(nodes[index]!.className, nodes[index]!.methodName);
+const traitsOf = perFrame(frameTraits);
+
+/** Looks up the traits of a tree's nodes. */
+function traitsIn(tree: CallTree): (node: number) => FrameTraits {
+    const ofFrame = traitsOf(tree.names);
+    return (node) => ofFrame(tree.frame[node]!);
+}
 
 /**
  * The frame a person would name as the thing waited for: the first one that is
  * not JDK or locking plumbing. For a client library it is the outermost library
  * call, because `executeQuery` means more than the socket read inside the driver.
  */
-export function findWaitSite(nodes: Node[], firstJava: number, kind: WaitKind): number {
+function findWaitSite(tree: CallTree, firstJava: number, kind: WaitKind): number {
+    const traitsAt = traitsIn(tree);
     let site = -1;
-    for (let up = firstJava; up >= 0; up = nodes[up]!.parent) {
-        const traits = traitsAt(nodes, up);
+    for (let up = firstJava; up >= 0; up = tree.parent[up]!) {
+        const traits = traitsAt(up);
         if (traits.native || traits.library) {
             continue;
         }
@@ -75,47 +85,50 @@ export function findWaitSite(nodes: Node[], firstJava: number, kind: WaitKind): 
 }
 
 /** The innermost Java frame at or above `index`, or -1 on a purely native stack. */
-export function innermostJava(nodes: Node[], index: number): number {
+function innermostJava(tree: CallTree, index: number): number {
+    const traitsAt = traitsIn(tree);
     let up = index;
-    while (up >= 0 && traitsAt(nodes, up).native) {
-        up = nodes[up]!.parent;
+    while (up >= 0 && traitsAt(up).native) {
+        up = tree.parent[up]!;
     }
     return up;
 }
 
-/** Reads one stack. The kind is only known here, because nodes store the state and the frame. */
-export function classifyWait(nodes: Node[], index: number): WaitVerdict {
+/** Reads one stack. */
+function classifyWait(tree: CallTree, index: number): WaitVerdict {
+    const traitsAt = traitsIn(tree);
+    const classAt = (node: number): string => tree.names.classNames[tree.frame[node]!]!;
     let nativeBits = 0;
     let firstJava = index;
     while (firstJava >= 0) {
-        const traits = traitsAt(nodes, firstJava);
+        const traits = traitsAt(firstJava);
         if (!traits.native) {
             break;
         }
         nativeBits |= traits.nativeBits;
-        firstJava = nodes[firstJava]!.parent;
+        firstJava = tree.parent[firstJava]!;
     }
 
     if (firstJava < 0) {
         // the JVM's own threads: compiler, GC and VM threads asleep between jobs
-        return nativeBits & (NATIVE_ASLEEP | NATIVE_UNRESOLVED | NATIVE_PAUSE) ? IDLE : RUNNING;
+        return nativeBits & (NATIVE_ASLEEP | NATIVE_UNRESOLVED | NATIVE_PAUSE) ? IS_IDLE : IS_RUNNING;
     }
 
-    const top = traitsAt(nodes, firstJava);
+    const top = traitsAt(firstJava);
     if (nativeBits === 0 && top.wait === null) {
-        return RUNNING;
+        return IS_RUNNING;
     }
     if (nativeBits & NATIVE_PAUSE) {
-        return IDLE;
+        return IS_IDLE;
     }
 
-    const blocked = (kind: WaitKind): WaitVerdict => ({ state: 'blocked', waitFrame: findWaitSite(nodes, firstJava, kind), kind });
+    const blocked = (kind: WaitKind): WaitVerdict => ({ state: BLOCKED, waitFrame: findWaitSite(tree, firstJava, kind), kind });
 
     let strength: Strength;
     let kind: WaitKind = 'other';
     switch (top.wait) {
         case 'spin':
-            return RUNNING;
+            return IS_RUNNING;
         case 'park':
             strength = 'bare';
             break;
@@ -148,7 +161,7 @@ export function classifyWait(nodes: Node[], index: number): WaitVerdict {
             } else if (nativeBits & NATIVE_ASLEEP || (nativeBits & NATIVE_UNRESOLVED && !top.copiesMemory)) {
                 strength = 'native';
             } else {
-                return RUNNING;
+                return IS_RUNNING;
             }
             break;
     }
@@ -159,15 +172,15 @@ export function classifyWait(nodes: Node[], index: number): WaitVerdict {
 
     /** A thread parked inside its own loop, with nobody's work below it, is waiting for something to do. */
     const inOwnLoop = (): boolean =>
-        firstOwn < 0 || topLevelClass(nodes[firstOwn]!.className) === topLevelClass(nodes[lastOwn]!.className);
-    const unclear = (): WaitVerdict => ({ state: 'unclear', waitFrame: findWaitSite(nodes, firstJava, kind), kind });
+        firstOwn < 0 || topLevelClass(classAt(firstOwn)) === topLevelClass(classAt(lastOwn));
+    const unclear = (): WaitVerdict => ({ state: UNCLEAR, waitFrame: findWaitSite(tree, firstJava, kind), kind });
 
-    for (let up = firstJava; up >= 0; up = nodes[up]!.parent) {
-        const traits = traitsAt(nodes, up);
+    for (let up = firstJava; up >= 0; up = tree.parent[up]!) {
+        const traits = traitsAt(up);
         if (locked) {
             // an idle pool worker briefly queues for the lock of its own task queue
-            if (traits.marker === 'idle' && nodes[up]!.className.startsWith('java.')) {
-                return IDLE;
+            if (traits.marker === 'idle' && classAt(up).startsWith('java.')) {
+                return IS_IDLE;
             }
             if (!traits.library || traits.marker === 'task') {
                 return blocked('lock');
@@ -177,11 +190,11 @@ export function classifyWait(nodes: Node[], index: number): WaitVerdict {
 
         switch (traits.marker) {
             case 'idle':
-                return IDLE;
+                return IS_IDLE;
             case 'nonblocking':
                 // a Java file method is a real file, such as a log written from a network thread
                 if (strength !== 'quiet' && (kind === 'network' || top.wait === null)) {
-                    return RUNNING;
+                    return IS_RUNNING;
                 }
                 break;
             case 'lock':
@@ -223,12 +236,12 @@ export function classifyWait(nodes: Node[], index: number): WaitVerdict {
                 if (strength === 'stuck' || strength === 'pending') {
                     return blocked(kind);
                 }
-                return strength === 'quiet' || firstOwn < 0 ? IDLE : unclear();
+                return strength === 'quiet' || firstOwn < 0 ? IS_IDLE : unclear();
             case 'loop':
                 if (strength === 'native') {
                     return unclear();
                 }
-                return strength === 'bare' || strength === 'quiet' ? IDLE : blocked(kind);
+                return strength === 'bare' || strength === 'quiet' ? IS_IDLE : blocked(kind);
             case null:
                 break;
         }
@@ -247,35 +260,43 @@ export function classifyWait(nodes: Node[], index: number): WaitVerdict {
         return blocked(kind);
     }
     if (strength === 'quiet' || firstOwn < 0) {
-        return IDLE;
+        return IS_IDLE;
     }
-    return strength !== 'pending' && inOwnLoop() ? IDLE : unclear();
+    return strength !== 'pending' && inOwnLoop() ? IS_IDLE : unclear();
 }
 
 /**
- * Sets `state` and `waitFrame` on every node of a thread.
+ * Says what a thread was doing at every node of its tree.
  *
- * Parents must be linked first. A lock-mode report holds nothing but lock waits,
- * already measured as such by the profiler, so every stack in it is blocked. In
- * an allocation report the numbers are bytes, where waiting has no meaning.
+ * A lock-mode report holds nothing but lock waits, already measured as such by
+ * the profiler, so every stack in it is blocked. In an allocation report the
+ * numbers are bytes, where waiting has no meaning.
  */
-export function classifyThread(nodes: Node[], mode: string): void {
+export function classifyThread(tree: CallTree, mode: SamplerMode): Pick<Thread, 'state' | 'waitFrame' | 'waitKind'> {
+    const state = new Uint8Array(tree.count);
+    const waitFrame = new Int32Array(tree.count).fill(-1);
+    const waitKind = new Uint8Array(tree.count);
+    const result = { state, waitFrame, waitKind };
     if (mode === 'ALLOCATION') {
-        return;
+        return result;
     }
-    for (let i = 0; i < nodes.length; i++) {
-        const node = nodes[i]!;
+    const traitsAt = traitsIn(tree);
+    for (let node = 0; node < tree.count; node++) {
+        const traits = traitsAt(node);
+        const waits = traits.native || traits.wait !== null;
+        if (!waits && mode !== 'LOCK') {
+            continue;
+        }
+        const verdict = waits ? classifyWait(tree, node) : IS_RUNNING;
         if (mode === 'LOCK') {
-            node.state = 'blocked';
-            node.waitFrame = findWaitSite(nodes, Math.max(innermostJava(nodes, i), 0), 'lock');
-            continue;
+            state[node] = BLOCKED;
+            waitFrame[node] = findWaitSite(tree, Math.max(innermostJava(tree, node), 0), 'lock');
+        } else {
+            state[node] = verdict.state;
+            waitFrame[node] = verdict.waitFrame;
         }
-        const traits = frameTraits(node.className, node.methodName);
-        if (!traits.native && traits.wait === null) {
-            continue;
-        }
-        const verdict = classifyWait(nodes, i);
-        node.state = verdict.state;
-        node.waitFrame = verdict.waitFrame;
+        // only a lock-mode report marks frames blocked that show no wait of their own
+        waitKind[node] = WAIT_KINDS.indexOf(verdict.kind ?? 'lock');
     }
+    return result;
 }

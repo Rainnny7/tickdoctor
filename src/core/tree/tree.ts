@@ -1,116 +1,66 @@
-import type { Frame, Model, Node, RawThreadNode, SamplerData, Thread } from '../format/types.ts';
+/**
+ * Builds the model every analysis reads: the chosen threads, what each was doing,
+ * and the time of every method summed over all of them.
+ *
+ * @author Braydon (Rainnny)
+ */
+import type { Frame, Model, SamplerData, Thread } from '../format/types.ts';
 import { classifyThread } from '../classify/waits/classify.ts';
+import { addSelf, frameKey, IDLE } from './calltree.ts';
+
+function addInto(target: Float64Array, source: Float64Array): void {
+    for (let i = 0; i < target.length; i++) {
+        target[i]! += source[i]!;
+    }
+}
+
+const sum = (values: Float64Array): number => values.reduce((total, value) => total + value, 0);
 
 /**
- * Rebuilds spark's flattened call tree and computes per-window self time.
+ * Sums self time per method across every call path and thread.
  *
- * Wire format, confirmed against AbstractNodeExporter.java: ThreadNode.children
- * is a FLAT POOL of every StackTraceNode in the thread. ThreadNode.children_refs
- * index that pool for the thread's direct children; each pooled node's own
- * children_refs index the same pool. StackTraceNode.children is reserved/unused.
- * IndexedListBuilder appends without deduping, so every node has exactly one
- * parent and the walk below cannot double-count.
- *
- * times[i] pairs positionally with SamplerData.time_windows[i]. ProtoTimeEncoder
- * emits a full-length array, zero-filled for windows the node was absent from.
+ * Self time is the safe thing to aggregate this way; inclusive time would
+ * double-count under recursion.
+ * Idle nodes are left out so the frame table sums to active time. One frame key
+ * can be both: libc read is a stall under a region file and idle under the
+ * console, and only the console nodes drop. Blocked time stays, on the native
+ * leaf it was sampled at; blame.ts moves it to the method that waited.
  */
-
-const zeros = (n: number) => new Float64Array(n);
-
-function addInto(target: Float64Array, src: ArrayLike<number> | undefined): Float64Array {
-    if (!src) return target;
-    for (let i = 0; i < target.length; i++) target[i]! += src[i] ?? 0;
-    return target;
-}
-
-/**
- * JVM hidden classes carry a per-definition address suffix. Paper generates
- * event executors this way since 1.21.4, so `MethodHandleEventExecutorTemplate`
- * appears with a DIFFERENT address per registered listener and per restart.
- * Aggregating on the raw name shatters one logical frame into hundreds: 961
- * classes read as 2,345 on one report. Lambdas have the same problem.
- *
- * The JVM writes `Foo/0x00007f2a1c3d4e50`. async-profiler reports have
- * `Foo.0x...`, because spark turns every slash in a class name into a dot. No
- * package segment can start with a digit, so the dot form is just as certain.
- */
-const HIDDEN_CLASS = /[./+]0x[0-9a-f]+/gi;
-/** `$$Lambda`, then a counter, then on Java 8 a decimal id where newer JVMs put the address. */
-const LAMBDA_SUFFIX = /\$\$Lambda(\$\d+)?([./]\d+)?/g;
-
-/** The class name without the parts the JVM makes up per run. */
-export function canonicalClass(className: string): string {
-    if (!className.includes('0x') && !className.includes('$$Lambda')) {
-        return className;
-    }
-    // `$$` in a replacement string prints one dollar, hence four
-    return className.replace(HIDDEN_CLASS, '').replace(LAMBDA_SUFFIX, '$$$$Lambda');
-}
-
-export function frameKey(className: string, methodName: string): string {
-    return `${canonicalClass(className)}#${methodName}`;
-}
-
-function walkThread(thread: RawThreadNode, windowCount: number, mode: string): Thread {
-    const pool = thread.children ?? [];
-    const nodes: Node[] = pool.map((n) => ({
-        className: canonicalClass(n.class_name ?? ''),
-        methodName: n.method_name ?? '',
-        lineNumber: n.line_number ?? 0,
-        parentLineNumber: n.parent_line_number ?? 0,
-        methodDesc: n.method_desc ?? '',
-        times: Float64Array.from(n.times ?? []),
-        childrenRefs: n.children_refs ?? [],
-        selfTimes: zeros(windowCount),
-        parent: -1,
-        depth: 0,
-        state: 'running',
-        waitFrame: -1,
-    }));
-
-    // Link parents and depth with an explicit stack. A 1-hour profile nests
-    // deep enough that recursion risks blowing the JS stack.
-    const roots = thread.children_refs ?? [];
-    const stack: Array<{ ref: number; depth: number; parent: number }> = roots.map((ref) => ({
-        ref,
-        depth: 0,
-        parent: -1,
-    }));
-    while (stack.length) {
-        const item = stack.pop()!;
-        const node = nodes[item.ref];
-        if (!node) continue;
-        node.depth = item.depth;
-        node.parent = item.parent;
-        for (const child of node.childrenRefs) {
-            stack.push({ ref: child, depth: item.depth + 1, parent: item.ref });
+function sumFrames(threads: Thread[], windowCount: number): Map<string, Frame> {
+    const frames = new Map<string, Frame>();
+    const byNumber: Frame[] = [];
+    for (const thread of threads) {
+        for (let node = 0; node < thread.count; node++) {
+            if (thread.state[node] === IDLE) {
+                continue;
+            }
+            const number = thread.frame[node]!;
+            let frame = byNumber[number];
+            if (!frame) {
+                const key = frameKey(thread.names, number);
+                frame = frames.get(key) ?? {
+                    key,
+                    className: thread.names.classNames[number]!,
+                    methodName: thread.names.methodNames[number]!,
+                    lines: new Set<number>(),
+                    selfByWindow: new Float64Array(windowCount),
+                    selfTotal: 0,
+                    threads: new Set<string>(),
+                };
+                frames.set(key, frame);
+                byNumber[number] = frame;
+            }
+            addSelf(frame.selfByWindow, thread, node);
+            if (thread.line[node]) {
+                frame.lines.add(thread.line[node]!);
+            }
+            frame.threads.add(thread.name);
         }
     }
-
-    // self time = own time minus whatever is attributed to children
-    for (const node of nodes) {
-        const self = zeros(windowCount);
-        addInto(self, node.times);
-        for (const ref of node.childrenRefs) {
-            const child = nodes[ref];
-            if (!child) continue;
-            for (let i = 0; i < self.length; i++) self[i]! -= child.times[i] ?? 0;
-        }
-        // clamp tiny negatives from spark's own rounding
-        for (let i = 0; i < self.length; i++) if (self[i]! < 0) self[i] = 0;
-        node.selfTimes = self;
+    for (const frame of frames.values()) {
+        frame.selfTotal = sum(frame.selfByWindow);
     }
-
-    // after parent linking, because a wait is explained by the frames above it
-    classifyThread(nodes, mode);
-
-    const totalByWindow = addInto(zeros(windowCount), Float64Array.from(thread.times ?? []));
-    // older data can omit the thread's own times, so fall back to summing roots
-    if (totalByWindow.every((v) => v === 0)) {
-        for (const ref of roots) addInto(totalByWindow, nodes[ref]?.times);
-    }
-
-    return { name: thread.name ?? '(unnamed)', totalByWindow, nodes, roots };
+    return frames;
 }
 
 /**
@@ -124,71 +74,24 @@ export function buildModel(data: SamplerData, opts: { threadFilter?: (name: stri
     const windowCount = windows.length;
     const mode = data.metadata?.sampler_mode ?? 'EXECUTION';
     const threads = (data.threads ?? [])
-        .filter((t) => (opts.threadFilter ? opts.threadFilter(t.name ?? '') : true))
-        .map((t) => walkThread(t, windowCount, mode));
+        .filter((tree) => (opts.threadFilter ? opts.threadFilter(tree.name) : true))
+        .map((tree): Thread => ({ ...tree, ...classifyThread(tree, mode) }));
 
-    // Aggregate self time per unique frame across every call path and thread.
-    // Self time is the safe thing to aggregate this way; inclusive time would
-    // double-count under recursion.
-    // Idle nodes are left out so the frame table sums to active time. One frame key
-    // can be both: libc read is a stall under a region file and idle under the
-    // console, and only the console nodes drop. Blocked time stays, on the native
-    // leaf it was sampled at; blame.ts moves it to the method that waited.
-    const frames = new Map<string, Frame>();
+    const totalByWindow = new Float64Array(windowCount);
     for (const thread of threads) {
-        for (const node of thread.nodes) {
-            if (node.state === 'idle') continue;
-            const key = frameKey(node.className, node.methodName);
-            let f = frames.get(key);
-            if (!f) {
-                f = {
-                    key,
-                    className: node.className,
-                    methodName: node.methodName,
-                    lines: new Set<number>(),
-                    selfByWindow: zeros(windowCount),
-                    selfTotal: 0,
-                    threads: new Set<string>(),
-                };
-                frames.set(key, f);
-            }
-            addInto(f.selfByWindow, node.selfTimes);
-            if (node.lineNumber) f.lines.add(node.lineNumber);
-            f.threads.add(thread.name);
-        }
+        addInto(totalByWindow, thread.totalByWindow);
     }
-
-    for (const f of frames.values()) {
-        f.selfTotal = f.selfByWindow.reduce((a, b) => a + b, 0);
-    }
-
-    const totalByWindow = zeros(windowCount);
-    for (const t of threads) addInto(totalByWindow, t.totalByWindow);
 
     return {
         windows,
         windowCount,
         threads,
-        frames,
+        frames: sumFrames(threads, windowCount),
         totalByWindow,
-        total: totalByWindow.reduce((a, b) => a + b, 0),
+        total: sum(totalByWindow),
         mode,
         metadata: data.metadata ?? {},
         windowStats: data.time_window_statistics ?? {},
         classSources: data.class_sources ?? {},
     };
-}
-
-/** Walk from a node up to the thread root, innermost first. */
-export function stackOf(thread: Thread, index: number): Node[] {
-    const out: Node[] = [];
-    let i = index;
-    let guard = 0;
-    while (i >= 0 && guard++ < 1024) {
-        const n = thread.nodes[i];
-        if (!n) break;
-        out.push(n);
-        i = n.parent;
-    }
-    return out;
 }

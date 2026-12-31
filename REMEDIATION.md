@@ -228,8 +228,8 @@ Fires: `lock-contention`, `atomic-contention`, `shared-random-contention`.
 
 Contention is *shared mutable state*. `ObjectMonitor::enter_internal` (`EnterI`
 before JDK 24) is the inflated-monitor slow path, a `synchronized` block that is
-genuinely fought over. `Unsafe#getAndAddLong` / `Striped64#longAccumulate` is a
-CAS spin on one cache line. On a regionised server the real damage is that a
+genuinely fought over. `Unsafe#getAndAddLong` / `Striped64#longAccumulate` hot
+means cores passing one cache line back and forth. On a regionised server the real damage is that a
 shared lock **serialises regions that should run in parallel**, so you lose the
 whole point of Folia.
 
@@ -415,11 +415,13 @@ drain that faster I/O won't help.
 The sections above are pure JVM and fire anywhere. The four below are
 **Paper/Folia server** costs: the CPU sinks that dominate a Minecraft tick.
 Their rules already name the right knob; here are the exact config keys, the
-values to start from, and the frame that should drop. Config-file note: modern
-Paper splits config across `server.properties`, `bukkit.yml`, `spigot.yml`, and
-`config/paper-world-defaults.yml` (per-world override in `<world>/paper-world.yml`).
-Keys drift between versions, so grep the file for the leaf name rather than
-trusting a nesting path, and re-profile after each change; one knob at a time.
+values to start from, and the frame that should drop. Config-file note: up to
+Minecraft 26.3, Paper splits config across `server.properties`, `bukkit.yml`,
+`spigot.yml`, and `config/paper-world-defaults.yml` (per-world override in
+`<world>/paper-world.yml`). **From Paper 26.4 the settings of `bukkit.yml` and
+`spigot.yml` shown below live in `config/paper-world-defaults.yml` under other
+names.** [rules/settings.yaml](rules/settings.yaml) lists the file, key and default
+for each version. Re-profile after each change; one knob at a time.
 
 ## Entity population, AI & pathfinding  <a id="entities"></a>
 
@@ -453,26 +455,31 @@ view-distance=8              # chunks SENT to the client: network/chunk cost, no
 ```
 
 ```yaml
-# spigot.yml → world-settings.<world> (or .default), for entity CPU:
+# spigot.yml → world-settings.<world> (or .default), for entity CPU.
+# From Paper 26.4: config/paper-world-defaults.yml, under entities.activation-range,
+# entities.behavior.merge-radius and entities.spawning.
 entity-activation-range:
   animals: 16                # mobs beyond this range from a player tick minimally
   monsters: 24               # (no AI/pathfinding). Lower = cheaper; too low = mobs
-  raiders: 48                # freeze visibly near players. These are good defaults.
+  raiders: 48                # freeze visibly near players. Paper's defaults are higher.
   misc: 8
   water: 16
   villagers: 16
-  flying-monsters: 48
+  flying-monsters: 32
 merge-radius:
   item: 3.5                  # merge dropped items/xp orbs: fewer entities to tick+track
   exp: 4.0
-mob-spawn-range: 6           # chunks around a player mobs spawn in; pair with sim-distance
+mob-spawn-range: 6           # chunks around a player mobs spawn in (Paper's default is 8, Spigot's
+                             # is 6); keep it at or below simulation-distance
 ticks-per:
-  monster-spawns: 1          # raise to spawn-attempt less often
+  hopper-transfer: 8         # raise to move items less often; slows hoppers and sorters
 ```
 
 ```yaml
 # bukkit.yml → spawn-limits, the hard mob cap (per-player if Paper's
-# per-player-mob-spawns is on, which it is by default):
+# per-player-mob-spawns is on, which it is by default). From Paper 26.4:
+# config/paper-world-defaults.yml → entities.spawning.spawn-limits, with
+# monster, creature, water_creature and ambient as names:
 spawn-limits:
   monsters: 70               # lower to cut the ceiling on how many can exist
   animals: 10
@@ -490,8 +497,7 @@ entities:
                                          # lower `hard` to stop farms hoarding mobs
 tick-rates:
   # villagers are the classic AI sink. Throttle their sensors and behaviors.
-  # (This REPLACED the old `tick-inactive-villagers` boolean; that key is gone
-  #  on modern Paper, so grep for `tick-rates` → `sensor`/`behavior` → `villager`.)
+  # (`tick-inactive-villagers`, next to the activation range, is a separate switch.)
   sensor:
     villager:
       secondarypoisensor: 40
@@ -585,14 +591,14 @@ These are **O(entities × viewers)** or **O(online players)** costs on the main 
 region thread: `ServerEntity#sendChanges` re-tests range and packs metadata per
 tracked entity per viewer; `ServerScoreboard` broadcast loops every online player
 on each mutation; `updateInventory` reserialises every slot. The common bug is
-**writing state that didn't change**, because setting the same metadata value
-still marks it dirty and sends a packet.
+**changing state every tick that nobody needs to see change**. Setting metadata to
+the value it already has sends nothing, but a new text or transform always does.
 
 ### Diagnose
 
 - `ServerEntity#sendChanges` / `SynchedEntityData#packDirty` hot → metadata
-  marked dirty every tick, such as a display entity whose transform or text is
-  reset unconditionally.
+  changing every tick, such as a display entity whose transform or text is
+  rebuilt all the time.
 - `ServerScoreboard#...` / `ServerBossEvent#broadcast` hot → a sidebar or bossbar
   rebuilt per tick, multiplied by online players.
 - `updateInventory` / `broadcastFullState` hot → full menu redraws on a timer.
@@ -600,8 +606,10 @@ still marks it dirty and sends a packet.
 ### Config
 
 ```yaml
-# spigot.yml → world-settings.<world>.entity-tracking-range: how far each
-# entity type is tracked/sent. Lower = fewer viewers per entity = less broadcast:
+# spigot.yml → world-settings.<world>.entity-tracking-range. From Paper 26.4:
+# config/paper-world-defaults.yml → entities.tracking-range, where the keys are
+# player, animal, monster, misc, display and other.
+# How far each entity type is sent. Lower = fewer viewers per entity:
 entity-tracking-range:
   players: 48
   animals: 48
@@ -614,9 +622,9 @@ entity-tracking-range:
 
 ### Code, which is most of the fix here
 
-1. **Only write metadata that changed.** Guard every setter: `if (newValue !=
-   current) set(newValue)`. Setting the same value re-marks it dirty and sends a
-   packet to every viewer, the single most common cause of tracker churn.
+1. **Change metadata less often.** Every value that differs from the last one is
+   packed and sent to every viewer. Round numbers in a text before you set it, and
+   move display entities with interpolation instead of a new position each tick.
 2. **Drop refresh rates.** Scoreboards, action bars and tab lists at 2-4 Hz are
    indistinguishable from 20 Hz. Update only the lines whose value changed, and
    never unregister and re-register an objective or team to force a redraw. Set
@@ -629,8 +637,7 @@ entity-tracking-range:
 
 ### Verify
 
-- `sendChanges`/`packDirty`/`broadcastAll` shares drop after the changed-only
-  guards go in.
+- `sendChanges`/`packDirty`/`broadcastAll` shares drop once less changes per tick.
 - Outbound packet rate (`/spark tps` or a packet meter) falls; the change-guard
   and refresh-rate cuts show up as fewer packets per second, not just less CPU.
 
@@ -638,8 +645,7 @@ entity-tracking-range:
 
 ## Folia region model  <a id="folia"></a>
 
-Fires: `folia-global-tick-bottleneck`, `folia-global-region-scheduler-overuse`
-(and the correctness rules `folia-legacy-scheduler-unsupported`,
+Fires: `folia-global-tick-bottleneck` (and the correctness rules `folia-legacy-scheduler-unsupported`,
 `folia-sync-teleport`, `folia-region-ownership-violation`).
 
 Folia's whole point is that regions tick **in parallel** on separate threads.
@@ -653,8 +659,8 @@ weather. There is no config knob for this; it's purely where you *schedule* work
 ### Diagnose
 
 - `RegionizedServer#globalTick` hot → too much work in the global region.
-- Scan finds `getGlobalRegionScheduler().run(...)` for per-entity or per-location
-  work → the source of it.
+- `FoliaGlobalRegionScheduler$GlobalScheduledTask#run` → a plugin task. Search the
+  code for `getGlobalRegionScheduler()` to see what it does.
 - An exception or log call under `TickThread.ensureTickThread` /
   `AsyncCatcher#catchOp` → a correctness violation (cross-region access), not a
   tuning issue. The check on its own is normal: it runs on every guarded call.
@@ -697,4 +703,4 @@ weather. There is no config knob for this; it's purely where you *schedule* work
 | `pathfinder-cost`, `mob-ai-goal-cost`, `nearby-entity-scan` | [Entity population, AI & pathfinding](#entities) |
 | `chunk-serialize-cost` (+ `chunk-load-on-tick`, `region-file-io-sync`) | [Chunk residency & churn](#chunks) |
 | `entity-tracker-broadcast`, `display-packet-churn`, `inventory-full-resend`, `broadcast-all-players` | [Tracker & packet-broadcast churn](#packets) |
-| `folia-global-tick-bottleneck`, `folia-global-region-scheduler-overuse`, `folia-*` | [Folia region model](#folia) |
+| `folia-global-tick-bottleneck`, `folia-*` | [Folia region model](#folia) |

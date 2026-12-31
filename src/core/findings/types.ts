@@ -32,12 +32,28 @@ export interface VerdictNumbers {
     worstWindowMs: number | null;
 }
 
+/** How the slowest ticks are spread over the recording. */
+export interface SpikePattern {
+    /** 'once' is a single freeze, 'repeating' comes back in most minutes. */
+    kind: 'once' | 'sometimes' | 'repeating';
+    /** Minutes with tick times, and how many of them brought a long tick of their own. */
+    minutes: number;
+    slowMinutes: number;
+    /** From how many ms a tick counts as long here. */
+    overMs: number;
+    /** The slowest tick of a typical slow minute. */
+    usualMs: number;
+    worstMs: number;
+}
+
 export interface Verdict {
     level: VerdictLevel;
     headline: string;
     /** The comparisons that led to the level, each with its numbers. */
     reasons: string[];
     numbers: VerdictNumbers;
+    /** Null when no tick was long, or the recording is too short to say how often. */
+    pattern: SpikePattern | null;
     capture: Capture | null;
 }
 
@@ -70,6 +86,7 @@ export type ProblemKind =
     | 'small-plugins'
     | 'server'
     | 'hot-method'
+    | 'shared-method'
     | 'rest';
 
 /** A method or part, with its share of the problem it belongs to. */
@@ -95,6 +112,80 @@ export interface Advice {
     text: string;
     /** Set when the change is felt by players. */
     gameplay: { effect: string; undo: string } | null;
+    /** The file of the rule this comes from when a user added it. Null for advice of spark-reader itself. */
+    from: string | null;
+}
+
+/** The value of a server setting. */
+export type SettingValue = string | number | boolean;
+
+/** One server setting that bears on a problem, as this server has it. */
+export interface SettingAdvice {
+    id: string;
+    name: string;
+    does: string;
+    /**
+     * change           it costs more than the default, which is the suggested value
+     * try              a first step from the default, to be measured. Not a known best value
+     * low              already set to less work than the default
+     * shown            told as it is, without a number to suggest
+     * could-not-check  `reason` says why
+     */
+    status: 'change' | 'try' | 'low' | 'shown' | 'could-not-check';
+    /** The world this value is for. Null for all worlds without one of their own. */
+    world: string | null;
+    /** From the server folder, or from the folder of the world for `paper-world.yml`. Null when it is not known. */
+    file: string | null;
+    key: string | null;
+    now: SettingValue | null;
+    default: SettingValue | null;
+    suggested: SettingValue | null;
+    /** What the suggestion rests on, or why there is none. */
+    reason: string;
+    /** What players notice, and how to go back. */
+    effect: string;
+    undo: string;
+    /** Where the place and the default were read from. */
+    source: string | null;
+}
+
+/** A setting of a server fork whose name fits a problem. Only the name says so. */
+export interface ForkSetting {
+    file: string;
+    key: string;
+    /** Null when the value is text, which stays private. */
+    now: boolean | number | null;
+}
+
+/** What someone who can change the code needs, for a problem that sits in code. */
+export interface DeveloperTask {
+    /** The method to read first. */
+    start: { method: string; percentOfProblem: number; file: string | null; line: number | null } | null;
+    /** Why this pattern is slow, when a rule recognised it. */
+    why: string | null;
+    /** What to change, one step each. */
+    change: string[];
+    /** What must keep working. */
+    keep: string[];
+    /** The file of the rule behind `why` and `change` when a user added it. */
+    from: string | null;
+}
+
+/** How to see whether a fix worked. */
+export interface Check {
+    /** Records again in the way this report was recorded. */
+    command: string;
+    /** What to keep alike, and what the command cannot repeat. */
+    conditions: string[];
+    now: { percent: number; msPerTick: number | null };
+    /** Only a share below this is more than chance. Null when the row is too small or uneven to tell. */
+    clearlyBelowPercent: number | null;
+    /** What the row would come to when one named thing is fixed, with everything else unchanged. Never a promise. */
+    expected: { percent: number; msPerTick: number | null; when: string } | null;
+    /** For recordings of slow ticks only: how many there were per 10 minutes, and what would be clearly fewer. */
+    slowTicks: { overMs: number; per10Minutes: number; clearlyBelow: number | null } | null;
+    /** True when the server keeps up, so nothing has to be done. */
+    optional: boolean;
 }
 
 export interface Evidence {
@@ -129,6 +220,15 @@ export interface Problem {
     explanation: string;
     /** Safe changes first, then those that affect gameplay. */
     advice: Advice[];
+    /** The server settings that bear on it, those to change first. Players feel these. */
+    settings: SettingAdvice[];
+    /** For a feature of a server fork: settings that may belong to it. */
+    forkSettings: ForkSetting[];
+    /** Null when no single piece of code is to blame. */
+    developer: DeveloperTask | null;
+    check: Check;
+    /** The whole task as plain text, to paste into an issue or hand to an agent. */
+    brief: string;
     /** The rule that explained it. */
     rule: string | null;
     confidence: { level: 'high' | 'medium' | 'low'; reason: string };
@@ -140,12 +240,16 @@ export interface Problem {
 
 /** The costs of the threads that share one job. Never mixed with another job's. */
 export interface ProblemGroup {
+    /** The role, or 'render' for the thread that draws the game, which ticks too. */
+    id: ThreadRole | 'render';
     role: ThreadRole;
     label: string;
     title: string;
     threadCount: number;
     /** Busy ms, bytes, or ms of lock waiting: the 100% of this group. */
     total: number;
+    /** Set when only ticks longer than this were recorded. Figures per tick are then per recorded slow tick. */
+    slowTicksOverMs: number | null;
     samples: number | null;
     /** Average number of threads working at once. Null for bytes and lock waits. */
     averageBusyThreads: number | null;
@@ -156,7 +260,7 @@ export interface ProblemGroup {
 
 /** A cause that never shows up in a call stack. */
 export interface MachineCause {
-    id: 'full-collections' | 'long-pauses' | 'frequent-pauses' | 'heap-nearly-full' | 'heap-rising' | 'cpu-busy' | 'few-cores';
+    id: 'process-stopped' | 'memory-short' | 'full-collections' | 'long-pauses' | 'frequent-pauses' | 'heap-nearly-full' | 'heap-rising' | 'cpu-busy' | 'few-cores';
     title: string;
     detail: string;
     advice: string;
@@ -164,9 +268,18 @@ export interface MachineCause {
     likelyCause: boolean;
 }
 
+/** A wait in the list that is large enough to be behind slow ticks that keep coming. */
+export interface Suspect {
+    /** The `id` of the problem in the main group. */
+    problem: string;
+    text: string;
+}
+
 export interface FindingsResult {
     measure: Measure;
     verdict: Verdict;
+    /** Never proven: the report holds minutes, not single ticks. */
+    suspect: Suspect | null;
     answerable: Answerable;
     /** The threads that decide the tick, or the busiest ones where nothing ticks. */
     main: ProblemGroup | null;

@@ -215,7 +215,8 @@ function runtime(env: Environment | null): string[] {
     return out;
 }
 
-export function renderFlags(advice: FlagAdvice, env: Environment): string {
+/** `wholeLine` says that `env` holds all startup arguments, and not only the flags that are safe to show. */
+export function renderFlags(advice: FlagAdvice, env: Environment, wholeLine: boolean): string {
     const out: string[] = [];
     const push = (lines: string[]) => out.push(...lines, '');
 
@@ -227,8 +228,8 @@ export function renderFlags(advice: FlagAdvice, env: Environment): string {
 
     if (advice.blind) {
         push([
-            yellow('This profile carries no system_statistics.java.vm_args, so the running flags are'),
-            dim('unknown and nothing here can be checked against them. Nothing to recommend.'),
+            yellow('This report lists no memory or garbage collector flags, so nothing here can be'),
+            dim('checked against them. Nothing to recommend.'),
         ]);
         return out.join('\n');
     }
@@ -264,10 +265,15 @@ export function renderFlags(advice: FlagAdvice, env: Environment): string {
 
     if (advice.recommended.length) {
         push([
-            bold('Recommended command line'),
-            dim('Your line with the applied changes above folded in. Everything unrelated is kept.'),
+            bold(wholeLine ? 'Recommended command line' : 'Recommended memory and collector flags'),
+            ...(wholeLine ? [
+                dim('Your line with the applied changes above folded in. Everything unrelated is kept.'),
+                yellow('It repeats your startup arguments. Check it for passwords before you share it.'),
+            ] : [
+                dim('Your flags with the applied changes above folded in. Keep the other arguments of your'),
+                dim('command line, which are not shown here. --include-private shows the whole line.'),
+            ]),
             dim('Change one thing at a time and re-profile; a line pasted whole teaches you nothing.'),
-            yellow('It repeats your startup arguments. Check it for passwords before you share it.'),
             '',
             advice.recommended.join(' '),
         ]);
@@ -667,7 +673,9 @@ export function renderScan(report: import('../source/scan.ts').ScanReport): stri
         push([
             `${yellow('○')} ${bold(r.rule.title)}  ${tags}  ${bold(`${r.totalMatches}`)} ${dim(`match${r.totalMatches === 1 ? '' : 'es'} in ${r.fileCount} file${r.fileCount === 1 ? '' : 's'}`)}${more}`,
             labeled('    ', 'why ', r.rule.why),
-            labeled('    ', 'fix ', r.rule.fix),
+            ...(r.rule.fixes.developer ? [labeled('    ', 'developer ', r.rule.fixes.developer)] : []),
+            ...(r.rule.fixes.owner ? [labeled('    ', 'owner ', r.rule.fixes.owner)] : []),
+            ...(r.rule.origin.builtIn ? [] : [dim(`    rule from ${r.rule.origin.name}, not checked by spark-reader`)]),
             ...r.matches.map((m) => `    ${cyan(`${m.repoPath}:${m.line}`)}  ${dim(m.text.length > 100 ? `${m.text.slice(0, 100)}…` : m.text)}`),
         ]);
     }

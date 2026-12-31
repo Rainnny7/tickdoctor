@@ -3,7 +3,8 @@ import { attributeFrames, ownerSelfTime, type AttributedFrame } from '../tree/bl
 import { modelEnvironment, type Environment } from '../runtime/environment.ts';
 import { activeByThread, splitTime, type ThreadTime, type TimeSplit } from '../classify/idle.ts';
 import type { SourceLine, SourceLookup } from '../format/source.ts';
-import type { Config, Model, Node } from '../format/types.ts';
+import type { Config, Model } from '../format/types.ts';
+import { displayStack } from '../tree/calltree.ts';
 import { hottest, splitWindows, windowInfos, type FrameRow, type Split, type WindowInfo } from '../tree/windows.ts';
 
 /**
@@ -59,10 +60,6 @@ export interface Analysis {
     threadCount: number;
 }
 
-function displayStack(stack: Node[], limit = 24): string[] {
-    return stack.slice(0, limit).map((n) => `${n.className}.${n.methodName}${n.lineNumber ? `:${n.lineNumber}` : ''}`);
-}
-
 interface Group {
     key: string;
     blame: Hotspot['blame'];
@@ -72,8 +69,8 @@ interface Group {
     lines: Set<number>;
     threads: Set<string>;
     rows: FrameRow[];
-    /** Full stack, leaf first, for display. */
-    stack: Node[];
+    /** The contributor with the most time, whose stack is shown. */
+    heaviest: AttributedFrame;
     topSelf: number;
     share: number;
 }
@@ -96,7 +93,7 @@ function collapse(attributed: Map<string, AttributedFrame>, rows: FrameRow[]): G
                 lines: new Set(),
                 threads: new Set(),
                 rows: [],
-                stack: frame.stack,
+                heaviest: frame,
                 topSelf: 0,
                 share: 0,
             };
@@ -110,7 +107,7 @@ function collapse(attributed: Map<string, AttributedFrame>, rows: FrameRow[]): G
         // keep the stack of whichever contributor carries the most time
         if (row.selfTotal > group.topSelf) {
             group.topSelf = row.selfTotal;
-            group.stack = frame.stack;
+            group.heaviest = frame;
             if (frame.blameLine) group.blameLine = frame.blameLine;
         }
     }
@@ -153,7 +150,7 @@ async function toHotspot(lookup: SourceLookup, g: Group): Promise<Hotspot> {
         contributors: g.rows
             .map((row) => ({ frame: `${row.className}.${row.methodName}`, share: row.share }))
             .sort((a, b) => b.share - a.share),
-        stack: displayStack(g.stack),
+        stack: displayStack(g.heaviest.thread, g.heaviest.node),
         source,
     };
 }

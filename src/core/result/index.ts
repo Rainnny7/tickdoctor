@@ -1,0 +1,9 @@
+/**
+ * What the command line, the MCP server and other programs use of the result.
+ *
+ * @author Braydon (Rainnny)
+ */
+export { heapResult, problemIds, profileResult, type ProfileInput } from './build.ts';
+export { cleanText, safeReport, type SafeOptions } from './clean.ts';
+export { callPaths } from './paths.ts';
+export type * from './types.ts';

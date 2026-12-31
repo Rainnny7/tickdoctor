@@ -7,18 +7,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildClassifier } from '../src/core/classify/attribute.ts';
 import { NO_SOURCE } from '../src/core/format/source.ts';
-import { buildModel } from '../src/core/tree/tree.ts';
-import type { Config, SamplerData } from '../src/core/format/types.ts';
+import type { Config } from '../src/core/format/types.ts';
+import { modelOf, type RawReport } from './support/raw.ts';
 
 test('allocation mode attributes JVM alloc-stub bytes up to the owning method', async () => {
     const { analyseAllocations } = await import('../src/core/details/alloc.ts');
     const { buildClassifier } = await import('../src/core/classify/attribute.ts');
-    const { buildModel } = await import('../src/core/tree/tree.ts');
 
     // A synthetic ALLOCATION profile: app.Foo#bar -> ArrayList.add -> the JVM
     // allocation stub, which carries ALL the bytes (that's how alloc profiles
     // sample). The stub is a child of jdk code which is a child of our method.
-    const raw = {
+    const raw: RawReport = {
         metadata: { sampler_mode: 'ALLOCATION', platform_metadata: { name: 'Test' } },
         time_windows: [1],
         time_window_statistics: { '1': { ticks: 10 } },
@@ -34,9 +33,9 @@ test('allocation mode attributes JVM alloc-stub bytes up to the owning method', 
                 ],
             },
         ],
-    } as unknown as SamplerData;
+    };
 
-    const model = buildModel(raw);
+    const model = modelOf(raw);
     assert.equal(model.mode, 'ALLOCATION');
     const config: Config = { rulePacks: 'auto', codebases: [{ name: 'app', path: '/x', sourceRoots: ['.'], packages: ['app.'], extensions: ['.kt'] }] };
     const classifier = buildClassifier(config, {});
@@ -67,7 +66,7 @@ test('allocation mode attributes JVM alloc-stub bytes up to the owning method', 
 /** 3000 bytes by one method over two 30 second windows of 600 ticks each. */
 async function allocationReport(engine: 'JAVA' | 'ASYNC', included?: number) {
     const { analyseAllocations } = await import('../src/core/details/alloc.ts');
-    const model = buildModel({
+    const model = modelOf({
         metadata: {
             sampler_mode: 'ALLOCATION',
             sampler_engine: engine,
@@ -85,7 +84,7 @@ async function allocationReport(engine: 'JAVA' | 'ASYNC', included?: number) {
                 children: [{ class_name: 'app.Foo', method_name: 'bar', times: [1500, 1500] }],
             },
         ],
-    } as unknown as SamplerData);
+    });
     const config: Config = { codebases: [] };
     const classifier = buildClassifier(config);
     return { report: await analyseAllocations(model, NO_SOURCE, classifier), classifier };

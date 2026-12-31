@@ -1,0 +1,373 @@
+# Costs of Kotlin code. The pack turns itself on when the profile holds Kotlin.
+#
+# Kotlin copies `map`, `filter`, `forEach`, `let` and other inline functions into
+# the code that calls them, so they never appear as frames. A rule that matched
+# them would never fire. Where such a cost only shows in the source, the rule
+# has `scan` and no `when`.
+#
+# Names were checked against kotlin-stdlib and kotlin-reflect 2.2.20 and
+# kotlinx-coroutines 1.10.2 and 1.11.0.
+#
+# @author Braydon (Rainnny)
+pack: kotlin
+about: Costs of Kotlin code.
+applies: { platform: any, minecraft: any }
+detect: { package: [kotlin, kotlinx] }
+rules:
+  # ---- coroutines ----
+  - id: kotlin-runblocking-on-tick
+    title: runBlocking makes the tick wait
+    tags: [kotlin, coroutines, minecraft]
+    applies: { minecraft: ">=1.20.5" }
+    when:
+      frame: { class: [kotlinx.coroutines.BuildersKt, kotlinx.coroutines.BuildersKt__BuildersKt, kotlinx.coroutines.BuildersKt__Builders_concurrentKt], methodPrefix: runBlocking }
+      under: tick
+    why: runBlocking stops the thread until everything inside it is done. On a tick thread the whole server waits for it.
+    fix:
+      owner: Report this to the plugin's developers with this profile.
+      developer: Launch the work in the plugin's own scope on another thread, then hand the result back to the server scheduler.
+    scan:
+      match: ["runBlocking {", "runBlocking("]
+      examples:
+        match: ["val user = runBlocking { users.load(id) }"]
+        miss: ["import kotlinx.coroutines.runBlocking"]
+    source: https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/run-blocking.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlinx.coroutines.BlockingCoroutine#joinBlocking, kotlinx.coroutines.BuildersKt__BuildersKt#runBlocking, kotlinx.coroutines.BuildersKt#runBlocking$default, com.example.shop.Shop#open, net.minecraft.server.MinecraftServer#tickServer]
+      miss:
+        - [kotlinx.coroutines.BuildersKt__BuildersKt#runBlocking, com.example.shop.Tool#main]
+
+  - id: kotlin-coroutine-launch-hot
+    title: Coroutines started all the time
+    tags: [kotlin, coroutines]
+    when:
+      frame:
+        any:
+          - { class: [kotlinx.coroutines.BuildersKt, kotlinx.coroutines.BuildersKt__Builders_commonKt], method: [launch, launch$default, async, async$default, withContext] }
+          - { class: kotlinx.coroutines.AbstractCoroutine, method: start }
+          - { class: kotlinx.coroutines.CoroutineStart, method: invoke }
+      maxDepth: 5
+    why: Each launch, async or withContext creates several objects and hands the work to another thread. For very small jobs that costs more than the job itself.
+    fix:
+      developer: Start one coroutine for many small jobs instead of one for each entity or tick. Call plain functions directly when nothing has to wait.
+    source: https://kotlinlang.org/docs/coroutines-basics.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlinx.coroutines.StandaloneCoroutine#<init>, kotlinx.coroutines.BuildersKt__Builders_commonKt#launch, kotlinx.coroutines.BuildersKt#launch$default, com.example.pets.Pets#tick]
+      miss:
+        - [com.example.pets.Pets$tick$1#invokeSuspend, kotlin.coroutines.jvm.internal.BaseContinuationImpl#resumeWith, kotlinx.coroutines.DispatchedTask#run]
+
+  - id: kotlin-coroutine-context-fold
+    title: Coroutine settings put together again and again
+    tags: [kotlin, coroutines]
+    when:
+      frame:
+        any:
+          - class: [kotlin.coroutines.CombinedContext, kotlin.coroutines.AbstractCoroutineContextElement, kotlin.coroutines.CoroutineContext$DefaultImpls, kotlin.coroutines.CoroutineContext$Element$DefaultImpls]
+            method: [fold, get, plus, minusKey]
+          - { class: kotlinx.coroutines.CoroutineContextKt, method: [newCoroutineContext, foldCopies, hasCopyableElements] }
+      maxDepth: 5
+    why: Every new coroutine combines its settings, such as its dispatcher and name, with those of its parent. Many small coroutines with many settings make this add up.
+    fix:
+      developer: Start fewer coroutines, and prepare one scope with everything it needs instead of adding to it at every launch.
+    source: https://kotlinlang.org/docs/coroutine-context-and-dispatchers.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlin.coroutines.CombinedContext#fold, kotlinx.coroutines.CoroutineContextKt#newCoroutineContext, kotlinx.coroutines.BuildersKt__Builders_commonKt#launch, com.example.pets.Pets#tick]
+      miss:
+        - [kotlinx.coroutines.JobSupport#start, com.example.pets.Pets#tick]
+
+  - id: kotlin-coroutine-resume-hot
+    title: Coroutines pausing and continuing very often
+    tags: [kotlin, coroutines]
+    when:
+      frame:
+        any:
+          - { class: [kotlin.coroutines.jvm.internal.BaseContinuationImpl, kotlinx.coroutines.AbstractCoroutine, kotlinx.coroutines.internal.DispatchedContinuation], method: resumeWith }
+          - { class: kotlinx.coroutines.CancellableContinuationImpl, method: [resumeWith, dispatchResume, completeResume] }
+          - { class: kotlinx.coroutines.DispatchedTask, method: run }
+      # your own code runs beneath these frames, so only their own time counts
+      maxDepth: 2
+    why: Each time a coroutine waits and continues, Kotlin has some bookkeeping to do. With very many short waits that takes more time than the work.
+    fix:
+      developer: Wait less often. Ask for many things at once instead of one by one, and use a plain function where nothing has to wait.
+    source: https://kotlinlang.org/docs/composing-suspending-functions.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlinx.coroutines.DispatchedTask#run, kotlinx.coroutines.scheduling.CoroutineScheduler#runSafely]
+      miss:
+        - [com.example.shop.Prices#parse, com.example.shop.Prices$load$1#invokeSuspend, kotlin.coroutines.jvm.internal.BaseContinuationImpl#resumeWith, kotlinx.coroutines.DispatchedTask#run]
+
+  - id: kotlin-flow-collect-hot
+    title: Flow used on a busy path
+    tags: [kotlin, coroutines]
+    when:
+      frame: { package: kotlinx.coroutines.flow }
+      maxDepth: 3
+    why: Every value that passes through a Flow goes through each of its steps as a coroutine call.
+    fix:
+      developer: Use a Flow for things that arrive over time, not for looping through data you already have. Drop values nobody needs with conflate or debounce, and share one Flow between readers.
+    source: https://kotlinlang.org/docs/flow.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlinx.coroutines.flow.SharedFlowImpl#tryEmit, com.example.bus.Bus#publish]
+      miss:
+        - [com.example.shop.Prices#parse, com.example.shop.Prices#load, com.example.shop.Shop#update, com.example.shop.Shop$1#emit, kotlinx.coroutines.flow.SharedFlowImpl#collect$suspendImpl]
+
+  # ---- sequences and collections ----
+  - id: kotlin-sequence-iteration-hot
+    title: Sequence steps on a busy path
+    tags: [kotlin, jvm]
+    when:
+      frame:
+        class: [kotlin.sequences.TransformingSequence$iterator$1, kotlin.sequences.TransformingIndexedSequence$iterator$1, kotlin.sequences.FilteringSequence$iterator$1, kotlin.sequences.FlatteningSequence$iterator$1, kotlin.sequences.MergingSequence$iterator$1, kotlin.sequences.IndexingSequence$iterator$1, kotlin.sequences.DistinctIterator]
+        method: [next, hasNext, calcNext, ensureItemIterator, computeNext]
+      maxDepth: 2
+    why: A sequence calls one small function for every step and every entry. For short lists a plain list operation is quicker.
+    fix:
+      developer: Use a for loop, or map and filter on the list itself. Keep asSequence() for long lists where you stop early.
+    source: https://kotlinlang.org/docs/sequences.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlin.sequences.FilteringSequence$iterator$1#calcNext, kotlin.sequences.FilteringSequence$iterator$1#hasNext, com.example.shop.Shops#open]
+      miss:
+        - [com.example.shop.Shop#load, com.example.shop.Shop#price, com.example.shop.Shops$open$1#invoke, kotlin.sequences.TransformingSequence$iterator$1#next, com.example.shop.Shops#open]
+
+  - id: kotlin-sequence-terminal-copy
+    title: Sequence turned straight back into a list
+    tags: [kotlin, jvm]
+    when:
+      frame: { class: [kotlin.sequences.SequencesKt___SequencesKt], method: [toList, toMutableList, toSet, toMutableSet, toHashSet, toCollection] }
+      maxDepth: 4
+    why: A sequence saves work by not building lists. Turning it into a list at once gives that away and keeps the extra calls.
+    fix:
+      developer: Use map and filter on the list directly, or one for loop. Keep the sequence only when you stop early or never need a list.
+    scan:
+      match: [".asSequence() ... .toList()", ".asSequence() ... .toSet()"]
+      examples:
+        match: ["val open = shops.asSequence().filter { it.open }.toList()"]
+        miss: ["val first = shops.asSequence().filter { it.open }.first()"]
+    source: https://kotlinlang.org/docs/sequences.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.ArrayList#add, kotlin.sequences.SequencesKt___SequencesKt#toCollection, kotlin.sequences.SequencesKt___SequencesKt#toList, com.example.shop.Shops#open]
+      miss:
+        - [kotlin.sequences.SequencesKt___SequencesKt#firstOrNull, com.example.shop.Shops#first]
+
+  - id: kotlin-defensive-copy-hot
+    title: Whole collection copied
+    tags: [kotlin, jvm]
+    when:
+      frame:
+        class: [kotlin.collections.CollectionsKt___CollectionsKt]
+        method: [toList, toMutableList, toSet, toMutableSet, toHashSet, toCollection, distinct, reversed, sorted, sortedWith, sortedDescending]
+      maxDepth: 5
+    why: These functions copy every entry into a new list or set each time, also when nothing changed.
+    fix:
+      developer: Go through the original when you do not change it meanwhile. If you need a copy, make it once and keep it.
+    scan:
+      match: [".toList()", ".toMutableList()", ".toSet()", ".toMutableSet()"]
+      except: [asSequence]
+      examples:
+        match: ["for (player in players.toList()) {"]
+        miss: ["for (player in players) {"]
+    source: https://kotlinlang.org/docs/constructing-collections.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.ArrayList#<init>, kotlin.collections.CollectionsKt___CollectionsKt#toMutableList, kotlin.collections.CollectionsKt___CollectionsKt#toList, com.example.shop.Shops#tick]
+      miss:
+        - [kotlin.collections.CollectionsKt___CollectionsKt#joinToString, com.example.shop.Shops#describe]
+
+  - id: kotlin-collection-plus-copy
+    title: Lists joined with +
+    tags: [kotlin, jvm]
+    when:
+      frame:
+        any:
+          - { class: [kotlin.collections.CollectionsKt___CollectionsKt, kotlin.collections.SetsKt___SetsKt, kotlin.collections.MapsKt__MapsKt], method: plus }
+          - { class: [kotlin.collections.CollectionsKt__MutableCollectionsKt], method: addAll }
+      maxDepth: 4
+    why: Using + on a list, set or map copies all of it to add something. In a loop it copies more each time.
+    fix:
+      developer: Add to one mutable list or map instead, or build it with buildList and buildMap.
+    source: https://kotlinlang.org/docs/collection-plus-minus.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [java.util.ArrayList#addAll, kotlin.collections.CollectionsKt___CollectionsKt#plus, com.example.shop.Page#build]
+      miss:
+        - [kotlin.collections.CollectionsKt__MutableCollectionsKt#removeAll, com.example.shop.Page#clear]
+
+  - id: kotlin-sequence-builder-hot
+    title: Values made with sequence { } on a busy path
+    tags: [kotlin, coroutines]
+    when:
+      frame: { class: kotlin.sequences.SequenceBuilderIterator, method: [next, hasNext, nextNotReady] }
+      maxDepth: 2
+    why: A sequence with yield pauses and continues its code for every value, which is much slower than reading from a list.
+    fix:
+      developer: Build a list, or write a loop. Keep the sequence for very long or endless series.
+    scan:
+      match: ["sequence {", "iterator {"]
+      examples:
+        match: ["val spiral = sequence {"]
+        miss: ["val sequence = shops.asSequence()"]
+    source: https://kotlinlang.org/docs/sequences.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlin.sequences.SequenceBuilderIterator#hasNext, com.example.world.Spiral#next]
+      miss:
+        - [java.util.ArrayList$Itr#hasNext, com.example.world.Spiral#next]
+
+  - id: kotlin-eager-operator-chain
+    title: Several lists built one after another
+    tags: [kotlin, jvm]
+    why: Every map or filter builds a complete new list. In a chain, all but the last are thrown away at once.
+    fix:
+      developer: Do it in one for loop or one buildList. For long lists use asSequence(). A single map or filter is fine.
+    scan:
+      match:
+        - ".filter { ... }.map {"
+        - ".filter { ... }.mapNotNull {"
+        - ".filter { ... }.flatMap {"
+        - ".filter { ... }.sortedBy {"
+        - ".map { ... }.filter {"
+        - ".map { ... }.map {"
+        - ".map { ... }.sortedBy {"
+        - ".flatMap { ... }.filter {"
+        - ".flatMap { ... }.map {"
+        - ".mapNotNull { ... }.filter {"
+      except: [asSequence]
+      examples:
+        match: ["val names = shops.filter { it.open }.map { it.name }"]
+        miss: ["val names = shops.map { it.name }", "val names = shops.asSequence().filter { it.open }.map { it.name }"]
+    source: https://kotlinlang.org/docs/sequences.html
+    checked: 2026-12-30
+
+  - id: kotlin-boxed-primitive-collection
+    title: Numbers stored as objects
+    tags: [kotlin, jvm]
+    why: Int, Long and similar types inside a List, Map or Array become small objects, which take more memory and are slower to read.
+    fix:
+      developer: Use IntArray or LongArray, and for maps a fastutil type such as Int2ObjectOpenHashMap, which Minecraft servers already ship.
+    scan:
+      match: ["*List<Int>", "*List<Long>", "*List<Double>", "*List<Float>", "*Set<Int>", "*Set<Long>", "Array<Int>", "Array<Long>", "Array<Double>", "Array<Float>", "*Map<Int,", "*Map<Long,"]
+      examples:
+        match: ["val seen = HashSet<Long>()", "private val shops: MutableMap<Int, Shop> = HashMap()"]
+        miss: ["val prices = IntArray(9)", "val names: List<String> = listOf()"]
+    source: https://kotlinlang.org/docs/arrays.html
+    checked: 2026-12-30
+
+  # ---- other parts of the library ----
+  - id: kotlin-reflection-hot
+    title: Kotlin reflection on a busy path
+    tags: [kotlin, jvm]
+    when:
+      frame:
+        any:
+          - { package: [kotlin.reflect.jvm.internal, kotlin.reflect.full] }
+          - { class: kotlin.jvm.internal.Reflection, method: [getOrCreateKotlinClass, typeOf] }
+      maxDepth: 4
+    why: Reading classes, properties and functions by name while the program runs is slow, and Kotlin's own reflection is slower than Java's. It often hides inside a library that saves or loads data.
+    fix:
+      developer: Look things up once at startup and keep them. For saving and loading use kotlinx.serialization, which prepares the code when you build.
+    scan:
+      match: [".createType(", "typeOf<", ".callBy(", .memberProperties, .memberFunctions, .declaredFunctions, .declaredMembers]
+      examples:
+        match: ["for (property in shop::class.memberProperties) {"]
+        miss: ["@JvmField val shops = 1"]
+    source: https://kotlinlang.org/docs/reflection.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlin.reflect.jvm.internal.KClassImpl#getMembers, kotlin.reflect.full.KClasses#getMemberProperties, com.example.data.Mapper#write]
+      miss:
+        - [kotlin.jvm.internal.Intrinsics#areEqual, com.example.data.Mapper#write]
+
+  - id: kotlin-lazy-getvalue
+    title: Values made with by lazy
+    tags: [kotlin, jvm]
+    when:
+      frame: { class: [kotlin.SynchronizedLazyImpl, kotlin.SafePublicationLazyImpl], method: getValue }
+      maxDepth: 1
+    why: by lazy creates an extra object for each value and takes a lock the first time it is read. That adds up when many short-lived objects use it.
+    fix:
+      developer: Use a plain val for cheap values. If only one thread uses it, lazy(LazyThreadSafetyMode.NONE) leaves out the lock.
+    source: https://kotlinlang.org/docs/delegated-properties.html
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlin.SynchronizedLazyImpl#getValue, com.example.shop.Shop#getPrice]
+      miss:
+        - [com.example.shop.Prices#load, com.example.shop.Shop$price$2#invoke, kotlin.SynchronizedLazyImpl#getValue, com.example.shop.Shop#getPrice]
+
+  - id: kotlin-runcatching-result
+    title: runCatching used for normal cases
+    tags: [kotlin, jvm]
+    why: When the code inside fails, an exception with its whole call stack is created. That is slow if it happens often. It also hides errors that should be seen, such as a cancelled coroutine.
+    fix:
+      developer: Check for the expected case first, for example with toIntOrNull, and keep runCatching for real errors.
+    scan:
+      match: ["runCatching {", "runCatching("]
+      examples:
+        match: ["val price = runCatching { text.toInt() }.getOrNull()"]
+        miss: ["val price = text.toIntOrNull()"]
+    source: https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/run-catching.html
+    checked: 2026-12-30
+
+  - id: kotlin-base64-codec-hot
+    title: Base64 text read or written every time
+    tags: [kotlin, jvm]
+    when:
+      frame: { class: kotlin.io.encoding.Base64, methodPrefix: [encode, decode] }
+      maxDepth: 4
+    why: Each call goes through the whole text and makes a new copy, even when it is the same text as before.
+    fix:
+      developer: Convert it once and keep the result, for example the texture of a player head.
+    source: https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.io.encoding/-base64/
+    checked: 2026-12-30
+    examples:
+      match:
+        - [kotlin.io.encoding.Base64#decodeImpl, kotlin.io.encoding.Base64#decode, com.example.heads.Heads#texture]
+      miss:
+        - [kotlin.io.encoding.Base64#withPadding, com.example.heads.Heads#<clinit>]
+
+  # ---- code the compiler writes ----
+  - id: kotlin-noninline-lambda-alloc
+    title: Function that takes a lambda but is not inline
+    tags: [kotlin, jvm]
+    why: A lambda that uses variables around it becomes a new object on every call, unless the function that takes it is inline.
+    fix:
+      developer: Mark small functions that are called very often as inline. Leave the others as they are.
+    scan:
+      match: ["fun _( ... : ( ... ) ->", "fun _( ... : suspend ( ... ) ->"]
+      except: [inline fun, "): ("]
+      examples:
+        match: ["fun each(action: (Shop) -> Unit) {"]
+        miss: ["inline fun each(action: (Shop) -> Unit) {", "fun open(shop: Shop) {"]
+    source: https://kotlinlang.org/docs/inline-functions.html
+    checked: 2026-12-30
+
+  - id: kotlin-data-class-copy-hot
+    title: State replaced with copy()
+    tags: [kotlin, jvm]
+    why: copy() creates a whole new object to change one value. For state that changes every tick this leaves a lot to clean up.
+    fix:
+      developer: Use a normal class with var fields for state that changes all the time.
+    scan:
+      match: ["= _.copy("]
+      examples:
+        match: ["state = state.copy(ticks = state.ticks + 1)"]
+        miss: ["Files.copy(from, to)"]
+    source: https://kotlinlang.org/docs/data-classes.html
+    checked: 2026-12-30

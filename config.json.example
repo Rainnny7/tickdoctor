@@ -19,7 +19,10 @@
     "  extensions   source file extensions to index, e.g. ['.java', '.kt', '.groovy']",
     "",
     "Rule packs (jvm/kotlin/groovy/paper/folia) auto-detect from the report,",
-    "so you usually don't set 'rulePacks'. Leave it as 'auto'."
+    "so you usually don't set 'rulePacks'. Leave it as 'auto'.",
+    "",
+    "  rulesFiles   (optional) your own rule files, e.g. ['my-rules.yaml'], looked up",
+    "               from the folder of this config. See 'Rules' in docs/development.md."
   ],
 
   "rulePacks": "auto",

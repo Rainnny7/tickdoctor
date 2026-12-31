@@ -1,8 +1,8 @@
 import { isGlue, normaliseClass, type Classifier, type Owner } from '../classify/attribute.ts';
 import type { SourceLine, SourceLookup } from '../format/source.ts';
-import { stackOf } from '../tree/tree.ts';
+import { addSelf, displayStack, perFrame } from '../tree/calltree.ts';
 import { aggregationMode, profileDurationMs } from '../tree/windows.ts';
-import type { Config, Model, Node, SamplerMetadata, Thread } from '../format/types.ts';
+import type { Model, SamplerMetadata, Thread } from '../format/types.ts';
 
 /**
  * Allocation-profile analysis.
@@ -70,12 +70,6 @@ export interface AllocReport {
 
 const zeros = (n: number) => new Float64Array(n);
 
-function selfBytes(n: Node): number {
-    let s = 0;
-    for (let i = 0; i < n.selfTimes.length; i++) s += n.selfTimes[i] ?? 0;
-    return s;
-}
-
 /**
  * How blameable a frame is when we have to guess. Higher wins. Your own code is
  * always caught first (tier 1 here would only be reached with no owned frame in
@@ -94,23 +88,6 @@ interface Target {
     target: number;
     /** The child of `target` on this path, meaning what it called to allocate. */
     via: number;
-}
-
-/** Nearest frame in a configured codebase, walking up from the allocating node. */
-function nearestOwned(thread: Thread, index: number, classifier: Classifier): Target | null {
-    let below = index;
-    let cur = index;
-    let guard = 0;
-    while (cur >= 0 && guard++ < 1024) {
-        const n = thread.nodes[cur];
-        if (!n) break;
-        if (classifier.isOurs(classifier.ownerOf(n.className, n.methodName))) {
-            return { target: cur, via: cur === index ? index : below };
-        }
-        below = cur;
-        cur = n.parent;
-    }
-    return null;
 }
 
 // Third-party libraries that get shaded into a plugin jar, so their frames carry
@@ -137,49 +114,60 @@ function isVendorLib(className: string): boolean {
     return VENDOR_PREFIX.some((p) => className.startsWith(p)) || VENDOR_SUBSTR.some((s) => className.includes(s));
 }
 
+/** What a frame says about who allocated. */
+interface FrameFacts {
+    owner: Owner;
+    ours: boolean;
+    /** See `appTier`. 0 also for glue, which is never the answer. */
+    tier: number;
+    vendored: boolean;
+    title: string;
+}
+
+/** Nearest frame in a configured codebase, walking up from the allocating node. */
+function nearestOwned(thread: Thread, node: number, factsOf: (frame: number) => FrameFacts): Target | null {
+    let below = node;
+    for (let up = node; up >= 0; up = thread.parent[up]!) {
+        if (factsOf(thread.frame[up]!).ours) {
+            return { target: up, via: below };
+        }
+        below = up;
+    }
+    return null;
+}
+
 /** Best-effort: the highest-tier application frame on the stack (deepest on ties). */
-function nearestApp(thread: Thread, index: number, classifier: Classifier): Target | null {
-    let below = index;
-    let cur = index;
-    let guard = 0;
+function nearestApp(thread: Thread, node: number, factsOf: (frame: number) => FrameFacts): Target | null {
+    let below = node;
     let best: (Target & { tier: number }) | null = null;
+    // a shaded dep: remember it, but keep looking for real plugin code
     let vendorFallback: (Target & { tier: number }) | null = null;
-    while (cur >= 0 && guard++ < 1024) {
-        const n = thread.nodes[cur];
-        if (!n) break;
-        if (!isGlue(n.className)) {
-            const tier = appTier(classifier.ownerOf(n.className, n.methodName));
-            if (tier > 0) {
-                const cand = { target: cur, via: cur === index ? index : below, tier };
-                if (isVendorLib(n.className)) {
-                    // a shaded dep: remember it, but keep looking for real plugin code
-                    if (vendorFallback === null || tier > vendorFallback.tier) vendorFallback = cand;
-                } else if (best === null || tier > best.tier) {
-                    best = cand;
-                }
+    for (let up = node; up >= 0; up = thread.parent[up]!) {
+        const { tier, vendored } = factsOf(thread.frame[up]!);
+        if (tier > ((vendored ? vendorFallback : best)?.tier ?? 0)) {
+            const candidate = { target: up, via: below, tier };
+            if (vendored) {
+                vendorFallback = candidate;
+            } else {
+                best = candidate;
             }
         }
-        below = cur;
-        cur = n.parent;
+        below = up;
     }
-    const pick = best ?? vendorFallback;
-    return pick ? { target: pick.target, via: pick.via } : null;
+    return best ?? vendorFallback;
 }
 
 /** Same overview attribution, in owner terms. */
-function overviewOwner(thread: Thread, index: number, classifier: Classifier): Owner {
-    let cur = index;
-    let guard = 0;
+function overviewOwner(thread: Thread, node: number, factsOf: (frame: number) => FrameFacts): Owner {
     let fallback: Owner | null = null;
-    while (cur >= 0 && guard++ < 1024) {
-        const n = thread.nodes[cur];
-        if (!n) break;
-        const owner = classifier.ownerOf(n.className, n.methodName);
-        if (classifier.isOurs(owner)) return owner;
+    for (let up = node; up >= 0; up = thread.parent[up]!) {
+        const { owner, ours } = factsOf(thread.frame[up]!);
+        if (ours) {
+            return owner;
+        }
         if (fallback === null && owner !== 'native' && owner !== 'native:gc' && owner !== 'native:jit') {
             fallback = owner;
         }
-        cur = n.parent;
     }
     return fallback ?? 'native';
 }
@@ -212,59 +200,81 @@ export async function analyseAllocations(
     const ownerBytes = new Map<Owner, number>();
     let totalBytes = 0;
 
-    const add = (map: Map<string, Acc>, thread: Thread, allocIndex: number, t: Target, node: Node, self: number) => {
-        const O = thread.nodes[t.target]!;
-        const norm = normaliseClass(O.className);
-        const methodName = norm.declaredIn ?? O.methodName;
-        const key = `${norm.className}#${methodName}`;
+    const describe = perFrame((className, methodName): FrameFacts => {
+        const owner = classifier.ownerOf(className, methodName);
+        return {
+            owner,
+            ours: classifier.isOurs(owner),
+            tier: isGlue(className) ? 0 : appTier(owner),
+            vendored: isVendorLib(className),
+            title: `${className}.${methodName}`,
+        };
+    });
+    const blameOf = perFrame((className, methodName): AllocSite['blame'] => {
+        const norm = normaliseClass(className);
+        return {
+            className: norm.className,
+            methodName: norm.declaredIn ?? methodName,
+            owner: classifier.ownerOf(className, methodName),
+            viaClosure: norm.synthetic,
+        };
+    });
+
+    const add = (map: Map<string, Acc>, thread: Thread, node: number, { target, via }: Target) => {
+        const self = thread.selfTotal[node]!;
+        const line = thread.line[target]!;
+        const blame = blameOf(thread.names)(thread.frame[target]!);
+        const key = `${blame.className}#${blame.methodName}`;
         let acc = map.get(key);
         if (!acc) {
             acc = {
                 key,
-                blame: {
-                    className: norm.className,
-                    methodName,
-                    owner: classifier.ownerOf(O.className, O.methodName),
-                    viaClosure: norm.synthetic,
-                },
-                blameLine: O.lineNumber,
+                blame,
+                blameLine: line,
                 bytesByWindow: zeros(windowCount),
                 via: new Map(),
                 threads: new Set(),
                 repThread: thread,
-                repAlloc: allocIndex,
+                repAlloc: node,
                 repSelf: -1,
             };
             map.set(key, acc);
         }
-        for (let w = 0; w < windowCount; w++) acc.bytesByWindow[w]! += node.selfTimes[w] ?? 0;
+        addSelf(acc.bytesByWindow, thread, node);
         acc.threads.add(thread.name);
-        const viaNode = thread.nodes[t.via]!;
-        acc.via.set(`${viaNode.className}.${viaNode.methodName}`, (acc.via.get(`${viaNode.className}.${viaNode.methodName}`) ?? 0) + self);
+        const { title } = describe(thread.names)(thread.frame[via]!);
+        acc.via.set(title, (acc.via.get(title) ?? 0) + self);
         if (self > acc.repSelf) {
             acc.repSelf = self;
             acc.repThread = thread;
-            acc.repAlloc = allocIndex;
-            if (O.lineNumber) acc.blameLine = O.lineNumber;
+            acc.repAlloc = node;
+            if (line) {
+                acc.blameLine = line;
+            }
         }
     };
 
     for (const thread of model.threads) {
-        for (let i = 0; i < thread.nodes.length; i++) {
-            const n = thread.nodes[i]!;
-            const self = selfBytes(n);
-            if (self <= 0) continue;
+        const factsOf = describe(thread.names);
+        for (let node = 0; node < thread.count; node++) {
+            const self = thread.selfTotal[node]!;
+            if (self <= 0) {
+                continue;
+            }
             totalBytes += self;
-            ownerBytes.set(overviewOwner(thread, i, classifier), (ownerBytes.get(overviewOwner(thread, i, classifier)) ?? 0) + self);
+            const overview = overviewOwner(thread, node, factsOf);
+            ownerBytes.set(overview, (ownerBytes.get(overview) ?? 0) + self);
 
-            const owned = nearestOwned(thread, i, classifier);
+            const owned = nearestOwned(thread, node, factsOf);
             if (owned) {
-                add(ownedAcc, thread, i, owned, n, self);
+                add(ownedAcc, thread, node, owned);
             } else {
                 // no configured code in this stack, so accumulate the best-effort
                 // view so we can fall back to it if NOTHING is owned server-wide
-                const app = nearestApp(thread, i, classifier);
-                if (app) add(appAcc, thread, i, app, n, self);
+                const app = nearestApp(thread, node, factsOf);
+                if (app) {
+                    add(appAcc, thread, node, app);
+                }
             }
         }
     }
@@ -289,8 +299,6 @@ export async function analyseAllocations(
 
     const built = await Promise.all(
         [...chosen.values()].map(async (acc): Promise<AllocSite> => {
-            const stack = stackOf(acc.repThread, acc.repAlloc);
-
             let location: AllocSite['location'] = null;
             let repoPath: string | null = null;
             let source: SourceLine[] = [];
@@ -319,7 +327,7 @@ export async function analyseAllocations(
                 bytesPerTick: ticks > 0 ? bytes / ticks : null,
                 via,
                 threads: [...acc.threads],
-                stack: stack.slice(0, 24).map((n) => `${n.className}.${n.methodName}${n.lineNumber ? `:${n.lineNumber}` : ''}`),
+                stack: displayStack(acc.repThread, acc.repAlloc),
                 source,
             };
         }),

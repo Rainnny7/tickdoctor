@@ -6,13 +6,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { analyse } from '../src/core/details/analyze.ts';
-import { buildClassifier } from '../src/core/classify/attribute.ts';
 import { buildIndex, sourceLookup } from '../src/source/source.ts';
 import { splitTime } from '../src/core/classify/idle.ts';
-import { buildModel } from '../src/core/tree/tree.ts';
 import { aggregationMode, hottest, profileDurationMs, splitWindows, windowInfos } from '../src/core/tree/windows.ts';
-import type { Config, SamplerData } from '../src/core/format/types.ts';
 import { sampler, projectConfig } from './support/profiles.ts';
+import { modelOf } from './support/raw.ts';
 
 test('picks the planted bad window by mspt_max', async () => {
     const model = await sampler();
@@ -28,7 +26,7 @@ test('picks the planted bad window by mspt_max', async () => {
 
 /** One busy method sampled 100ms in each window, with the statistics given per window. */
 function windowed(statistics: Array<Record<string, number>>, metadata: Record<string, unknown> = {}) {
-    return buildModel({
+    return modelOf({
         metadata,
         time_windows: statistics.map((_, i) => i + 1),
         time_window_statistics: Object.fromEntries(statistics.map((stats, i) => [i + 1, stats])),
@@ -40,7 +38,7 @@ function windowed(statistics: Array<Record<string, number>>, metadata: Record<st
                 children: [{ class_name: 'com.example.Slow', method_name: 'work', times: statistics.map(() => 100) }],
             },
         ],
-    } as unknown as SamplerData);
+    });
 }
 
 const worst = (model: ReturnType<typeof windowed>) => splitWindows(model, splitTime(model)).bad.map((w) => w.index);
@@ -71,7 +69,7 @@ test('the duration comes from the windows, not from when a background profiler s
  */
 function ticked(o: { engine: 'JAVA' | 'ASYNC'; ticks: number; included?: number; threads?: string[] }) {
     const names = o.threads ?? ['Server thread'];
-    const model = buildModel({
+    const model = modelOf({
         metadata: {
             sampler_engine: o.engine,
             ...(o.included === undefined

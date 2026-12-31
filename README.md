@@ -59,9 +59,12 @@ Run these in game or in the console. Capture while the problem is happening.
 | `--limit <n>` | Rows per section (default 12) |
 | `--no-micro` | Hide the long per-method list |
 | `--flags` | Suggest Java startup flags from the report's statistics |
+| `--explain <problem>` | Print one problem as a full task, by its number in the list or its id: exact settings, steps, how to check the fix |
 | `--stacks` | Show full call stacks |
-| `--json` | Machine-readable output. Leaves out who ran the profiler, startup arguments and server configs |
+| `--json` | One JSON result that is safe to share ([what is in it](docs/result.md)) |
+| `--include-private` | For yourself: adds the comment, all startup arguments and unmasked thread names |
 | `--rules <packs>` | Choose rule packs: `jvm`, `kotlin`, `groovy`, `paper`, `folia` (chosen automatically by default) |
+| `--rules-file <path>` | Add your own rules from a YAML file ([how to write one](docs/development.md#rules)) |
 
 `node src/cli/cli.ts --help` lists the rest.
 
@@ -87,6 +90,22 @@ node src/cli/cli.ts scan ./src
 
 A match is a place to look, not proof it is slow. Put `spark-reader:ignore` in a
 comment on the line, or the line above, to silence one.
+
+## Use it from an AI agent
+
+`spark-reader mcp` is an MCP server with three tools that only read: `diagnose`,
+`explain_problem` and `call_paths`. Add it to your agent's MCP settings:
+
+```json
+{
+  "mcpServers": {
+    "spark-reader": { "command": "node", "args": ["/path/to/spark-reader/src/cli/cli.ts", "mcp"] }
+  }
+}
+```
+
+Then ask it about a spark link or a downloaded report. More in
+[docs/result.md](docs/result.md#for-ai-agents).
 
 ## Limits
 

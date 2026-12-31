@@ -23,6 +23,8 @@ export interface FrameFacts {
     /** Plumbing nobody would name as a cost: the JDK, native code, shaded libraries, lambdas. */
     library: boolean;
     place: FramePlace;
+    /** Code of a server fork's own, which is neither Minecraft's nor Bukkit's or Paper's. */
+    feature: boolean;
     /** Index into FrameTable.plugins, or -1 for server and library code. */
     plugin: number;
     /** The server's own loop, where a plugin that wrapped it stops being responsible. */
@@ -65,6 +67,9 @@ const NEXT_HANDLER = /^io\.netty\.channel\.AbstractChannelHandlerContext#(fire|i
 /** Passed-through work that a plugin can really have asked for, unlike the tick itself. */
 const TRIGGERED: ReadonlySet<ContextId | null> = new Set<ContextId | null>(['events', 'tasks', 'saving']);
 
+/** The game, and the layers every Bukkit server shares. */
+const COMMON_SERVER = /^(net\.minecraft|com\.mojang|org\.bukkit|org\.spigotmc|io\.papermc|com\.destroystokyo|ca\.spottedleaf|co\.aikar|alternate\.current)\./;
+
 /** The class without its package, keeping the nested part. */
 export const shortClass = (className: string): string => className.slice(className.lastIndexOf('.') + 1);
 
@@ -77,8 +82,11 @@ export const outerClass = (className: string): string => {
     return dollar > 0 ? className.slice(0, dollar) : className;
 };
 
-/** Builds the lookup for one report. `knownMods` are the mod ids the report lists. */
-export function createFrameTable(classifier: Classifier, knownMods: ReadonlySet<string>): FrameTable {
+/**
+ * Builds the lookup for one report. `knownMods` are the mod ids the report lists.
+ * On a `fork`, server code that no other server has is marked as its own feature.
+ */
+export function createFrameTable(classifier: Classifier, knownMods: ReadonlySet<string>, fork = false): FrameTable {
     const frames: FrameFacts[] = [];
     const plugins: PluginRef[] = [];
     const pluginIds = new Map<string, number>();
@@ -140,6 +148,7 @@ export function createFrameTable(classifier: Classifier, knownMods: ReadonlySet<
             keyId: keyIdOf(key, frames.length),
             library,
             place,
+            feature: fork && plugin < 0 && !library && place === null && className.includes('.') && !COMMON_SERVER.test(className),
             plugin,
             endsPlugin: (place?.type === 'pass' && !TRIGGERED.has(place.context)) || NEXT_HANDLER.test(key),
             pacing: FRAME_PACING.test(key),

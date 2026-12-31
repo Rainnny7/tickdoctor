@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { buildClassifier } from '../src/core/classify/attribute.ts';
@@ -26,7 +26,7 @@ function cli(args: string[], env: Record<string, string> = {}) {
 test('a report is analysed with no config file', { skip: existsSync(join(ROOT, 'config.json')) }, () => {
     const run = cli([PROFILE, '--json']);
     assert.equal(run.status, 0, run.stderr);
-    assert.ok(JSON.parse(run.stdout).hot.length > 0);
+    assert.ok(JSON.parse(run.stdout).details.methods.length > 0);
     assert.equal(run.stderr.split('\n').filter((line) => line.includes('no source configured')).length, 1);
 });
 
@@ -100,9 +100,14 @@ test('the core never touches files, the network or anything else only Node has',
     const core = (await readdir(join(ROOT, 'src', 'core'), { recursive: true })).filter((file) => file.endsWith('.ts'));
     assert.ok(core.length > 20);
     for (const file of core) {
-        const text = await readFile(join(ROOT, 'src', 'core', file), 'utf8');
-        const outside = [...text.matchAll(/from '([^']+)'|import\('([^']+)'\)/g)].map((match) => match[1] ?? match[2]!)
-            .filter((target) => target.startsWith('node:') || /\/(cli|source|hprof|mcp)\//.test(target));
-        assert.deepEqual(outside, file.endsWith('decode.ts') ? ['node:url', 'node:path'] : [], file);
+        const path = join(ROOT, 'src', 'core', file);
+        const text = await readFile(path, 'utf8');
+        for (const [, target] of text.matchAll(/(?:from|import\(|import) ?'([^']+)'/g)) {
+            // packages that run in a browser as they are. The light build of protobufjs reads no files
+            const inside = target!.startsWith('.') ? !relative(join(ROOT, 'src', 'core'), resolve(dirname(path), target!)).startsWith('..') : ['protobufjs/light.js', 'yaml'].includes(target!);
+            assert.ok(inside, `${file} imports ${target}`);
+        }
+        const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');
+        assert.doesNotMatch(code, /\b(Buffer|process|require|__dirname)\b\s*[.(]|\bimport\.meta\b/, file);
     }
 });

@@ -4,7 +4,8 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { FindingsResult, Measure, Part, Problem, ProblemGroup } from './types.ts';
+import { show } from './settings/advice.ts';
+import type { Advice, FindingsResult, Measure, Part, Problem, ProblemGroup } from './types.ts';
 
 const WIDTH = 96;
 /** The first problems are worth the space. The rest get two lines. */
@@ -49,15 +50,37 @@ function firstStep(text: string): string {
 
 const amount = (value: number): string => (value >= 100 ? value.toFixed(0) : value >= 1 ? value.toFixed(1) : value.toFixed(2));
 
-function costText({ cost }: Problem, measure: Measure): string {
+function costText({ cost }: Problem, { slowTicksOverMs }: ProblemGroup, measure: Measure): string {
+    const tick = slowTicksOverMs !== null ? 'recorded slow tick' : 'tick';
     if (measure === 'allocation') {
         const rate = cost.megabytesPerSecond !== null ? `${amount(cost.megabytesPerSecond)} MB/s` : `${amount(cost.megabytes ?? 0)} MB`;
-        return cost.megabytesPerTick !== null ? `${rate}, ${amount(cost.megabytesPerTick)} MB per tick` : rate;
+        return cost.megabytesPerTick !== null ? `${rate}, ${amount(cost.megabytesPerTick)} MB per ${tick}` : rate;
     }
     if (measure === 'lock-wait') {
         return `${amount((cost.totalMs ?? 0) / 1000)} s of waiting`;
     }
-    return cost.msPerTick !== null ? `${amount(cost.msPerTick)} ms per tick` : '';
+    return cost.msPerTick !== null ? `${amount(cost.msPerTick)} ms per ${tick}` : '';
+}
+
+/** Advice in one line, saying whose it is when spark-reader did not write it. */
+const adviceText = ({ text, from }: Advice): string => `${firstStep(text)}${from ? ` (from your ${from})` : ''}`;
+
+/** What the settings say that is no advice: those that are low already, and those nobody could check. */
+function settingsText({ settings, forkSettings }: Problem): string | null {
+    const parts: string[] = [];
+    const low = settings.filter(({ status }) => status === 'low');
+    if (low.length) {
+        parts.push(`already low: ${low.slice(0, 2).map(({ key, now }) => `${key} ${show(now!)}`).join(', ')}.`);
+    }
+    const unknown = settings.filter(({ status }) => status === 'could-not-check');
+    if (unknown.length) {
+        parts.push(`could not check ${unknown.slice(0, 2).map(({ name }) => name.toLowerCase()).join(' and ')}, because ${unknown[0]!.reason}.`);
+    }
+    const [fits] = forkSettings;
+    if (fits) {
+        parts.push(`${fits.key} in ${fits.file}${fits.now === null ? '' : ` (now ${show(fits.now)})`} may be the setting for it. Only the name says so.`);
+    }
+    return parts.length ? parts.join(' ') : null;
 }
 
 /** As many parts as fit in `lines`, never cut in the middle of one. */
@@ -74,13 +97,13 @@ function renderParts(parts: Part[], label: string, lines: number): string[] {
     return out;
 }
 
-function renderProblem(problem: Problem, rank: number, measure: Measure, detailed: boolean): string[] {
+function renderProblem(problem: Problem, group: ProblemGroup, rank: number, measure: Measure, detailed: boolean): string[] {
     const { evidence, confidence } = problem;
-    const cost = costText(problem, measure);
+    const cost = costText(problem, group, measure);
     const yours = problem.owner.type === 'yours' ? ' [your code]' : '';
     const out = [clean(` ${String(rank).padStart(2)}. ${problem.cost.percent.toFixed(1).padStart(4)}%  ${problem.title}${yours}${cost ? `  (${cost})` : ''}`)];
 
-    if (detailed && rank === 1) {
+    if (detailed && (rank === 1 || problem.kind === 'server' || problem.kind === 'shared-method')) {
         out.push(...wrap(firstStep(problem.explanation), INDENT, 'why:       '));
     }
     const where = evidence.sites.length ? evidence.sites : evidence.inside;
@@ -102,13 +125,20 @@ function renderProblem(problem: Problem, rank: number, measure: Measure, detaile
     for (const { method, file, line } of problem.source) {
         out.push(clean(`${INDENT}source:    ${method} at ${file}:${line}`));
     }
-    const first = problem.advice[0];
+    const [first, second] = problem.advice;
     if (first) {
-        out.push(...wrap(firstStep(first.text), INDENT, 'do:        '));
+        out.push(...wrap(adviceText(first), INDENT, 'do:        '));
+    }
+    if (second && !second.gameplay) {
+        out.push(...wrap(adviceText(second), INDENT, 'then:      '));
+    }
+    const settings = settingsText(problem);
+    if (settings) {
+        out.push(...wrap(settings, INDENT, 'settings:  '));
     }
     const felt = problem.advice.find((advice) => advice.gameplay);
     if (felt?.gameplay && felt !== first) {
-        out.push(...wrap(`${firstStep(felt.text)} Players notice: ${felt.gameplay.effect}. To undo, ${felt.gameplay.undo}.`, INDENT, 'or:        '));
+        out.push(...wrap(`${adviceText(felt)} Players notice: ${felt.gameplay.effect}. To undo, ${felt.gameplay.undo}.`, INDENT, 'or:        '));
     }
     if (confidence.level !== 'high') {
         out.push(...wrap(`${confidence.level}: ${confidence.reason}`, INDENT, 'certainty: '));
@@ -122,8 +152,8 @@ function renderGroup(group: ProblemGroup, measure: Measure, detailed: number): s
         : measure === 'lock-wait' ? `of ${single ? 'its' : 'their'} lock waiting`
             : `of the time ${single ? 'it was' : 'they were'} busy`;
     const busy = group.averageBusyThreads !== null && group.role !== 'tick' ? `, ${group.averageBusyThreads.toFixed(1)} busy on average` : '';
-    const out = [clean(`${group.title}, in % ${unit}${busy}`)];
-    group.problems.forEach((problem, i) => out.push(...renderProblem(problem, i + 1, measure, i < detailed)));
+    const out = wrap(`${group.title}, in % ${unit}${busy}`, '');
+    group.problems.forEach((problem, i) => out.push(...renderProblem(problem, group, i + 1, measure, i < detailed)));
     const largest = group.unexplained.largest.filter(({ percent }) => percent >= 0.5).map(({ name, percent }) => `${name} ${percent.toFixed(1)}%`);
     out.push(...wrap(`not listed: many small costs${largest.length ? `, the largest ${largest.join(', ')}` : ''}`, ' '.repeat(12), '')
         .map((line, i) => (i === 0 ? `     ${group.unexplained.percent.toFixed(1).padStart(4)}%  ${line.trimStart()}` : line)));
@@ -140,10 +170,14 @@ const LEVEL_MARKS = { healthy: 'OK', spikes: 'SPIKES', overloaded: 'OVERLOADED',
 
 /** The result as plain text for the top of a report. */
 export function renderProblems(result: FindingsResult): string {
-    const { verdict, answerable, main, others, machine, measure } = result;
-    const out: string[] = [...wrap(verdict.headline, '', `[${LEVEL_MARKS[verdict.level]}] `)];
+    const { verdict, suspect, answerable, main, others, machine, measure } = result;
+    const once = verdict.level === 'spikes' && verdict.pattern?.kind === 'once';
+    const out: string[] = [...wrap(verdict.headline, '', `[${once ? 'ONE FREEZE' : LEVEL_MARKS[verdict.level]}] `)];
     for (const reason of verdict.reasons) {
         out.push(...wrap(reason, '  ', '- '));
+    }
+    if (suspect) {
+        out.push(...wrap(suspect.text, '  '));
     }
     if (verdict.capture) {
         out.push(...wrap(verdict.capture.why, '  '), `    ${verdict.capture.command}`);
@@ -168,6 +202,7 @@ export function renderProblems(result: FindingsResult): string {
         for (const group of others) {
             out.push('', ...renderGroup(group, measure, 0));
         }
+        out.push('', ...wrap('For everything about one of these, with its settings, a part for the developer and how to check the fix, add --explain and its number.', ''));
     }
 
     const possible = machine.filter((cause) => !cause.likelyCause);

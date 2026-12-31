@@ -13,7 +13,7 @@ import { projectConfig, heapFixture } from './support/profiles.ts';
 
 test('flags the planted heap suspect', async () => {
     const buf = await heapFixture();
-    const decoded = await decode(buf, 'heap');
+    const decoded = decode(buf, 'heap');
     assert.equal(decoded.type, 'heap');
     const report = analyseHeap(decoded.data as HeapData, buildClassifier(projectConfig()));
 

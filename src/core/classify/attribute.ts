@@ -1,5 +1,5 @@
 import { nativeWorkKind } from './idle.ts';
-import type { Config, Node } from '../format/types.ts';
+import type { Config } from '../format/types.ts';
 
 /**
  * Classifies a stack frame by owner.
@@ -172,23 +172,35 @@ export function buildClassifier(config: Config, classSources: Record<string, str
     const ours = config.codebases.map((c) => ({ name: c.name, prefixes: c.packages, exclude: c.exclude ?? [] }));
     const ourNames = ours.map((o) => o.name);
     const ourSet = new Set(ourNames);
-    const cache = new Map<string, Owner>();
+    /** By class, because only native code needs the method too. Null marks native code. */
+    const ownerOfClass = new Map<string, Owner | null>();
+    const ownerOfNative = new Map<string, Owner>();
 
     return {
         ourNames,
         isOurs: (owner) => ourSet.has(owner),
         ownerOf(className, methodName = '') {
-            const cacheKey = `${className}#${methodName}`;
-            const hit = cache.get(cacheKey);
-            if (hit !== undefined) return hit;
-
-            const owner = classify(className, methodName);
-            cache.set(cacheKey, owner);
-            return owner;
+            let owner = ownerOfClass.get(className);
+            if (owner === undefined) {
+                owner = classify(className);
+                ownerOfClass.set(className, owner);
+            }
+            if (owner !== null) {
+                return owner;
+            }
+            const key = `${className}#${methodName}`;
+            const native = ownerOfNative.get(key) ?? nativeOwner(className, methodName);
+            ownerOfNative.set(key, native);
+            return native;
         },
     };
 
-    function classify(className: string, methodName: string): Owner {
+    function nativeOwner(className: string, methodName: string): Owner {
+        const kind = methodName ? nativeWorkKind(normaliseClass(className).className, methodName) : null;
+        return kind === 'gc' || kind === 'jit' ? `native:${kind}` : 'native';
+    }
+
+    function classify(className: string): Owner | null {
         if (!className) return 'unknown';
 
         const { className: base } = normaliseClass(className);
@@ -202,10 +214,7 @@ export function buildClassifier(config: Config, classSources: Record<string, str
         }
 
         if (NATIVE_CLASS.test(base)) {
-            const kind = methodName ? nativeWorkKind(base, methodName) : null;
-            if (kind === 'gc') return 'native:gc';
-            if (kind === 'jit') return 'native:jit';
-            return 'native';
+            return null;
         }
 
         for (const { owner, prefixes } of PLATFORM_OWNERS) {
@@ -226,21 +235,4 @@ export function buildClassifier(config: Config, classSources: Record<string, str
         }
         return null;
     }
-}
-
-/**
- * Walk a stack (innermost first) to the nearest frame we own. A hot
- * `ArrayList.contains` frame is only actionable once you know which of our
- * methods called it.
- */
-export function blameFrame(
-    stack: Node[],
-    classifier: Classifier,
-): { node: Node; owner: Owner; depth: number } | null {
-    for (let i = 0; i < stack.length; i++) {
-        const node = stack[i]!;
-        const owner = classifier.ownerOf(node.className, node.methodName);
-        if (classifier.isOurs(owner)) return { node, owner, depth: i };
-    }
-    return null;
 }

@@ -8,9 +8,9 @@ import test from 'node:test';
 import { analyse } from '../src/core/details/analyze.ts';
 import { buildClassifier } from '../src/core/classify/attribute.ts';
 import { buildIndex, sourceLookup } from '../src/source/source.ts';
-import { buildModel } from '../src/core/tree/tree.ts';
-import type { Config, SamplerData } from '../src/core/format/types.ts';
+import type { Config } from '../src/core/format/types.ts';
 import { sampler, projectConfig } from './support/profiles.ts';
+import { modelOf } from './support/raw.ts';
 
 test('rolls every contributing leaf frame into one row against buildLore', async () => {
     const model = await sampler();
@@ -97,13 +97,13 @@ test('a hot leaf shared by several callers is split per caller, not blamed whole
                 ],
             },
         ],
-    } as unknown as SamplerData;
+    };
 
     const config: Config = {
         rulePacks: 'auto',
         codebases: [{ name: 'mine', path: '.', sourceRoots: [], packages: ['com.example.plugin.'], extensions: ['.java'] }],
     };
-    const model = buildModel(shared);
+    const model = modelOf(shared);
     const frames = attributeFrames(model, buildClassifier(config, model.classSources));
 
     const mapGets = frames.filter((f) => f.methodName === 'get' && f.className.endsWith('ConcurrentHashMap'));
@@ -158,10 +158,10 @@ test('called time is charged to the caller, and class sources widen without clai
                 ],
             },
         ],
-    } as unknown as SamplerData;
+    };
 
     const config: Config = { rulePacks: 'auto', codebases: [] };
-    const model = buildModel(data);
+    const model = modelOf(data);
     const shares = ownerSelfTime(model, buildClassifier(config, model.classSources));
 
     assert.equal(
