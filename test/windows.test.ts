@@ -5,20 +5,20 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analyse } from '../src/analyze.ts';
-import { buildClassifier } from '../src/attribute.ts';
-import { buildIndex } from '../src/source.ts';
-import { splitTime } from '../src/idle.ts';
-import { buildModel } from '../src/tree.ts';
-import { aggregationMode, hottest, profileDurationMs, splitWindows, windowInfos } from '../src/windows.ts';
-import type { Config, SamplerData } from '../src/types.ts';
+import { analyse } from '../src/core/details/analyze.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
+import { buildIndex, sourceLookup } from '../src/source/source.ts';
+import { splitTime } from '../src/core/classify/idle.ts';
+import { buildModel } from '../src/core/tree/tree.ts';
+import { aggregationMode, hottest, profileDurationMs, splitWindows, windowInfos } from '../src/core/tree/windows.ts';
+import type { Config, SamplerData } from '../src/core/format/types.ts';
 import { sampler, projectConfig } from './support/profiles.ts';
 
 test('picks the planted bad window by mspt_max', async () => {
     const model = await sampler();
     const config = projectConfig();
     const index = await buildIndex(config);
-    const analysis = await analyse(model, config, index, { badCount: 1 });
+    const analysis = await analyse(model, config, sourceLookup(config, index), { badCount: 1 });
 
     assert.equal(analysis.split.metric, 'mspt_max');
     assert.equal(analysis.split.bad.length, 1);

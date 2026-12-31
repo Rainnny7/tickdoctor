@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import protobuf from 'protobufjs';
-import { decode } from '../src/decode.ts';
+import { decode } from '../src/core/format/decode.ts';
 import { samplerFixture } from './support/profiles.ts';
 
 const PROTO_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'proto');

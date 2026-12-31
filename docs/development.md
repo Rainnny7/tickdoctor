@@ -10,6 +10,15 @@ npm test
 `test/support/fixture.ts` writes made-up reports in spark's wire shape with a
 known problem planted in them. Real reports are never committed.
 
+## Layout
+
+| Folder | Holds |
+|---|---|
+| `src/core/` | Everything that reads a report and judges it. Runs in a browser too, so it never touches files or the network |
+| `src/cli/` | Arguments, downloads and text output |
+| `src/source/` | Finding and reading your own source code |
+| `src/hprof/` | Reading Java heap dumps |
+
 ## How attribution works
 
 - **Idle time is left out** of percentages, so a large pool of sleeping threads
@@ -26,7 +35,7 @@ known problem planted in them. Real reports are never committed.
 
 ## How the ranked list is made
 
-`src/findings/` turns the call trees into a verdict and a list.
+`src/core/findings/` turns the call trees into a verdict and a list.
 
 - **The verdict uses only tick rate and tick times**, never the call tree. Every
   profile has a largest cost, on a healthy server too.
@@ -43,7 +52,7 @@ A rule explains a problem that was already measured. It never creates a row.
 A rule has a `trace` signal (a frame that ran) and/or a `source` signal (a line
 of your code). `under` requires a caller further out, for example the tick loop,
 and `maxDepth` limits how far from the leaf the frame may be. Packs live in
-`src/rules/`.
+`src/core/rules/`.
 
 A `trace` regex must name a `class#method` that really appears in stacks. Check
 it against server mappings, library source or a real report. A frame that runs

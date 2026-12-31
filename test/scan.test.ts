@@ -6,14 +6,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
-import { buildIndex } from '../src/source.ts';
-import type { Config } from '../src/types.ts';
+import { buildIndex } from '../src/source/source.ts';
+import type { Config } from '../src/core/format/types.ts';
 
 test('static scan reads the codebase and flags anti-patterns, language-gated', async () => {
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
-    const { scanCodebase } = await import('../src/scan.ts');
-    const { resolveRules } = await import('../src/rules/index.ts');
+    const { scanCodebase } = await import('../src/source/scan.ts');
+    const { resolveRules } = await import('../src/core/rules/index.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-scan-'));
     try {
@@ -44,8 +44,8 @@ test('static scan reads the codebase and flags anti-patterns, language-gated', a
 test('scan suppresses via spark-reader:ignore and respects source precision', async () => {
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
-    const { scanCodebase } = await import('../src/scan.ts');
-    const { resolveRules } = await import('../src/rules/index.ts');
+    const { scanCodebase } = await import('../src/source/scan.ts');
+    const { resolveRules } = await import('../src/core/rules/index.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-sup-'));
     try {
@@ -77,7 +77,7 @@ test('scan suppresses via spark-reader:ignore and respects source precision', as
 test('an async-engine frame with no line number points at the method, not the class header', async () => {
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
-    const { locate } = await import('../src/source.ts');
+    const { locate } = await import('../src/source/source.ts');
 
     const dir = await mkdtemp(join(tmpdir(), 'spark-locate-'));
     try {

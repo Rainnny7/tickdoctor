@@ -9,9 +9,9 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { decode } from '../../src/decode.ts';
-import { buildModel } from '../../src/tree.ts';
-import type { Config, Model } from '../../src/types.ts';
+import { decode } from '../../src/core/format/decode.ts';
+import { buildModel } from '../../src/core/tree/tree.ts';
+import type { Config, Model } from '../../src/core/format/types.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 

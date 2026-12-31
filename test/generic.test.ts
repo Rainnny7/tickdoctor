@@ -11,7 +11,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { buildClassifier } from '../src/attribute.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PROFILE = join(ROOT, 'test', 'support', 'fixture.sparkprofile');
@@ -20,7 +20,7 @@ const PROFILE = join(ROOT, 'test', 'support', 'fixture.sparkprofile');
 function cli(args: string[], env: Record<string, string> = {}) {
     const environment = { ...process.env };
     delete environment['SPARK_READER_CONFIG'];
-    return spawnSync(process.execPath, [join(ROOT, 'src', 'cli.ts'), ...args], { encoding: 'utf8', env: { ...environment, ...env } });
+    return spawnSync(process.execPath, [join(ROOT, 'src', 'cli', 'cli.ts'), ...args], { encoding: 'utf8', env: { ...environment, ...env } });
 }
 
 test('a report is analysed with no config file', { skip: existsSync(join(ROOT, 'config.json')) }, () => {
@@ -93,5 +93,16 @@ test('no name belonging to one server appears in the code, docs or tests', async
     for (const file of files) {
         const match = banned.exec(await readFile(join(ROOT, file), 'utf8'));
         assert.equal(match, null, `${file} mentions "${match?.[0]}"`);
+    }
+});
+
+test('the core never touches files, the network or anything else only Node has', async () => {
+    const core = (await readdir(join(ROOT, 'src', 'core'), { recursive: true })).filter((file) => file.endsWith('.ts'));
+    assert.ok(core.length > 20);
+    for (const file of core) {
+        const text = await readFile(join(ROOT, 'src', 'core', file), 'utf8');
+        const outside = [...text.matchAll(/from '([^']+)'|import\('([^']+)'\)/g)].map((match) => match[1] ?? match[2]!)
+            .filter((target) => target.startsWith('node:') || /\/(cli|source|hprof|mcp)\//.test(target));
+        assert.deepEqual(outside, file.endsWith('decode.ts') ? ['node:url', 'node:path'] : [], file);
     }
 });

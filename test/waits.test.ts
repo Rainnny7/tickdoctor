@@ -7,12 +7,12 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildClassifier } from '../src/attribute.ts';
-import { attributeFrames, ownerSelfTime } from '../src/blame.ts';
-import { activeByThread, nativeWorkKind, splitTime } from '../src/idle.ts';
-import { buildModel } from '../src/tree.ts';
-import type { Model, SamplerData, SamplerMode } from '../src/types.ts';
-import { describeWait } from '../src/waits/site.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
+import { attributeFrames, ownerSelfTime } from '../src/core/tree/blame.ts';
+import { activeByThread, nativeWorkKind, splitTime } from '../src/core/classify/idle.ts';
+import { buildModel } from '../src/core/tree/tree.ts';
+import type { Model, SamplerData, SamplerMode } from '../src/core/format/types.ts';
+import { describeWait } from '../src/core/classify/waits/site.ts';
 
 interface Stack {
     frames: string[];

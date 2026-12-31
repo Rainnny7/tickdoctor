@@ -5,11 +5,11 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildModel } from '../src/tree.ts';
-import type { SamplerData } from '../src/types.ts';
+import { buildModel } from '../src/core/tree/tree.ts';
+import type { SamplerData } from '../src/core/format/types.ts';
 
 test('active time is reported per thread, with parked threads excluded', async () => {
-    const { activeByThread } = await import('../src/idle.ts');
+    const { activeByThread } = await import('../src/core/classify/idle.ts');
 
     const data = {
         metadata: {},
@@ -46,7 +46,7 @@ test('active time is reported per thread, with parked threads excluded', async (
 });
 
 test('a blocking read is idle under the console and a stall under a region file', async () => {
-    const { activeByThread } = await import('../src/idle.ts');
+    const { activeByThread } = await import('../src/core/classify/idle.ts');
 
     const data = {
         metadata: {},
@@ -92,7 +92,7 @@ test('a blocking read is idle under the console and a stall under a region file'
 });
 
 test('stdin without jline and a blocking UDP receive are idle', async () => {
-    const { activeByThread } = await import('../src/idle.ts');
+    const { activeByThread } = await import('../src/core/classify/idle.ts');
 
     const data = {
         metadata: {},
@@ -144,7 +144,7 @@ test('stdin without jline and a blocking UDP receive are idle', async () => {
 });
 
 test('glibc internal futex waits and the io_uring completion wait are idle', async () => {
-    const { activeByThread } = await import('../src/idle.ts');
+    const { activeByThread } = await import('../src/core/classify/idle.ts');
 
     const data = {
         metadata: {},
@@ -207,7 +207,7 @@ test('glibc internal futex waits and the io_uring completion wait are idle', asy
 });
 
 test('a thread stopped at a safepoint is waiting, not burning a bare libc syscall', async () => {
-    const { activeByThread } = await import('../src/idle.ts');
+    const { activeByThread } = await import('../src/core/classify/idle.ts');
 
     const data = {
         metadata: {},

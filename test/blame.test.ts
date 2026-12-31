@@ -5,18 +5,18 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analyse } from '../src/analyze.ts';
-import { buildClassifier } from '../src/attribute.ts';
-import { buildIndex } from '../src/source.ts';
-import { buildModel } from '../src/tree.ts';
-import type { Config, SamplerData } from '../src/types.ts';
+import { analyse } from '../src/core/details/analyze.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
+import { buildIndex, sourceLookup } from '../src/source/source.ts';
+import { buildModel } from '../src/core/tree/tree.ts';
+import type { Config, SamplerData } from '../src/core/format/types.ts';
 import { sampler, projectConfig } from './support/profiles.ts';
 
 test('rolls every contributing leaf frame into one row against buildLore', async () => {
     const model = await sampler();
     const config = projectConfig();
     const index = await buildIndex(config);
-    const analysis = await analyse(model, config, index, { badCount: 1 });
+    const analysis = await analyse(model, config, sourceLookup(config, index), { badCount: 1 });
 
     const top = analysis.hot.find((h) => h.title === 'com.example.menu.MenuUtils.buildLore');
     assert.ok(top, 'buildLore has a row');
@@ -37,7 +37,7 @@ test('maps the blamed method back to real source', async () => {
     const model = await sampler();
     const config = projectConfig();
     const index = await buildIndex(config);
-    const analysis = await analyse(model, config, index, { badCount: 1 });
+    const analysis = await analyse(model, config, sourceLookup(config, index), { badCount: 1 });
 
     const top = analysis.hot.find((h) => h.title === 'com.example.menu.MenuUtils.buildLore');
     assert.ok(top, 'buildLore has a row');
@@ -61,7 +61,7 @@ test('maps the blamed method back to real source', async () => {
  * over-reported one plugin's cache read by ~9x and named threads it never ran on.
  */
 test('a hot leaf shared by several callers is split per caller, not blamed wholesale', async () => {
-    const { attributeFrames } = await import('../src/blame.ts');
+    const { attributeFrames } = await import('../src/core/tree/blame.ts');
 
     const shared = {
         metadata: {},
@@ -128,7 +128,7 @@ test('a hot leaf shared by several callers is split per caller, not blamed whole
  *     names the classes it resolved, but never into a shaded common library
  */
 test('called time is charged to the caller, and class sources widen without claiming shaded libs', async () => {
-    const { ownerSelfTime } = await import('../src/blame.ts');
+    const { ownerSelfTime } = await import('../src/core/tree/blame.ts');
 
     const data = {
         metadata: {},

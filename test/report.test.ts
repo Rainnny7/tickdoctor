@@ -13,12 +13,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import protobuf from 'protobufjs';
 
-import { analyse } from '../src/analyze.ts';
-import { buildClassifier } from '../src/attribute.ts';
-import { renderHeap, renderSampler } from '../src/report.ts';
-import { analyseHeap } from '../src/heap.ts';
-import { buildModel } from '../src/tree.ts';
-import type { Config, SamplerData } from '../src/types.ts';
+import { analyse } from '../src/core/details/analyze.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
+import { renderHeap, renderSampler } from '../src/cli/report.ts';
+import { analyseHeap } from '../src/core/details/heap.ts';
+import { buildModel } from '../src/core/tree/tree.ts';
+import type { Config, SamplerData } from '../src/core/format/types.ts';
+import { sourceLookup } from '../src/source/source.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const NO_SOURCE: Config = { codebases: [] };
@@ -64,7 +65,7 @@ async function rendered(metadata: Record<string, unknown> = {}, statistics: Reco
             ]),
         ],
     } as unknown as SamplerData);
-    const analysis = await analyse(model, NO_SOURCE, new Map());
+    const analysis = await analyse(model, NO_SOURCE, sourceLookup(NO_SOURCE, new Map()));
     return { analysis, text: renderSampler(analysis, buildClassifier(NO_SOURCE)) };
 }
 
@@ -127,7 +128,7 @@ test('your own method is listed however many platform frames outrank it', async 
     } as unknown as SamplerData);
     const config: Config = { codebases: [{ name: 'mine', path: '.', sourceRoots: [], packages: ['com.example.'], extensions: ['.java'] }] };
 
-    const analysis = await analyse(model, config, new Map(), { micro: true, onlyOurs: true });
+    const analysis = await analyse(model, config, sourceLookup(config, new Map()), { micro: true, onlyOurs: true });
     assert.deepEqual(analysis.ours.map((h) => h.title), ['com.example.Small.work']);
     assert.deepEqual(analysis.hot.map((h) => h.title), ['com.example.Small.work']);
 });
@@ -178,7 +179,7 @@ test('JSON output names nobody and repeats no startup arguments or server config
     for (const [mode, args] of [['EXECUTION', []], ['ALLOCATION', []], ['EXECUTION', ['--flags']]] as const) {
         data.metadata.sampler_mode = mode;
         await writeFile(file, SamplerData.encode(SamplerData.fromObject(data)).finish());
-        const run = spawnSync(process.execPath, [join(ROOT, 'src', 'cli.ts'), file, '--json', ...args], { encoding: 'utf8' });
+        const run = spawnSync(process.execPath, [join(ROOT, 'src', 'cli', 'cli.ts'), file, '--json', ...args], { encoding: 'utf8' });
         assert.equal(run.status, 0, run.stderr);
         assert.doesNotMatch(run.stdout, /planted/, `${mode} ${args.join(' ')}`);
 

@@ -5,14 +5,15 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildClassifier } from '../src/attribute.ts';
-import { buildModel } from '../src/tree.ts';
-import type { Config, SamplerData } from '../src/types.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
+import { NO_SOURCE } from '../src/core/format/source.ts';
+import { buildModel } from '../src/core/tree/tree.ts';
+import type { Config, SamplerData } from '../src/core/format/types.ts';
 
 test('allocation mode attributes JVM alloc-stub bytes up to the owning method', async () => {
-    const { analyseAllocations } = await import('../src/alloc.ts');
-    const { buildClassifier } = await import('../src/attribute.ts');
-    const { buildModel } = await import('../src/tree.ts');
+    const { analyseAllocations } = await import('../src/core/details/alloc.ts');
+    const { buildClassifier } = await import('../src/core/classify/attribute.ts');
+    const { buildModel } = await import('../src/core/tree/tree.ts');
 
     // A synthetic ALLOCATION profile: app.Foo#bar -> ArrayList.add -> the JVM
     // allocation stub, which carries ALL the bytes (that's how alloc profiles
@@ -39,7 +40,7 @@ test('allocation mode attributes JVM alloc-stub bytes up to the owning method', 
     assert.equal(model.mode, 'ALLOCATION');
     const config: Config = { rulePacks: 'auto', codebases: [{ name: 'app', path: '/x', sourceRoots: ['.'], packages: ['app.'], extensions: ['.kt'] }] };
     const classifier = buildClassifier(config, {});
-    const report = await analyseAllocations(model, config, new Map(), classifier, {});
+    const report = await analyseAllocations(model, NO_SOURCE, classifier, {});
 
     assert.equal(report.totalBytes, 1000, 'all sampled bytes counted once');
     // the 1000 bytes on the JVM stub must roll up to app.Foo#bar, NOT stay on the stub
@@ -57,7 +58,7 @@ test('allocation mode attributes JVM alloc-stub bytes up to the owning method', 
     // nearest application frame (here app.Foo, classified 'other') rather than
     // giving up. Vendored/JDK plumbing is walked through, not blamed.
     const noMatch: Config = { rulePacks: 'auto', codebases: [{ name: 'zzz', path: '/x', sourceRoots: ['.'], packages: ['zzz.'], extensions: ['.kt'] }] };
-    const be = await analyseAllocations(model, noMatch, new Map(), buildClassifier(noMatch, {}), {});
+    const be = await analyseAllocations(model, NO_SOURCE, buildClassifier(noMatch, {}), {});
     assert.equal(be.attribution, 'best-effort');
     assert.equal(be.sites[0]?.key, 'app.Foo#bar', 'best-effort blames the app frame, not java.util.ArrayList or the JVM stub');
     assert.equal(be.sites[0]?.bytes, 1000);
@@ -65,7 +66,7 @@ test('allocation mode attributes JVM alloc-stub bytes up to the owning method', 
 
 /** 3000 bytes by one method over two 30 second windows of 600 ticks each. */
 async function allocationReport(engine: 'JAVA' | 'ASYNC', included?: number) {
-    const { analyseAllocations } = await import('../src/alloc.ts');
+    const { analyseAllocations } = await import('../src/core/details/alloc.ts');
     const model = buildModel({
         metadata: {
             sampler_mode: 'ALLOCATION',
@@ -87,7 +88,7 @@ async function allocationReport(engine: 'JAVA' | 'ASYNC', included?: number) {
     } as unknown as SamplerData);
     const config: Config = { codebases: [] };
     const classifier = buildClassifier(config);
-    return { report: await analyseAllocations(model, config, new Map(), classifier), classifier };
+    return { report: await analyseAllocations(model, NO_SOURCE, classifier), classifier };
 }
 
 test('allocation per tick uses the ticks sampled, and per second the time sampled', async () => {
@@ -103,7 +104,7 @@ test('allocation per tick uses the ticks sampled, and per second the time sample
 });
 
 test('allocation text shows the rate, and mentions config only as optional', async () => {
-    const { renderAllocation } = await import('../src/report.ts');
+    const { renderAllocation } = await import('../src/cli/report.ts');
     const { report, classifier } = await allocationReport('ASYNC');
     const text = renderAllocation(report, classifier);
     assert.match(text, /per second\s+50B\/s · over 60\.0s/);

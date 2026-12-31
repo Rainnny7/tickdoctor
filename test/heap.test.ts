@@ -5,10 +5,10 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildClassifier } from '../src/attribute.ts';
-import { decode } from '../src/decode.ts';
-import { analyseHeap } from '../src/heap.ts';
-import type { HeapData } from '../src/types.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
+import { decode } from '../src/core/format/decode.ts';
+import { analyseHeap } from '../src/core/details/heap.ts';
+import type { HeapData } from '../src/core/format/types.ts';
 import { projectConfig, heapFixture } from './support/profiles.ts';
 
 test('flags the planted heap suspect', async () => {

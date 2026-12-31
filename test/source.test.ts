@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { loadIndex } from '../src/source.ts';
-import type { Config } from '../src/types.ts';
+import { loadIndex } from '../src/source/source.ts';
+import type { Config } from '../src/core/format/types.ts';
 
 test('the index cache survives a run with no codebases and notices a file swapped for an older one', async () => {
     const { mkdtemp, rm, stat, utimes, writeFile } = await import('node:fs/promises');

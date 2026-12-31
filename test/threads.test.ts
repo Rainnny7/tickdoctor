@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 test('auto-detects tick threads structurally and by name, excluding idle pools', async () => {
-    const { detectTickThreads } = await import('../src/threads.ts');
+    const { detectTickThreads } = await import('../src/core/classify/threads.ts');
     const threads = [
         // by tick frame, the fork-agnostic signal
         { name: 'Server thread', children: [{ class_name: 'net.minecraft.server.level.ServerLevel', method_name: 'tick' }] },
@@ -33,7 +33,7 @@ test('auto-detects tick threads structurally and by name, excluding idle pools',
 });
 
 const tickThreadsOf = async (name: string, className = 'x.Y', methodName = 'z') => {
-    const { detectTickThreads } = await import('../src/threads.ts');
+    const { detectTickThreads } = await import('../src/core/classify/threads.ts');
     return detectTickThreads([{ name, children: [{ class_name: className, method_name: methodName }] }]);
 };
 
@@ -68,14 +68,14 @@ test('does not take a similar name or a helper method for the tick', async () =>
 });
 
 test('a pooled label counts all its threads', async () => {
-    const { describeDetection, parseThreadLabel } = await import('../src/threads.ts');
+    const { describeDetection, parseThreadLabel } = await import('../src/core/classify/threads.ts');
     assert.deepEqual(parseThreadLabel('Region Scheduler Thread (x44)'), { name: 'Region Scheduler Thread', count: 44 });
     assert.deepEqual(parseThreadLabel('Server thread'), { name: 'Server thread', count: 1 });
     assert.equal(describeDetection(await tickThreadsOf('Region Scheduler Thread (x44)')), '44 by thread name');
 });
 
 test('gives each thread a role', async () => {
-    const { threadRole } = await import('../src/threads.ts');
+    const { threadRole } = await import('../src/core/classify/threads.ts');
     const roles: Array<[string, string]> = [
         ['Server thread', 'tick'],
         ['Netty Epoll Server IO (x4)', 'network'],

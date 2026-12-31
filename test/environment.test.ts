@@ -52,7 +52,7 @@ function metadataFrom(o: {
 }
 
 test('runtime section names a GC pause the frame list cannot show', async () => {
-    const { describeEnvironment, parseVmArgs, parseSize } = await import('../src/environment.ts');
+    const { describeEnvironment, parseVmArgs, parseSize } = await import('../src/core/runtime/environment.ts');
 
     // flags: value form, boolean +/- form, and heap sizes
     const flags = parseVmArgs(AIKAR_30G);
@@ -115,7 +115,7 @@ test('runtime section names a GC pause the frame list cannot show', async () => 
 });
 
 test('runtime section refuses an interval that does not reconcile with uptime', async () => {
-    const { describeEnvironment } = await import('../src/environment.ts');
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
 
     // avg_frequency is milliseconds and both sources derive it as uptime/total,
     // so total*frequency is the check. Reading the unit as microseconds turns a
@@ -138,7 +138,7 @@ test('runtime section refuses an interval that does not reconcile with uptime', 
 });
 
 test('runtime section says when the native rules cannot fire at all', async () => {
-    const { describeEnvironment } = await import('../src/environment.ts');
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
     const base = metadataFrom({
         uptime: 85_985_182,
         youngTotal: 3919,
@@ -172,12 +172,12 @@ test('runtime section says when the native rules cannot fire at all', async () =
 });
 
 test('a profile without statistics degrades to no runtime section', async () => {
-    const { describeEnvironment } = await import('../src/environment.ts');
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
     assert.equal(describeEnvironment({}, { hasNativeSymbols: false, engine: 'ASYNC' }), null);
 });
 
 test('flag recommendations rewrite the real command line without touching unrelated args', async () => {
-    const { applyEdits, javaMajor } = await import('../src/flags.ts');
+    const { applyEdits, javaMajor } = await import('../src/core/runtime/flags.ts');
 
     assert.equal(javaMajor('25.0.4'), 25);
     assert.equal(javaMajor('21'), 21);
@@ -214,7 +214,7 @@ test('flag recommendations rewrite the real command line without touching unrela
  * only useful if the default it is being compared against is real.
  */
 test('region sizing matches G1 ergonomics rather than a rule of thumb', async () => {
-    const { ergonomicRegionSize } = await import('../src/flags.ts');
+    const { ergonomicRegionSize } = await import('../src/core/runtime/flags.ts');
     const M = 1024 ** 2;
     const G = 1024 ** 3;
 
@@ -228,8 +228,8 @@ test('region sizing matches G1 ergonomics rather than a rule of thumb', async ()
 });
 
 test('flags HotSpot no longer honours are reported per JDK version', async () => {
-    const { describeEnvironment } = await import('../src/environment.ts');
-    const { recommendFlags } = await import('../src/flags.ts');
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
+    const { recommendFlags } = await import('../src/core/runtime/flags.ts');
 
     const on = (version: string, vmArgs: string) =>
         recommendFlags({
@@ -265,8 +265,8 @@ test('flags HotSpot no longer honours are reported per JDK version', async () =>
 });
 
 test('flag recommendations follow the evidence, and say so when there is none', async () => {
-    const { describeEnvironment } = await import('../src/environment.ts');
-    const { recommendFlags } = await import('../src/flags.ts');
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
+    const { recommendFlags } = await import('../src/core/runtime/flags.ts');
 
     const envOf = (o: Parameters<typeof metadataFrom>[0]) =>
         describeEnvironment(metadataFrom(o), { hasNativeSymbols: true, engine: 'ASYNC' })!;
@@ -388,7 +388,7 @@ function withCollectors(gc: Record<string, { total: number; avg_time: number; av
 const G1_FLAGS = '-Xms30G -Xmx30G -XX:+AlwaysPreTouch -XX:MaxGCPauseMillis=200 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M';
 
 test('keeps the GC interval when collecting takes more than 20% of uptime', async () => {
-    const { describeEnvironment } = await import('../src/environment.ts');
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
     // 10 collections of 3000ms in 100000ms is 30% of it, leaving (100000-30000)/10 = 7000 between them
     const env = describeEnvironment(
         withCollectors({ 'G1 Old Generation': { total: 10, avg_time: 3000, avg_frequency: 7000 } }, ''),
@@ -398,7 +398,7 @@ test('keeps the GC interval when collecting takes more than 20% of uptime', asyn
 });
 
 test('long full collections are a finding, short ones are not', async () => {
-    const { describeEnvironment } = await import('../src/environment.ts');
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
     const ids = (avg: number) =>
         describeEnvironment(
             withCollectors({ 'G1 Old Generation': { total: 12, avg_time: avg, avg_frequency: 100_000 / 12 - avg } }, ''),
@@ -412,8 +412,8 @@ test('long full collections are a finding, short ones are not', async () => {
 });
 
 test('a concurrent cycle is not a pause, and G1 advice stays with G1', async () => {
-    const { describeEnvironment, pauseCollector } = await import('../src/environment.ts');
-    const { recommendFlags } = await import('../src/flags.ts');
+    const { describeEnvironment, pauseCollector } = await import('../src/core/runtime/environment.ts');
+    const { recommendFlags } = await import('../src/core/runtime/flags.ts');
     const zgc = describeEnvironment(
         withCollectors(
             {
@@ -453,7 +453,7 @@ test('a concurrent cycle is not a pause, and G1 advice stays with G1', async () 
 });
 
 test('exposes TPS and tick times over both periods', async () => {
-    const { describeEnvironment } = await import('../src/environment.ts');
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
     const env = describeEnvironment(withCollectors({}, ''), { hasNativeSymbols: true, engine: 'ASYNC' })!;
     assert.deepEqual(env.tps, { last1m: 12, last5m: 15, last15m: 18, target: 20 });
     assert.deepEqual(env.mspt, { mean: 20, median: 10, p95: 40, max: 300, ideal: 50 });

@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canonicalClass } from '../src/tree.ts';
+import { canonicalClass } from '../src/core/tree/tree.ts';
 import { sampler } from './support/profiles.ts';
 
 test('rebuilds the flat node pool into a tree', async () => {

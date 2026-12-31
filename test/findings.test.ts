@@ -5,10 +5,10 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildClassifier } from '../src/attribute.ts';
-import { findProblems, renderProblems, type FindingsResult, type ProblemGroup } from '../src/findings/index.ts';
-import { PACKS, resolveRules } from '../src/rules/index.ts';
-import { buildIndex } from '../src/source.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
+import { findProblems, renderProblems, type FindingsResult, type ProblemGroup } from '../src/core/findings/index.ts';
+import { PACKS, resolveRules } from '../src/core/rules/index.ts';
+import { buildIndex, sourceLookup } from '../src/source/source.ts';
 import { ENTITIES, IDLE, madeUp, PARK, problemsOf, SHOP, TICK, ZOMBIE, type Stack } from './support/madeup.ts';
 import { projectConfig } from './support/profiles.ts';
 
@@ -351,12 +351,12 @@ test('your own code comes with file and line, and the rule that explains it', as
         model, environment: null,
         classifier: buildClassifier(config, model.classSources),
         rules: resolveRules(Object.keys(PACKS)),
-        sourceIndex: await buildIndex(config),
+        source: sourceLookup(config, await buildIndex(config)),
     });
     const [problem] = result.main!.problems;
     assert.deepEqual(problem!.owner, { type: 'yours', name: 'example' });
     assert.equal(problem!.rule, 'minimessage-per-tick');
-    assert.match(problem!.source[0]!.file, /MenuUtils\.groovy$/);
+    assert.match(problem!.source[0]!.file, /^example\/.*MenuUtils\.groovy$/, 'not the path on this computer');
     assert.equal(problem!.source[0]!.line, 11);
     assert.match(renderProblems(result), /\[your code\]/);
 });

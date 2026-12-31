@@ -17,7 +17,7 @@ npm install
 ## Run
 
 ```bash
-node src/cli.ts https://spark.lucko.me/YOUR_CODE
+node src/cli/cli.ts https://spark.lucko.me/YOUR_CODE
 ```
 
 A link, the code on its own, or a downloaded file all work. No config file is
@@ -63,7 +63,7 @@ Run these in game or in the console. Capture while the problem is happening.
 | `--json` | Machine-readable output. Leaves out who ran the profiler, startup arguments and server configs |
 | `--rules <packs>` | Choose rule packs: `jvm`, `kotlin`, `groovy`, `paper`, `folia` (chosen automatically by default) |
 
-`node src/cli.ts --help` lists the rest.
+`node src/cli/cli.ts --help` lists the rest.
 
 The longer explanation of each fix is in [REMEDIATION.md](REMEDIATION.md).
 
@@ -82,7 +82,7 @@ comments in [config.json.example](config.json.example) explain each field. Use
 You can also search source for known problem patterns without any report:
 
 ```bash
-node src/cli.ts scan ./src
+node src/cli/cli.ts scan ./src
 ```
 
 A match is a place to look, not proof it is slow. Put `spark-reader:ignore` in a

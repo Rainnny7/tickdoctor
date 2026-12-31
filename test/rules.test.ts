@@ -6,20 +6,20 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { buildClassifier } from '../src/attribute.ts';
-import { buildForest } from '../src/findings/forest.ts';
-import { createFrameTable } from '../src/findings/frames.ts';
-import { createInspector, RULE_COVERAGE } from '../src/findings/inspect.ts';
-import { pickProblems } from '../src/findings/pick.ts';
-import { PACKS, resolveRules } from '../src/rules/index.ts';
-import { buildModel } from '../src/tree.ts';
-import type { SamplerData } from '../src/types.ts';
+import { buildClassifier } from '../src/core/classify/attribute.ts';
+import { buildForest } from '../src/core/findings/forest.ts';
+import { createFrameTable } from '../src/core/findings/frames.ts';
+import { createInspector, RULE_COVERAGE } from '../src/core/findings/inspect.ts';
+import { pickProblems } from '../src/core/findings/pick.ts';
+import { PACKS, resolveRules } from '../src/core/rules/index.ts';
+import { buildModel } from '../src/core/tree/tree.ts';
+import type { SamplerData } from '../src/core/format/types.ts';
 import { madeUp } from './support/madeup.ts';
 
 test('folia pack auto-detects on regionised-threading frames and flags port hazards', async () => {
-    const { FOLIA_RULES } = await import('../src/rules/folia.ts');
-    const { detectPacks } = await import('../src/rules/index.ts');
-    const { buildModel } = await import('../src/tree.ts');
+    const { FOLIA_RULES } = await import('../src/core/rules/folia.ts');
+    const { detectPacks } = await import('../src/core/rules/index.ts');
+    const { buildModel } = await import('../src/core/tree/tree.ts');
     const byId = new Map(FOLIA_RULES.map((r) => [r.id, r]));
 
     // BukkitRunnable is fine on Paper but throws on Folia, so the rule must catch it
@@ -53,7 +53,7 @@ test('folia pack auto-detects on regionised-threading frames and flags port haza
 });
 
 test('kotlin pack fires on real JDK 25 coroutine/reflection frames', async () => {
-    const { KOTLIN_RULES } = await import('../src/rules/kotlin.ts');
+    const { KOTLIN_RULES } = await import('../src/core/rules/kotlin.ts');
     const byId = new Map(KOTLIN_RULES.map((r) => [r.id, r]));
     // frames lifted verbatim from a real JDK 25 spark dump (kotlinx-coroutines
     // heavy), each paired with the rule that must catch it.
@@ -90,7 +90,7 @@ test('kotlin pack fires on real JDK 25 coroutine/reflection frames', async () =>
 });
 
 test('inventory-full-resend fires on full resends, not on the per-tick delta it recommends', async () => {
-    const { PAPER_RULES } = await import('../src/rules/paper.ts');
+    const { PAPER_RULES } = await import('../src/core/rules/paper.ts');
     const rule = PAPER_RULES.find((r) => r.id === 'inventory-full-resend')!;
 
     assert.ok(rule.trace!.test('net.minecraft.world.inventory.AbstractContainerMenu#broadcastFullState'));
@@ -167,7 +167,7 @@ test('a database call only counts on a tick thread', () => {
 });
 
 test('work on the global region is not said to hold up every region', async () => {
-    const { PAPER_RULES } = await import('../src/rules/paper.ts');
+    const { PAPER_RULES } = await import('../src/core/rules/paper.ts');
     const rule = PAPER_RULES.find((entry) => entry.id === 'folia-global-tick-bottleneck')!;
     assert.ok(!rule.trace!.test('io.papermc.paper.threadedregions.RegionizedServer#globalTick'), 'its ordinary work is nobody\'s mistake');
     const guide = readFileSync(new URL('../REMEDIATION.md', import.meta.url), 'utf8');

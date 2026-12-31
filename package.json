@@ -4,10 +4,10 @@
   "description": "Reads spark reports from Minecraft servers and proxies and says what to fix.",
   "type": "module",
   "bin": {
-    "spark-reader": "src/cli.ts"
+    "spark-reader": "src/cli/cli.ts"
   },
   "scripts": {
-    "start": "node src/cli.ts",
+    "start": "node src/cli/cli.ts",
     "typecheck": "tsc --noEmit",
     "fixture": "node test/support/fixture.ts",
     "test": "node test/support/fixture.ts && node --test \"test/*.test.ts\""

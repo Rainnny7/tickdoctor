@@ -4,12 +4,12 @@
  *
  * @author Braydon (Rainnny)
  */
-import { buildClassifier } from '../../src/attribute.ts';
-import { describeEnvironment } from '../../src/environment.ts';
-import { findProblems, type FindingsResult } from '../../src/findings/index.ts';
-import { PACKS, resolveRules } from '../../src/rules/index.ts';
-import { buildModel } from '../../src/tree.ts';
-import type { Model, SamplerData } from '../../src/types.ts';
+import { buildClassifier } from '../../src/core/classify/attribute.ts';
+import { describeEnvironment } from '../../src/core/runtime/environment.ts';
+import { findProblems, type FindingsResult } from '../../src/core/findings/index.ts';
+import { PACKS, resolveRules } from '../../src/core/rules/index.ts';
+import { buildModel } from '../../src/core/tree/tree.ts';
+import type { Model, SamplerData } from '../../src/core/format/types.ts';
 
 /** Frames from the outside in as `class#method`, and the time spent in the last one: one number, or one per minute. */
 export type Stack = [frames: string[], cost: number | number[]];
