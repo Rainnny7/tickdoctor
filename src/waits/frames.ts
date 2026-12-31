@@ -155,7 +155,9 @@ const MARKERS: Array<[Marker, RegExp]> = [
     ['idle', /^java\.util\.TimerThread#mainLoop$/],
     ['idle', new RegExp(`^${SERVER}#(waitUntilNextTick|m_130012_|method_16208|sleepForTick|recordTaskExecutionTimeWhileWaiting)$`)],
     ['idle', /\$TickThreadRunner#/],
-    ['idle', /^ca\.spottedleaf\.concurrentutil\.executor\..*(QueueExecutorThread|PrioritisedThread|WorkerThread)#/],
+    // the task a Paper worker runs sits inside the loop that looks for one, so it has to be recognised first
+    ['task', /^ca\.spottedleaf\.concurrentutil\.executor\..*#(executeTask|lambda\$createTask\$\d+)$/],
+    ['idle', /^ca\.spottedleaf\.concurrentutil\.executor\.(.*(QueueExecutorThread|PrioritisedThread|WorkerThread)#|QueueExecutorRunnable#(mainLoop|doRun|run)$)/],
     ['idle', /(^|\.)netty\..*#(epollWait\w*|epollBusyWait|kqueueWait|select|takeTask|waitForWork)$|(^|\.)netty\.util\.HashedWheelTimer\$Worker#waitForNextTick$/],
     ['idle', /(^|\.)coroutines\.scheduling\.CoroutineScheduler\$Worker#(park|tryPark)$|(^|\.)kotlinx\.coroutines\.DefaultExecutor#run$/],
     ['idle', /(^|\.)(disruptor\..*WaitStrategy#waitFor|okhttp3\.internal\.concurrent\.TaskRunner(\$RealBackend)?#(awaitTaskToRun|coordinatorWait))$/],
@@ -166,7 +168,8 @@ const MARKERS: Array<[Marker, RegExp]> = [
     ['idle', /(^|\.)(neovisionaries\.ws\.client\.\w+|java_websocket\..*|okhttp3\.internal\.(ws\.\w+|http2\.Http2Reader)|rabbitmq\.client\.impl\.AMQConnection\$MainLoop|nats\.client\.impl\.NatsConnection\w+)#/],
 
     ['lock', /^java\.util\.concurrent\.locks\.(ReentrantLock(\$\w+)?#(lock|lockInterruptibly|tryLock|tryLockNanos|initialTryLock)|ReentrantReadWriteLock\$\w+#(lock|lockInterruptibly|tryLock)|StampedLock#(acquire\w*|readLock\w*|writeLock\w*|try\w*Lock))$/],
-    ['lock', /^ca\.spottedleaf\.concurrentutil\.lock\.|^ca\.spottedleaf\..*ThreadedTicketLevelPropagator\$UpdateQueue#(await|acquireNextOrWait)$/],
+    // Notifier is a signal and not a lock: workers without a task wait on it
+    ['lock', /^ca\.spottedleaf\.concurrentutil\.lock\.(?!Notifier\b)|^ca\.spottedleaf\..*ThreadedTicketLevelPropagator\$UpdateQueue#(await|acquireNextOrWait)$/],
     ['permit', /^java\.util\.concurrent\.Semaphore#(acquire|tryAcquire)\w*$/],
 
     ['producer', new RegExp(`^${QUEUE}#(put\\w*|offer\\w*|transfer|tryTransfer)$`)],

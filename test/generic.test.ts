@@ -30,6 +30,16 @@ test('a report is analysed with no config file', { skip: existsSync(join(ROOT, '
     assert.equal(run.stderr.split('\n').filter((line) => line.includes('no source configured')).length, 1);
 });
 
+test('the verdict comes before the details, and the JSON carries the same findings', { skip: existsSync(join(ROOT, 'config.json')) }, () => {
+    const text = cli([PROFILE]).stdout;
+    const verdict = text.search(/^\[(OK|SPIKES|OVERLOADED|UNKNOWN)\]/m);
+    assert.ok(verdict >= 0 && verdict < text.indexOf('\nDetails\n'), text.slice(0, 800));
+
+    const { findings } = JSON.parse(cli([PROFILE, '--json']).stdout);
+    const label = { healthy: 'OK', spikes: 'SPIKES', overloaded: 'OVERLOADED', unknown: 'UNKNOWN' }[findings.verdict.level as string];
+    assert.ok(text.includes(`[${label}] ${findings.verdict.headline.slice(0, 40)}`));
+});
+
 test('a config file the user named has to exist', () => {
     const missing = join(ROOT, 'no-such-config.json');
     for (const run of [cli([PROFILE, '--config', missing]), cli([PROFILE], { SPARK_READER_CONFIG: missing })]) {

@@ -78,6 +78,26 @@ const FOLIA = [
     'ca.spottedleaf.concurrentutil.scheduler.StealingScheduledThreadPool$TickThreadRunner#run',
     'ca.spottedleaf.concurrentutil.scheduler.StealingScheduledThreadPool$TickThreadRunner#mainLoop',
 ];
+/** A Paper chunk or I/O worker, and the task it runs. */
+const PAPER_WORKER = [
+    'java.lang.Thread#run',
+    'ca.spottedleaf.concurrentutil.executor.QueueExecutorRunnable#run',
+    'ca.spottedleaf.concurrentutil.executor.QueueExecutorRunnable#doRun',
+    'ca.spottedleaf.concurrentutil.executor.QueueExecutorRunnable#mainLoop',
+];
+const PAPER_TASK = [
+    ...PAPER_WORKER,
+    'ca.spottedleaf.concurrentutil.executor.thread.BalancedPrioritisedThreadPool$WorkerThread#pollTasks',
+    'ca.spottedleaf.concurrentutil.executor.thread.BalancedPrioritisedThreadPool$OrderedStreamGroup#executeTask',
+    'net.minecraft.world.level.chunk.storage.RegionFile#read',
+];
+const NOTIFIER = [
+    'ca.spottedleaf.concurrentutil.lock.Notifier#waitUntilReady',
+    'ca.spottedleaf.concurrentutil.lock.Notifier$Lock#waitUntilReady',
+    'java.util.concurrent.locks.AbstractQueuedLongSynchronizer#acquireShared',
+    'java.util.concurrent.locks.AbstractQueuedLongSynchronizer#acquire',
+    ...PARK,
+];
 const FOLIA_TICK = [
     ...FOLIA,
     'io.papermc.paper.threadedregions.TickRegionScheduler$RegionScheduleHandle#runTick',
@@ -158,6 +178,13 @@ test('a thread that had work is blocked, and the wait is named after the code th
             [...TICK, ...LISTENER, 'sun.net.www.protocol.http.HttpURLConnection#getInputStream', 'java.net.SocketInputStream#socketRead0'],
             'blocked: network MoveListener#onMove < RegisteredListener#callEvent',
         ],
+        ['lock in a task of a Paper worker', [...PAPER_TASK, ...MONITOR], 'blocked: lock RegionFile#read < BalancedPrioritisedThreadPool$OrderedStreamGroup#executeTask'],
+        [
+            'future in a task of a Paper worker',
+            [...PAPER_TASK, 'java.util.concurrent.CompletableFuture#join', ...PARK],
+            'blocked: future RegionFile#read < BalancedPrioritisedThreadPool$OrderedStreamGroup#executeTask',
+        ],
+        ['a signal the tick waits for', [...TICK, ...LISTENER, ...NOTIFIER], 'blocked: other MoveListener#onMove < RegisteredListener#callEvent'],
         ['region file', [...POOL, 'net.minecraft.world.level.chunk.storage.RegionFile#read', 'sun.nio.ch.FileDispatcherImpl#pread0', 'libc.so.6#pread64'], 'blocked: file RegionFile#read < -'],
         ['sleep on the tick thread', [...TICK, ...LISTENER, 'java.lang.Thread#sleep', 'java.lang.Thread#sleepNanos0'], 'blocked: other MoveListener#onMove < RegisteredListener#callEvent'],
         [
@@ -199,6 +226,7 @@ test('a thread with nothing to do stays idle', () => {
             [...POOL, 'java.util.concurrent.ThreadPoolExecutor#getTask', 'java.util.concurrent.LinkedBlockingQueue#poll', 'java.util.concurrent.locks.ReentrantLock#lockInterruptibly', ...PARK],
         ],
         ['fork join worker', ['java.util.concurrent.ForkJoinWorkerThread#run', 'java.util.concurrent.ForkJoinPool#runWorker', 'java.util.concurrent.ForkJoinPool#awaitWork', ...PARK]],
+        ['Paper chunk or I/O worker', [...PAPER_WORKER, ...NOTIFIER]],
         ['consumer loop on a pool', [...POOL, 'com.example.shop.Consumer#run', 'java.util.concurrent.LinkedBlockingQueue#take', ...PARK]],
         ['own thread waiting for a signal', ['java.lang.Thread#run', 'com.example.shop.Mailer#run', 'com.example.shop.Mailer$Inbox#next', 'java.lang.Object#wait', 'java.lang.Object#wait0']],
         ['between ticks', [...SERVER, 'net.minecraft.server.MinecraftServer#waitUntilNextTick', 'net.minecraft.util.thread.BlockableEventLoop#managedBlock', ...PARK]],

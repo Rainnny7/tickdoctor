@@ -39,21 +39,10 @@ const NATIVE_WORK: Array<{ pattern: RegExp; kind: 'gc' | 'jit' | 'vm' }> = [
     { pattern: /^libjvm\.(so|dylib)#/, kind: 'vm' },
 ];
 
-/**
- * Whether a frame is a wait when seen on its own. It cannot tell idle from
- * blocked, so use Node.state for anything about time.
- */
-export function isWaiting(className: string, methodName: string): boolean {
-    const traits = frameTraits(className, methodName);
-    if (traits.native) {
-        return (traits.nativeBits & (NATIVE_ASLEEP | NATIVE_PAUSE | NATIVE_UNRESOLVED)) !== 0;
-    }
-    return traits.wait === 'park' || traits.wait === 'sleep' || traits.wait === 'select' || traits.wait === 'listen';
-}
-
 /** What the JVM was doing in a native frame, or null for waits and Java frames. */
 export function nativeWorkKind(className: string, methodName: string): 'gc' | 'jit' | 'vm' | null {
-    if (!frameTraits(className, methodName).native || isWaiting(className, methodName)) {
+    const traits = frameTraits(className, methodName);
+    if (!traits.native || (traits.nativeBits & (NATIVE_ASLEEP | NATIVE_PAUSE | NATIVE_UNRESOLVED)) !== 0) {
         return null;
     }
     const key = `${className}#${methodName}`;
@@ -78,8 +67,6 @@ export interface TimeSplit {
     unclearByWindow: Float64Array;
     runningByWindow: Float64Array;
     activeByWindow: Float64Array;
-    /** Same as `idle`. Only until cli.ts and report.ts read that instead. */
-    waiting: number;
     /** Real native work, already counted inside `running`. */
     gc: number;
     jit: number;
@@ -211,7 +198,6 @@ export function splitTime(model: Model): TimeSplit {
         unclearByWindow: byState.unclear,
         runningByWindow,
         activeByWindow,
-        waiting: idle,
         gc,
         jit,
     };

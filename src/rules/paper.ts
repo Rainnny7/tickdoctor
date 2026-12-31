@@ -63,7 +63,7 @@ export const PAPER_RULES: Rule[] = [
         tags: ['minecraft', 'paper'],
         trace: /^net\.minecraft\.world\.level\.chunk\.storage\.(ChunkSerializer|SerializableChunkData)#(parse|read|write|copyOf|postLoadChunk)$/,
         why: 'Turning a chunk into NBT and back allocates heavily, because every block entity, entity and palette is rebuilt. Sustained cost here usually means chunks are churning in and out of memory rather than staying resident.',
-        fix: 'Find the churn: view or simulation distance too low against player spread, tickets added and dropped every tick, or a plugin loading chunks in a loop. Keep hot areas resident with a plugin ticket rather than reloading them.',
+        fix: 'Find the churn: chunk tickets added and dropped every tick, or a plugin loading chunks in a loop. Keep hot areas resident with a plugin ticket rather than reloading them.',
         guide: 'Paper · chunk serialisation (ChunkSerializer ≤1.21.1, SerializableChunkData ≥1.21.2) · REMEDIATION.md#chunks',
     },
 
@@ -126,7 +126,12 @@ export const PAPER_RULES: Rule[] = [
         tags: ['minecraft'],
         trace: /^net\.minecraft\.world\.level\.pathfinder\.PathFinder#findPath$|^net\.minecraft\.world\.entity\.ai\.navigation\.PathNavigation#(createPath|recomputePath|tick)$|^net\.minecraft\.world\.level\.pathfinder\.WalkNodeEvaluator#(getPathTypeStatic|getCachedPathType|getPathTypeFromState)$|^net\.minecraft\.world\.level\.pathfinder\.NodeEvaluator#getPathType(OfMob)?$/,
         why: 'findPath is an A* search whose node evaluation reads block state around every candidate, and WalkNodeEvaluator#getPathTypeStatic is usually the true hotspot. Cost explodes when a mob cannot reach its target, because the search expands until it exhausts its range.',
-        fix: 'Reduce mob density and cap spawn-limits and mobcap. Look for mobs pathing at unreachable targets, classically a farm or an AFK player behind glass. Consider raising despawn-ranges or disabling AI on decorative mobs (setAI(false)).',
+        fix: 'Look for mobs pathing at unreachable targets, classically a farm or an AFK player behind glass, and disable AI on decorative mobs (setAI(false)).',
+        gameplay: {
+            change: 'Lower the mob limits (spawn-limits in bukkit.yml), so fewer mobs search for paths.',
+            effect: 'fewer mobs, and slower mob farms',
+            undo: 'put the old value back and restart',
+        },
         guide: 'Minecraft · pathfinding (PathType, renamed from BlockPathTypes in 1.21) · REMEDIATION.md#entities',
     },
     {
@@ -135,7 +140,12 @@ export const PAPER_RULES: Rule[] = [
         tags: ['minecraft'],
         trace: /^net\.minecraft\.world\.entity\.ai\.goal\.GoalSelector#(tick|tickRunningGoals)$|^net\.minecraft\.world\.entity\.ai\.Brain#(tick|tickSensors|tickEachRunningBehavior)$|^net\.minecraft\.world\.entity\.ai\.behavior\.\w+#(tick|tickOrStop|tryStart)$/,
         why: 'Every mob re-evaluates its goal set each tick, and sensor-driven brains, villagers especially, run nearby-entity and POI scans as part of that. Cost is linear in mob count but each mob is individually expensive.',
-        fix: "Cut the population first: mob caps, despawn ranges, fewer stacked farm mobs. Then reduce how often mobs think with Paper's entity activation range and villager tick rates, and disable AI on decorative mobs. Both settings change gameplay: far mobs react more slowly.",
+        fix: 'Find where mobs gather (farms, villager halls) and spread or thin them out. Disable AI on decorative mobs.',
+        gameplay: {
+            change: 'Let far mobs think less often (entity-activation-range in spigot.yml), or lower the mob limits.',
+            effect: 'mobs away from players react late, and some farms slow down',
+            undo: 'put the old value back and restart',
+        },
         guide: 'Minecraft · entity AI (GoalSelector / Brain) · REMEDIATION.md#entities',
     },
     {
@@ -144,7 +154,12 @@ export const PAPER_RULES: Rule[] = [
         tags: ['minecraft', 'paper'],
         trace: /^net\.minecraft\.server\.level\.ServerEntity#(sendChanges|sendPairingData|sendDirtyEntityData|broadcastAndSend)$|^net\.minecraft\.server\.level\.ChunkMap\$TrackedEntity#(updatePlayer|updatePlayers|broadcast)$|^net\.minecraft\.network\.syncher\.SynchedEntityData#(packDirty|getNonDefaultValues)$/,
         why: 'Tracking is entities times viewers: each tracked entity re-tests range against every nearby player and packs dirty metadata for each. Marking data dirty every tick, as a display entity whose text or transform is reset unconditionally does, forces a packet per viewer per tick.',
-        fix: 'Only write entity metadata when the value actually changed; setting the same value still marks it dirty. Lower entity-tracking-range for the type, and cull far display entities rather than relying on the client.',
+        fix: 'Only write entity metadata when the value actually changed; setting the same value still marks it dirty. Do not show far display entities to players at all.',
+        gameplay: {
+            change: 'Lower entity-tracking-range in spigot.yml.',
+            effect: 'entities appear only when closer',
+            undo: 'put the old value back and restart',
+        },
         guide: 'Paper · entity tracker (no processTrackQueue in 1.21.x; tracking ticks via ChunkMap#tick) · REMEDIATION.md#packets',
     },
 
@@ -205,12 +220,14 @@ export const PAPER_RULES: Rule[] = [
     },
     {
         id: 'folia-global-tick-bottleneck',
-        title: 'Work funnelled onto the Folia global tick thread',
+        title: 'Plugin tasks run on the global region',
         tags: ['paper'],
-        trace: /^io\.papermc\.paper\.threadedregions\.RegionizedServer#globalTick$|^io\.papermc\.paper\.threadedregions\.RegionizedServer\$GlobalTickTickHandle#tickRegion$/,
+        // Scheduled tasks only. The tick handle around them also runs the server's own
+        // global work, such as weather and world time, which is where it belongs.
+        trace: /^io\.papermc\.paper\.threadedregions\.scheduler\.FoliaGlobalRegionScheduler\$GlobalScheduledTask#run$/,
         source: /getGlobalRegionScheduler\s*\(|GlobalRegionScheduler/,
-        why: 'The global region is a single thread shared by the entire server, the one place regionised threading does not scale. Work scheduled there runs while every region waits, so it becomes the bottleneck that regionising was meant to remove.',
-        fix: 'Move world-scoped work to the region scheduler (RegionScheduler or EntityScheduler) so it runs on the owning region thread. Reserve the global scheduler for genuinely server-global state with no world or entity context.',
+        why: 'The global region ticks on its own, next to the world regions, so other regions do not wait for it. But everything scheduled there runs one after another on a single thread, and slow tasks delay the world time, the weather and all other global tasks.',
+        fix: 'Move work about one place or entity to the region or entity scheduler, where it can run next to other regions. Keep the global scheduler for state of the whole server.',
         guide: 'Folia · regionised threading (RegionizedServer) · REMEDIATION.md#folia',
     },
 

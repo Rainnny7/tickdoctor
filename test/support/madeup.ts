@@ -1,0 +1,116 @@
+/**
+ * Builds small profiles from call stacks, so a test can state what a thread did
+ * and work out the answer by hand.
+ *
+ * @author Braydon (Rainnny)
+ */
+import { buildClassifier } from '../../src/attribute.ts';
+import { describeEnvironment } from '../../src/environment.ts';
+import { findProblems, type FindingsResult } from '../../src/findings/index.ts';
+import { PACKS, resolveRules } from '../../src/rules/index.ts';
+import { buildModel } from '../../src/tree.ts';
+import type { Model, SamplerData } from '../../src/types.ts';
+
+/** Frames from the outside in as `class#method`, and the time spent in the last one: one number, or one per minute. */
+export type Stack = [frames: string[], cost: number | number[]];
+
+const RUN = ['java.lang.Thread#run', 'net.minecraft.server.MinecraftServer#runServer'];
+export const TICK = [...RUN, 'net.minecraft.server.MinecraftServer#tickServer', 'net.minecraft.server.level.ServerLevel#tick'];
+export const PARK = ['java.util.concurrent.locks.LockSupport#park', 'jdk.internal.misc.Unsafe#park', 'libjvm.so#Unsafe_Park'];
+export const IDLE = [...RUN, 'net.minecraft.server.MinecraftServer#waitUntilNextTick', ...PARK];
+export const ENTITIES = [...TICK, 'net.minecraft.world.level.entity.EntityTickList#forEach'];
+export const ZOMBIE = [...ENTITIES, 'net.minecraft.world.entity.monster.Zombie#tick'];
+/** Shop is a plugin, see `classSources` below. */
+export const SHOP = [...TICK, 'org.bukkit.craftbukkit.scheduler.CraftScheduler#mainThreadHeartbeat', 'com.shop.PriceTask#run'];
+
+export interface MadeUp {
+    /** Defaults to one tick thread. */
+    threads?: Record<string, Stack[]>;
+    stacks?: Stack[];
+    type?: 'SERVER' | 'PROXY' | 'CLIENT';
+    platform?: string;
+    engine?: 'ASYNC' | 'JAVA';
+    mode?: 'EXECUTION' | 'ALLOCATION' | 'LOCK';
+    interval?: number;
+    minutes?: number;
+    tps?: number;
+    /** Ticks per minute. 0 is what regionised servers report. */
+    ticks?: number;
+    medianMs?: number;
+    p95Ms?: number;
+    maxMs?: number;
+    /** Keep only ticks over this, and how many there were. */
+    ticksOver?: { ms: number; included: number };
+    /** Collectors as spark reports them for the whole run of the process. */
+    gc?: Record<string, { total: number; avg_time: number; avg_frequency: number }>;
+    /** The same collectors while the profile was recorded. */
+    recentGc?: Record<string, { total: number; avg_time: number; avg_frequency: number }>;
+}
+
+function rawThread(name: string, stacks: Stack[], minutes: number): unknown {
+    const pool: Array<{ class_name: string; method_name: string; children_refs: number[]; times: number[] }> = [];
+    const roots: number[] = [];
+    const total = new Array<number>(minutes).fill(0);
+    for (const [frames, cost] of stacks) {
+        const costs = Array.isArray(cost) ? cost : total.map(() => cost / minutes);
+        costs.forEach((value, minute) => total[minute]! += value);
+        let siblings = roots;
+        for (const frame of frames) {
+            const [class_name, method_name] = frame.split('#') as [string, string];
+            let at = siblings.find((ref) => pool[ref]!.class_name === class_name && pool[ref]!.method_name === method_name);
+            if (at === undefined) {
+                at = pool.push({ class_name, method_name, children_refs: [], times: total.map(() => 0) }) - 1;
+                siblings.push(at);
+            }
+            costs.forEach((value, minute) => pool[at]!.times[minute]! += value);
+            siblings = pool[at]!.children_refs;
+        }
+    }
+    return { name, times: total, children_refs: roots, children: pool };
+}
+
+/** The profile as the rest of the program sees it. */
+export function madeUp(options: MadeUp): Model {
+    const { type = 'SERVER', platform = 'Paper', engine = 'ASYNC', mode = 'EXECUTION', interval = 4000, minutes = 1 } = options;
+    const { tps = 20, ticks = 1200, medianMs = 20, p95Ms = 30, maxMs = 60, ticksOver } = options;
+    const proxy = type === 'PROXY';
+    const windows = Array.from({ length: minutes }, (_, i) => i + 1);
+    const spread = { mean: medianMs, median: medianMs, percentile95: p95Ms, max: maxMs, min: 1 };
+    return buildModel({
+        metadata: {
+            platform_metadata: { type, name: platform, brand: platform, minecraft_version: '1.21.8' },
+            start_time: 1_000_000,
+            end_time: 1_000_000 + minutes * 60_000,
+            interval,
+            sampler_mode: mode,
+            sampler_engine: engine,
+            thread_dumper: { type: 'ALL' },
+            data_aggregator: ticksOver
+                ? { type: 'TICKED', tick_length_threshold: ticksOver.ms * 1000, number_of_included_ticks: ticksOver.included }
+                : { type: 'SIMPLE' },
+            platform_statistics: {
+                gc: options.recentGc ?? {},
+                ...(proxy ? {} : { tps: { last1m: tps, last5m: tps, game_target_tps: 20 }, mspt: { last1m: spread, last5m: spread, game_max_ideal_mspt: 50 } }),
+            },
+            system_statistics: { uptime: 3_600_000, gc: options.gc ?? {} },
+            sources: { shop: { name: 'Shop', version: '2.0' } },
+        },
+        class_sources: { 'com.shop.PriceTask': 'Shop', 'com.shop.MoveListener': 'Shop', 'com.tiny.One': 'TinyOne', 'com.tiny.Two': 'TinyTwo' },
+        time_windows: windows,
+        time_window_statistics: Object.fromEntries(windows.map((id) => [id, proxy
+            ? { duration: 60_000 }
+            : { ticks, tps, mspt_median: medianMs, mspt_max: maxMs, duration: 60_000 }])),
+        threads: Object.entries(options.threads ?? { 'Server thread': options.stacks ?? [] }).map(([name, stacks]) => rawThread(name, stacks, minutes)),
+    } as unknown as SamplerData);
+}
+
+/** Runs the findings on a made-up profile with every rule pack on. */
+export function problemsOf(options: MadeUp): Promise<FindingsResult> {
+    const model = madeUp(options);
+    return findProblems({
+        model,
+        environment: describeEnvironment(model.metadata, { hasNativeSymbols: true, engine: options.engine ?? 'ASYNC' }),
+        classifier: buildClassifier({ codebases: [] }, model.classSources),
+        rules: resolveRules(Object.keys(PACKS)),
+    });
+}

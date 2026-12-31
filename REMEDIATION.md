@@ -643,15 +643,16 @@ Fires: `folia-global-tick-bottleneck`, `folia-global-region-scheduler-overuse`
 `folia-sync-teleport`, `folia-region-ownership-violation`).
 
 Folia's whole point is that regions tick **in parallel** on separate threads.
-The one place that doesn't scale is the **global region**, a single thread
-shared by the entire server. `RegionizedServer#globalTick` hot, or work routed
-through `getGlobalRegionScheduler()`, means you've funnelled parallelisable work
-onto the one serial thread and every region waits on it. There is no config knob
-for this; it's purely where you *schedule* work.
+The one place that doesn't scale is the **global region**, which ticks on one
+thread at a time for the entire server. Regions do not wait for it. But if
+`RegionizedServer#globalTick` is hot, or much work is routed through
+`getGlobalRegionScheduler()`, work that could run in parallel runs one piece
+after another, and it delays the other global tasks, such as world time and
+weather. There is no config knob for this; it's purely where you *schedule* work.
 
 ### Diagnose
 
-- `RegionizedServer#globalTick` hot → too much on the global thread.
+- `RegionizedServer#globalTick` hot → too much work in the global region.
 - Scan finds `getGlobalRegionScheduler().run(...)` for per-entity or per-location
   work → the source of it.
 - An exception or log call under `TickThread.ensureTickThread` /
@@ -678,8 +679,8 @@ for this; it's purely where you *schedule* work.
 
 - `RegionizedServer#globalTick` share drops as work moves to region and entity
   schedulers.
-- Per-region tick times even out, because the global serialisation is gone, which
-  is the entire reason to run Folia.
+- The global region's own ticks get shorter. The moved work now shows up under the
+  regions that own it, where it runs in parallel.
 
 ---
 

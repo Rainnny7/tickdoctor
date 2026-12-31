@@ -8,7 +8,8 @@ import { analyse, type Hotspot } from './analyze.ts';
 import { analyseAllocations } from './alloc.ts';
 import { buildClassifier } from './attribute.ts';
 import { decode, type Decoded } from './decode.ts';
-import { describeEnvironment } from './environment.ts';
+import { modelEnvironment, type Environment } from './environment.ts';
+import { findProblems } from './findings/index.ts';
 import { load } from './fetch.ts';
 import { recommendFlags } from './flags.ts';
 import { splitTime } from './idle.ts';
@@ -20,7 +21,8 @@ import { scanCodebase } from './scan.ts';
 import { loadIndex } from './source.ts';
 import { detectTickThreads, describeDetection } from './threads.ts';
 import { buildModel } from './tree.ts';
-import type { Config } from './types.ts';
+import type { Config, Model } from './types.ts';
+import { aggregationMode, profileDurationMs } from './windows.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -33,8 +35,8 @@ spark-reader · read a spark report from any Minecraft server or proxy
                     or a path to a downloaded profile / heap dump
 
 Defaults are broad: all threads, all frames, and the full micro worklist are
-on unless you narrow them. Percentages stay over ACTIVE time (parked threads
-excluded), so a wide thread scope doesn't distort them.
+on unless you narrow them. Percentages stay over ACTIVE time (idle threads
+excluded, blocked ones kept), so a wide thread scope doesn't distort them.
 
 Options:
   --thread <regex>  only analyse threads whose name matches
@@ -46,8 +48,8 @@ Options:
   --micro           list EVERY method you own, no noise floor (default on).
   --ours            only frames attributable to your code.
   --all             include frames not attributable to your code (default on).
-  --limit <n>       hotspots per section                     (default 12)
-  --bad <n>         how many windows count as "the bad ones"
+  --limit <n>       rows in the hotspot list                 (default 12)
+  --bad <n>         how many minutes the timeline marks as worst
   --rules <packs>   comma-separated: ${Object.keys(PACKS).join(',')}  (default: auto-detect)
   --scan            skip the profile entirely and STATICALLY scan source for every
                     catalogued anti-pattern (source patterns). ○-confidence:
@@ -60,8 +62,9 @@ Options:
                     running command line with the changes applied. Every
                     recommendation cites the number behind it; a check with no
                     evidence in the profile prints nothing.
-  --stacks          print full stacks for each regression
-  --json            emit the analysis as JSON
+  --stacks          print the full stack of each hotspot
+  --json            emit the analysis as JSON, without names of people, startup
+                    arguments or server configs
   --config <path>   codebase config. Resolution order: --config, then
                     $SPARK_READER_CONFIG, then config.json in the tool's folder.
                     Optional: without one, frames are not mapped to your source.
@@ -98,31 +101,61 @@ async function loadConfig(explicit?: string): Promise<{ config: Config; path: st
     }
 }
 
+/**
+ * What a report says about itself that names nobody. spark's metadata also holds
+ * who ran the profiler, the startup arguments, server configs and a comment
+ * typed by hand, so fields are picked one by one and new ones stay out.
+ */
+function safeMetadata(model: Model) {
+    const metadata = model.metadata;
+    const platform = metadata.platform_metadata;
+    return {
+        platform: platform
+            ? {
+                  type: platform.type,
+                  name: platform.name,
+                  brand: platform.brand,
+                  version: platform.version,
+                  minecraftVersion: platform.minecraft_version,
+              }
+            : null,
+        startTime: metadata.start_time,
+        endTime: metadata.end_time,
+        durationMs: profileDurationMs(model),
+        intervalMicros: metadata.interval,
+        mode: model.mode,
+        engine: metadata.sampler_engine,
+        engineVersion: metadata.sampler_engine_version,
+        numberOfTicks: metadata.number_of_ticks,
+        aggregation: aggregationMode(metadata),
+    };
+}
+
+/** The runtime facts without the startup arguments, which can carry paths and secrets. */
+function safeEnvironment(environment: Environment | null) {
+    if (!environment) {
+        return null;
+    }
+    const { vmArgs: _vmArgs, flags: _flags, tps, ...safe } = environment;
+    // a proxy has no ticks and reports 0
+    return { ...safe, tps: tps && tps.last1m > 0 ? tps : null };
+}
+
 function serialise(h: Hotspot) {
     return {
         method: h.title,
         blame: h.blame,
         path: h.repoPath,
         line: h.location?.line ?? null,
-        badShare: h.badShare,
-        baselineShare: h.baselineShare,
-        deltaShare: h.deltaShare,
-        msPerTick: h.badMsPerTick,
+        state: h.state,
+        wait: h.wait,
+        share: h.share,
+        msPerTick: h.msPerTick,
         selfTotal: h.selfTotal,
         threads: h.threads,
         contributors: h.contributors,
-        findings: h.findings.map((f) => ({
-            id: f.rule.id,
-            title: f.rule.title,
-            tags: f.rule.tags,
-            confidence: f.confidence,
-            why: f.rule.why,
-            fix: f.rule.fix,
-            guide: f.rule.guide,
-            traceFrame: f.traceFrame ?? null,
-            sourceLine: f.sourceLine ?? null,
-        })),
         stack: h.stack,
+        source: h.source,
     };
 }
 
@@ -243,7 +276,8 @@ async function main(): Promise<void> {
         const loaded = await load(target);
         process.stderr.write('· decoding\n');
         decoded = await decode(loaded.buffer, loaded.type);
-        code = loaded.code;
+        // a file path would carry the user's account name into the JSON
+        code = basename(loaded.code);
     }
 
     if (decoded.type === 'heap') {
@@ -294,7 +328,7 @@ async function main(): Promise<void> {
         }
     } else {
         // default: every sampled thread. Percentages are still over ACTIVE time
-        // (parked threads excluded from the denominator), so the mostly-idle
+        // (idle threads excluded from the denominator), so the mostly-idle
         // pool doesn't distort them. Use --tick-threads to narrow the frames.
         scope = `all ${allThreads.length} threads · --tick-threads to auto-scope`;
     }
@@ -313,13 +347,7 @@ async function main(): Promise<void> {
     // --flags asks a question about the runtime, not the code, so it short-circuits
     // before the blame walk and source indexing that the hotspot report needs.
     if (values.flags) {
-        const hasNativeSymbols = [...model.frames.values()].some(
-            (f) => /libjvm/.test(f.className) && f.methodName !== '' && !f.methodName.startsWith('0x'),
-        );
-        const env = describeEnvironment(model.metadata, {
-            hasNativeSymbols,
-            engine: model.metadata.sampler_engine ?? 'JAVA',
-        });
+        const env = modelEnvironment(model);
         if (!env) {
             throw new Error('this profile carries no runtime statistics, so there are no flags to read');
         }
@@ -328,8 +356,12 @@ async function main(): Promise<void> {
             env,
             gcShareOfActive: time.active > 0 ? time.gc / time.active : null,
         });
+        // the recommended line repeats every startup argument, so only the text output has it
+        const { recommended: _recommended, ...safeAdvice } = advice;
         process.stdout.write(
-            values.json ? `${JSON.stringify({ code, environment: env, advice }, null, 2)}\n` : `${renderFlags(advice, env)}\n`,
+            values.json
+                ? `${JSON.stringify({ code, environment: safeEnvironment(env), advice: safeAdvice }, null, 2)}\n`
+                : `${renderFlags(advice, env)}\n`,
         );
         return;
     }
@@ -339,21 +371,23 @@ async function main(): Promise<void> {
     const micro = values.micro && !values['no-micro'];
 
     const classifier = buildClassifier(config, model.classSources);
+    const packs = requestedPacks ?? (config.rulePacks === 'auto' || !config.rulePacks ? detectPacks(model) : config.rulePacks);
+    const findings = await findProblems({
+        model,
+        environment: modelEnvironment(model),
+        classifier,
+        rules: resolveRules(packs),
+        sourceIndex: index,
+    });
 
     // Allocation profiles are a different question ("what allocates", in bytes)
     // and need per-node attribution, not the execution self-time model.
     if (model.mode === 'ALLOCATION') {
-        const packs = requestedPacks ?? (config.rulePacks === 'auto' || !config.rulePacks ? detectPacks(model) : config.rulePacks);
-        // Drop the native GC/JIT rules in allocation mode: every alloc stack ends
-        // at InstanceKlass::allocate_instance, so gc-pressure would fire on every
-        // single site and say nothing. The source-level allocation rules (boxing,
-        // GString, defensive copies, MiniMessage, …) are the ones that matter here.
-        const allocRules = resolveRules(packs).filter((r) => !r.tags.includes('gc') && !r.tags.includes('jit'));
-        const alloc = await analyseAllocations(model, config, index, classifier, allocRules, packs, {
+        const alloc = await analyseAllocations(model, config, index, classifier, {
             limit: values.limit ? Number(values.limit) : 25,
         });
         process.stdout.write(
-            values.json ? `${JSON.stringify({ code, scope, ...alloc }, null, 2)}\n` : `${renderAllocation(alloc, classifier, { stacks: values.stacks })}\n`,
+            values.json ? `${JSON.stringify({ code, findings, scope, packs, ...alloc, metadata: safeMetadata(model) }, null, 2)}\n` : `${renderAllocation(alloc, classifier, { stacks: values.stacks, findings })}\n`,
         );
         return;
     }
@@ -361,7 +395,6 @@ async function main(): Promise<void> {
     const analysis = await analyse(model, config, index, {
         limit: values.limit ? Number(values.limit) : 12,
         ...(values.bad ? { badCount: Number(values.bad) } : {}),
-        ...(requestedPacks ? { packs: requestedPacks } : {}),
         onlyOurs,
         micro,
     });
@@ -371,25 +404,27 @@ async function main(): Promise<void> {
             `${JSON.stringify(
                 {
                     code,
-                    metadata: model.metadata,
+                    findings,
+                    metadata: safeMetadata(model),
                     scope,
-                    environment: analysis.environment,
+                    environment: safeEnvironment(analysis.environment),
                     threadCount: analysis.threadCount,
                     time: {
                         total: analysis.time.total,
-                        waiting: analysis.time.waiting,
+                        idle: analysis.time.idle,
+                        blocked: analysis.time.blocked,
+                        unclear: analysis.time.unclear,
+                        running: analysis.time.running,
                         active: analysis.time.active,
                         gc: analysis.time.gc,
                         jit: analysis.time.jit,
                     },
-                    packs: analysis.packs,
-                    ruleCount: analysis.ruleCount,
+                    packs,
                     windows: analysis.windows.map((w) => ({ id: w.id, start: w.start.toISOString(), stats: w.stats })),
                     worstWindows: analysis.split.bad.map((w) => w.id),
-                    rankedBy: analysis.split.metric,
+                    rankedBy: analysis.split.bad.length ? analysis.split.metric : null,
                     oursShare: analysis.oursShare,
                     ownerShares: analysis.ownerShares,
-                    regressions: analysis.regressions.map(serialise),
                     hot: analysis.hot.map(serialise),
                     ...(micro ? { ours: analysis.ours.map(serialise) } : {}),
                 },
@@ -401,7 +436,7 @@ async function main(): Promise<void> {
     }
 
     process.stdout.write(
-        `${renderSampler(analysis, classifier, { stacks: values.stacks, micro, scope, autoScoped })}\n`,
+        `${renderSampler(analysis, classifier, { stacks: values.stacks, micro, scope, autoScoped, findings })}\n`,
     );
 }
 

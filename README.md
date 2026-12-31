@@ -1,8 +1,8 @@
 # spark-reader
 
 Reads a [spark](https://spark.lucko.me/) report from a Minecraft server or proxy
-and shows where the time or memory goes, which plugin or platform it belongs to,
-and known problems it recognises, with a suggested fix for each.
+and tells you whether there is a problem and what to fix first: what is slow, how
+much it costs, which plugin or part of the server it belongs to, and what to try.
 
 ## Install
 
@@ -24,6 +24,13 @@ A link, the code on its own, or a downloaded file all work. No config file is
 needed. A code or link is downloaded from spark's server; the report is analysed
 on your computer.
 
+The output starts with a verdict (healthy, lag spikes, overloaded or unknown) and
+a short ranked list. The rows never count the same time twice, and the part no row
+explains is shown too. Changes that players would notice are marked, with how to
+undo them. Below the list, "Details" holds the measurements behind it.
+
+If the report is too small to judge, it says so and names the command to run.
+
 ## Capturing a good report
 
 Run these in game or in the console. Capture while the problem is happening.
@@ -39,7 +46,7 @@ Run these in game or in the console. Capture while the problem is happening.
 
 - Pick a tick threshold just above your normal tick time.
 - Add `--thread *` when you suspect plugin background work or networking.
-- Ten minutes or more lets the tool compare the worst minutes with the rest.
+- Ten minutes or more gives the per-minute timeline something to show.
 - spark-reader does not read health reports yet. Upload one anyway if you are
   asking someone else for help.
 
@@ -53,7 +60,7 @@ Run these in game or in the console. Capture while the problem is happening.
 | `--no-micro` | Hide the long per-method list |
 | `--flags` | Suggest Java startup flags from the report's statistics |
 | `--stacks` | Show full call stacks |
-| `--json` | Machine-readable output |
+| `--json` | Machine-readable output. Leaves out who ran the profiler, startup arguments and server configs |
 | `--rules <packs>` | Choose rule packs: `jvm`, `kotlin`, `groovy`, `paper`, `folia` (chosen automatically by default) |
 
 `node src/cli.ts --help` lists the rest.
@@ -83,9 +90,10 @@ comment on the line, or the line above, to silence one.
 
 ## Limits
 
-- Rules recognise known patterns. A problem with no rule still appears in the
-  time breakdown, without advice. A rule can also be wrong: check the call stack.
-- The share shown beside a finding is time spent there, not what a fix would save.
+- The share beside a row is what was measured there, not what a fix would save.
+- Advice is a starting point. Where no rule knows the problem, it is general.
+- A lock row shows who waits, not who holds the lock. spark does not record that.
+- Reports from game clients are read, but the advice is written for servers.
 - Health reports are not supported.
 - Allocation profiles (`--alloc`) need a server on Linux or macOS. On Windows
   spark uses its Java sampler, which records no native frames, so garbage

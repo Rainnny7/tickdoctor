@@ -1,6 +1,6 @@
 import type { SelfSeries } from './blame.ts';
-import { isWaiting, type TimeSplit } from './idle.ts';
-import { detectTickThreads } from './threads.ts';
+import type { TimeSplit } from './idle.ts';
+import { parseThreadLabel, threadRole } from './threads.ts';
 import type { Model, SamplerMetadata, WindowStatistics } from './types.ts';
 
 /**
@@ -11,7 +11,7 @@ import type { Model, SamplerMetadata, WindowStatistics } from './types.ts';
  * indexed positionally against model.windows, so a per-minute slice of the
  * profile is just an array index.
  *
- * Every share reported here is over ACTIVE time (total minus parked threads).
+ * Every share reported here is over ACTIVE time (total minus idle threads).
  * See idle.ts: on a real async wall-clock profile the raw total is ~99.8% idle
  * threads, and dividing by it rounds all real work to 0.0%.
  */
@@ -24,7 +24,7 @@ export interface WindowInfo {
     id: number;
     start: Date;
     stats: WindowStatistics | null;
-    /** Active (non-waiting) sampled time in this window. This is the denominator. */
+    /** Active (non-idle) sampled time in this window. This is the denominator. */
     active: number;
     /** Ticks this window's samples come from. Null when that cannot be known per window. */
     tickCount: number | null;
@@ -62,14 +62,12 @@ export function aggregationMode(metadata: SamplerMetadata): AggregationMode {
  * threads divided by one tick counter is not the duration of any tick.
  */
 function hasSeveralTickThreads(model: Model): boolean {
-    const threads = model.threads.map((thread) => ({
-        name: thread.name,
-        children: thread.nodes.map((node) => ({ class_name: node.className, method_name: node.methodName })),
-    }));
     let count = 0;
-    for (const name of detectTickThreads(threads).names) {
-        // spark merges a pool into one entry labelled with its size
-        count += Number(/\(x(\d+)\)$/.exec(name)?.[1] ?? 1);
+    for (const thread of model.threads) {
+        if (threadRole(thread) === 'tick') {
+            // spark merges a pool into one entry labelled with its size
+            count += parseThreadLabel(thread.name).count;
+        }
     }
     return count > 1;
 }
@@ -101,55 +99,73 @@ export function windowInfos(model: Model, split: TimeSplit): WindowInfo[] {
     });
 }
 
+/**
+ * How long the samples cover, in ms. A background profiler keeps only the last
+ * hour of windows while its start time stays where it began, so the windows'
+ * own durations come first. Every window with statistics counts: a slow-ticks
+ * profile lists only the windows that held one. Null when neither is recorded.
+ */
+export function profileDurationMs(model: Pick<Model, 'windows' | 'windowStats' | 'metadata'>): number | null {
+    const complete = model.windows.length > 0 && model.windows.every((id) => (model.windowStats[String(id)]?.duration ?? 0) > 0);
+    if (complete) {
+        return Object.values(model.windowStats).reduce((total, stats) => total + (stats.duration ?? 0), 0);
+    }
+
+    const { start_time: start, end_time: end } = model.metadata;
+    if (!start || !end || end <= start) {
+        return null;
+    }
+    return model.windows.length ? Math.min(end - start, model.windows.length * WINDOW_MS) : end - start;
+}
+
+/** The windows where the server did worst, and what they were judged by. */
 export interface Split {
     bad: WindowInfo[];
-    baseline: WindowInfo[];
-    metric: 'mspt_max' | 'tps' | 'sampled-time';
+    /** Null when no window has tick statistics, so none can be called worse. */
+    metric: 'mspt_max' | 'tps' | null;
 }
 
 /**
- * Split windows into the ones that hurt and the ones that didn't. Prefers
- * mspt_max (a spike is what players feel), falls back to tps, then to active
- * sampled time so it never silently reports nothing.
+ * Picks the windows that hurt. Prefers mspt_max (a spike is what players feel)
+ * and falls back to tps. A window with no value for the metric is missing its
+ * statistics, not running at 0 TPS, so it is never picked.
  */
 export function splitWindows(model: Model, time: TimeSplit, opts: { badCount?: number } = {}): Split {
     const infos = windowInfos(model, time).filter((w) => w.active > 0);
-    if (infos.length < 2) return { bad: infos, baseline: [], metric: 'sampled-time' };
 
     const hasMspt = infos.some((w) => (w.stats?.mspt_max ?? 0) > 0);
     const hasTps = infos.some((w) => (w.stats?.tps ?? 0) > 0);
-    const metric: Split['metric'] = hasMspt ? 'mspt_max' : hasTps ? 'tps' : 'sampled-time';
+    const metric: Split['metric'] = hasMspt ? 'mspt_max' : hasTps ? 'tps' : null;
+    if (metric === null) {
+        return { bad: [], metric };
+    }
 
-    const score = (w: WindowInfo): number => {
-        if (metric === 'mspt_max') return w.stats?.mspt_max ?? 0;
-        if (metric === 'tps') return -(w.stats?.tps ?? 20); // lower tps = worse
-        return w.active;
-    };
+    const known = infos.filter((w) => (w.stats?.[metric] ?? 0) > 0);
+    // one window has nothing to be worse than
+    if (known.length < 2) {
+        return { bad: [], metric };
+    }
 
-    const ranked = [...infos].sort((a, b) => score(b) - score(a));
-    const badCount = opts.badCount ?? Math.max(1, Math.min(5, Math.floor(infos.length / 6)));
-    const bad = ranked.slice(0, badCount);
-    const badIdx = new Set(bad.map((w) => w.index));
+    // lower tps is worse, higher mspt is worse
+    const direction = metric === 'tps' ? -1 : 1;
+    const ranked = [...known].sort((a, b) => direction * ((b.stats?.[metric] ?? 0) - (a.stats?.[metric] ?? 0)));
+    const badCount = opts.badCount ?? Math.max(1, Math.min(5, Math.floor(known.length / 6)));
 
-    return { bad, baseline: infos.filter((w) => !badIdx.has(w.index)), metric };
+    return { bad: ranked.slice(0, badCount), metric };
 }
 
 const share = (value: number, total: number) => (total > 0 ? value / total : 0);
 
-export interface FrameDelta {
+/** One frame's time over a set of windows. */
+export interface FrameRow {
     key: string;
     className: string;
     methodName: string;
     lines: number[];
-    /** Mean share of ACTIVE time during the bad windows, 0..1. */
-    badShare: number;
-    baselineShare: number;
-    /** badShare - baselineShare. Positive means it grew when things got worse. */
-    deltaShare: number;
-    /** Self time per tick during the bad windows, in ms. Null without tick counts. */
-    badMsPerTick: number | null;
-    baselineMsPerTick: number | null;
-    badSelf: number;
+    /** Mean share of ACTIVE time over the windows, 0..1. */
+    share: number;
+    /** Self time per tick over the windows, in ms. Null without tick counts. */
+    msPerTick: number | null;
     selfTotal: number;
     threads: string[];
 }
@@ -181,62 +197,19 @@ function meanMsPerTick(frame: SelfSeries, windows: WindowInfo[]): number | null 
     return sum / usable.length;
 }
 
-/** Parked frames are not hotspots. There is nothing to optimise about sleeping. */
-const isCandidate = (className: string, methodName: string) => !isWaiting(className, methodName);
-
-function toDelta(frame: SelfSeries, split: Split): FrameDelta {
-    let badSelf = 0;
-    for (const w of split.bad) badSelf += frame.selfByWindow[w.index] ?? 0;
-
-    const badShare = meanShare(frame, split.bad);
-    const baselineShare = meanShare(frame, split.baseline);
-
-    return {
-        key: frame.key,
-        className: frame.className,
-        methodName: frame.methodName,
-        lines: [...frame.lines].sort((a, b) => a - b),
-        badShare,
-        baselineShare,
-        deltaShare: badShare - baselineShare,
-        badMsPerTick: meanMsPerTick(frame, split.bad),
-        baselineMsPerTick: meanMsPerTick(frame, split.baseline),
-        badSelf,
-        selfTotal: frame.selfTotal,
-        threads: [...frame.threads],
-    };
-}
-
-/**
- * Compare each frame's share of active time in the bad windows against the
- * baseline. This is the question a flame graph can't answer: not "what is
- * expensive" but "what got worse exactly when the server did".
- */
-export function diffWindows(
-    frames: Iterable<SelfSeries>,
-    split: Split,
-    opts: { minShare?: number } = {},
-): FrameDelta[] {
-    const minShare = opts.minShare ?? 0.002;
-    const out: FrameDelta[] = [];
-
-    for (const frame of frames) {
-        if (!isCandidate(frame.className, frame.methodName)) continue;
-        const d = toDelta(frame, split);
-        if (d.badShare < minShare && d.baselineShare < minShare) continue;
-        out.push(d);
-    }
-
-    return out.sort((a, b) => b.deltaShare - a.deltaShare);
-}
-
 /** Frames ranked by flat self time across the whole profile. */
-export function hottest(frames: Iterable<SelfSeries>, all: WindowInfo[], limit = 40): FrameDelta[] {
-    const whole: Split = { bad: all, baseline: [], metric: 'sampled-time' };
-
+export function hottest(frames: Iterable<SelfSeries>, all: WindowInfo[], limit = 40): FrameRow[] {
     return [...frames]
-        .filter((f) => isCandidate(f.className, f.methodName))
         .sort((a, b) => b.selfTotal - a.selfTotal)
         .slice(0, limit)
-        .map((f) => ({ ...toDelta(f, whole), baselineShare: 0, deltaShare: 0, baselineMsPerTick: null }));
+        .map((frame) => ({
+            key: frame.key,
+            className: frame.className,
+            methodName: frame.methodName,
+            lines: [...frame.lines].sort((a, b) => a - b),
+            share: meanShare(frame, all),
+            msPerTick: meanMsPerTick(frame, all),
+            selfTotal: frame.selfTotal,
+            threads: [...frame.threads],
+        }));
 }

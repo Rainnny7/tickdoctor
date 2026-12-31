@@ -1,4 +1,4 @@
-import { isWaiting, nativeWorkKind } from './idle.ts';
+import { nativeWorkKind } from './idle.ts';
 import type { Config, Node } from './types.ts';
 
 /**
@@ -47,8 +47,9 @@ export const PLATFORM_OWNERS: Array<{ owner: Owner; prefixes: string[] }> = [
     { owner: 'jdk', prefixes: ['java.', 'javax.', 'jdk.', 'sun.', 'com.sun.'] },
 ];
 
-// async-profiler emits native frames with the shared object as the class name
-const NATIVE_CLASS = /^(native|\[unknown\]|.*\.so(\.\d+)*|.*\.dll|.*\.dylib)$/;
+// async-profiler emits native frames with the shared object as the class name, and
+// marks a library that was removed from disk after loading with ` (deleted)`
+const NATIVE_CLASS = /^(native|\[unknown\]|\[vdso\]|.*\.(so(\.\d+)*|dll|dylib)( \(deleted\))?)$/;
 
 export interface Normalised {
     className: string;
@@ -201,14 +202,11 @@ export function buildClassifier(config: Config, classSources: Record<string, str
         }
 
         if (NATIVE_CLASS.test(base)) {
-            if (methodName && isWaiting(base, methodName)) return 'waiting';
             const kind = methodName ? nativeWorkKind(base, methodName) : null;
             if (kind === 'gc') return 'native:gc';
             if (kind === 'jit') return 'native:jit';
             return 'native';
         }
-
-        if (methodName && isWaiting(base, methodName)) return 'waiting';
 
         for (const { owner, prefixes } of PLATFORM_OWNERS) {
             if (prefixes.some((p) => base.startsWith(p))) return owner;

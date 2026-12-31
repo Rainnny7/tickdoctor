@@ -1,4 +1,4 @@
-import type { Rule } from './shared.ts';
+import { TICK_FRAME, type Rule } from './shared.ts';
 
 /**
  * Anti-patterns that apply to any JVM program. Nothing here assumes Minecraft,
@@ -128,18 +128,15 @@ export const JVM_RULES: Rule[] = [
         id: 'lock-contention',
         title: 'Threads blocked on a contended lock',
         tags: ['jvm'],
-        // Only the contended entry into a Java monitor or JVM mutex. Parking
-        // (Parker, PlatformEvent, Condition#await) is how idle pool threads wait,
-        // so it says nothing about contention.
-        // JDK 24 (JEP 491) renamed EnterI to enter_internal and added
-        // enter_with_contention_mark. Verified vs jdk-25+36 and a JDK 25 dump.
-        trace: /^libjvm\.so#(ObjectMonitor::(enter|EnterI|enter_internal|enter_with_contention_mark)|Mutex::lock_contended)/,
+        // No frame says this on its own: a java.util.concurrent lock ends in the
+        // same park as an idle pool thread. waits/classify.ts reads the whole stack.
+        wait: 'lock',
         why: 'The thread is waiting for a lock another thread holds, so it is doing no work. On a tick or region thread that time delays the tick, and a lock shared between regions makes them run one at a time.',
         fix:
-            '1. Read the first Java method below the lock frames: that is the code taking the lock. If it is part of the server or a plugin you did not write, check for a newer build and report it with this profile.\n' +
+            '1. If the lock is in the server or in a plugin you did not write, check for a newer build, and report it to its developers with this profile.\n' +
             '2. In your own code, stop sharing the data (keep it per region or per thread), or use a structure built for it such as ConcurrentHashMap or LongAdder.\n' +
             '3. If it must be shared, do the work outside the lock and hold it only for the change itself, with no I/O inside.',
-        guide: 'JVM · lock contention (EnterI renamed enter_internal in JDK 24) · REMEDIATION.md#locks',
+        guide: 'JVM · lock contention · REMEDIATION.md#locks',
     },
     {
         id: 'string-concat-hot',
@@ -314,6 +311,7 @@ export const JVM_RULES: Rule[] = [
         // native leaf (FileInputStream#readBytes vs sun.nio.ch.*) is
         // provider/JDK-dependent, so this leans on the API frames.
         trace: /^java\.nio\.file\.Files#(readAllLines|readAllBytes|readString|newBufferedReader|lines)$|^java\.io\.(BufferedReader#readLine|FileInputStream#read(Bytes)?|RandomAccessFile#read)$/,
+        under: TICK_FRAME,
         source: /Files\.(readAllLines|readAllBytes|readString|newBufferedReader)|new FileReader|new BufferedReader/,
         why: 'These are synchronous blocking syscalls. On a tick, region or compute thread, time here is the thread stalled on the disk, not working, and it does not scale with CPU. Files.readAllLines also allocates the whole file as a List<String>.',
         fix:

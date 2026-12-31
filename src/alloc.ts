@@ -1,7 +1,7 @@
 import { isGlue, normaliseClass, type Classifier, type Owner } from './attribute.ts';
-import { evaluate, type Finding, type Rule } from './rules/index.ts';
 import { locate, readAround, repoRelative, type SourceIndex, type SourceLine } from './source.ts';
 import { stackOf } from './tree.ts';
+import { aggregationMode, profileDurationMs } from './windows.ts';
 import type { Config, Model, Node, SamplerMetadata, Thread } from './types.ts';
 
 /**
@@ -44,7 +44,6 @@ export interface AllocSite {
     threads: string[];
     stack: string[];
     source: SourceLine[];
-    findings: Finding[];
 }
 
 export interface AllocReport {
@@ -55,6 +54,10 @@ export interface AllocReport {
     totalBytes: number;
     ticks: number | null;
     bytesPerTick: number | null;
+    /** How long the samples cover. Null when the report does not say. */
+    durationMs: number | null;
+    /** Null without a duration, and when only slow ticks were sampled. */
+    bytesPerSecond: number | null;
     windowCount: number;
     /** Where the allocation originates, by owner. The full picture. */
     ownerBytes: Array<{ owner: Owner; bytes: number; share: number }>;
@@ -62,8 +65,6 @@ export interface AllocReport {
     oursShare: number;
     /** Methods ranked by bytes allocated. The worklist. */
     sites: AllocSite[];
-    packs: string[];
-    ruleCount: number;
     threadCount: number;
 }
 
@@ -85,7 +86,7 @@ function appTier(owner: Owner): number {
     if (owner.startsWith('plugin:')) return 3;
     if (owner === 'other') return 2;
     if (owner === 'minecraft' || owner === 'adventure' || owner === 'netty' || owner === 'groovy') return 1;
-    return 0; // jdk, native*, waiting, unknown: not actionable as an allocator
+    return 0; // jdk, native*, unknown: not actionable as an allocator
 }
 
 interface Target {
@@ -175,7 +176,7 @@ function overviewOwner(thread: Thread, index: number, classifier: Classifier): O
         if (!n) break;
         const owner = classifier.ownerOf(n.className, n.methodName);
         if (classifier.isOurs(owner)) return owner;
-        if (fallback === null && owner !== 'native' && owner !== 'native:gc' && owner !== 'native:jit' && owner !== 'waiting') {
+        if (fallback === null && owner !== 'native' && owner !== 'native:gc' && owner !== 'native:jit') {
             fallback = owner;
         }
         cur = n.parent;
@@ -192,7 +193,6 @@ interface Acc {
     threads: Set<string>;
     repThread: Thread;
     repAlloc: number;
-    repTarget: Node;
     repSelf: number;
 }
 
@@ -205,8 +205,6 @@ export async function analyseAllocations(
     config: Config,
     index: SourceIndex,
     classifier: Classifier,
-    rules: Rule[],
-    packs: string[],
     opts: AllocOptions = {},
 ): Promise<AllocReport> {
     const windowCount = model.windowCount;
@@ -236,7 +234,6 @@ export async function analyseAllocations(
                 threads: new Set(),
                 repThread: thread,
                 repAlloc: allocIndex,
-                repTarget: O,
                 repSelf: -1,
             };
             map.set(key, acc);
@@ -249,7 +246,6 @@ export async function analyseAllocations(
             acc.repSelf = self;
             acc.repThread = thread;
             acc.repAlloc = allocIndex;
-            acc.repTarget = O;
             if (O.lineNumber) acc.blameLine = O.lineNumber;
         }
     };
@@ -274,8 +270,19 @@ export async function analyseAllocations(
         }
     }
 
+    const mode = aggregationMode(model.metadata);
     let ticks = 0;
-    for (const s of Object.values(model.windowStats)) ticks += s.ticks ?? 0;
+    if (mode.kind === 'ticks-over') {
+        // the async engine's per-window counts include the ticks it threw away
+        ticks = mode.includedTicks;
+    } else {
+        for (const s of Object.values(model.windowStats)) {
+            ticks += s.ticks ?? 0;
+        }
+    }
+    const durationMs = profileDurationMs(model);
+    // the duration covers every tick, so it cannot turn slow-tick bytes into a rate
+    const bytesPerSecond = mode.kind === 'all' && durationMs ? totalBytes / (durationMs / 1000) : null;
     const bytesPerTick = ticks > 0 ? totalBytes / ticks : null;
 
     const useOwned = ownedAcc.size > 0;
@@ -284,9 +291,6 @@ export async function analyseAllocations(
     const built = await Promise.all(
         [...chosen.values()].map(async (acc): Promise<AllocSite> => {
             const stack = stackOf(acc.repThread, acc.repAlloc);
-            // the work our/the-app method is responsible for is leaf .. target
-            const ti = stack.indexOf(acc.repTarget);
-            const ownStack = ti >= 0 ? stack.slice(0, ti + 1) : stack;
 
             let location: AllocSite['location'] = null;
             let source: SourceLine[] = [];
@@ -295,14 +299,6 @@ export async function analyseAllocations(
                 const line = acc.blameLine || resolved.line;
                 location = { file: resolved.file, line };
                 source = await readAround(resolved.file, line, 5);
-            }
-
-            const seen = new Set<string>();
-            const findings: Finding[] = [];
-            for (const f of evaluate(rules, ownStack, source)) {
-                if (seen.has(f.rule.id)) continue;
-                seen.add(f.rule.id);
-                findings.push(f);
             }
 
             const bytes = acc.bytesByWindow.reduce((a, b) => a + b, 0);
@@ -324,7 +320,6 @@ export async function analyseAllocations(
                 threads: [...acc.threads],
                 stack: stack.slice(0, 24).map((n) => `${n.className}.${n.methodName}${n.lineNumber ? `:${n.lineNumber}` : ''}`),
                 source,
-                findings,
             };
         }),
     );
@@ -332,7 +327,6 @@ export async function analyseAllocations(
     const sites = built.sort((a, b) => b.bytes - a.bytes).slice(0, opts.limit ?? 25);
 
     const ownerRanked = [...ownerBytes.entries()]
-        .filter(([owner]) => owner !== 'waiting')
         .map(([owner, bytes]) => ({ owner, bytes, share: totalBytes > 0 ? bytes / totalBytes : 0 }))
         .sort((a, b) => b.bytes - a.bytes);
     const oursBytes = ownerRanked.filter((o) => classifier.isOurs(o.owner)).reduce((a, o) => a + o.bytes, 0);
@@ -344,13 +338,13 @@ export async function analyseAllocations(
         totalBytes,
         ticks: ticks > 0 ? ticks : null,
         bytesPerTick,
+        durationMs,
+        bytesPerSecond,
         windowCount,
         ownerBytes: ownerRanked,
         oursBytes,
         oursShare: totalBytes > 0 ? oursBytes / totalBytes : 0,
         sites,
-        packs,
-        ruleCount: rules.length,
         threadCount: model.threads.length,
     };
 }

@@ -1,0 +1,129 @@
+/**
+ * Advice for problems no rule explains, by what kind of problem it is.
+ *
+ * It says what to look at and who can fix it. It never names a setting's value
+ * or promises a saving, because a profile knows neither.
+ *
+ * @author Braydon (Rainnny)
+ */
+import { AREAS, CONTEXTS, type AreaAdvice } from './areas.ts';
+import type { Pick } from './pick.ts';
+import type { Advice, Measure, ProblemOwner } from './types.ts';
+
+export interface Guide {
+    explanation: string;
+    advice: Advice[];
+}
+
+/** What the guide needs to know about a problem. */
+export interface GuideSubject {
+    pick: Pick;
+    owner: ProblemOwner;
+    /** 'plugin' or 'mod', as this platform calls them. */
+    addon: string;
+    /** Installed version of the plugin or mod, when the report lists it. */
+    version: string | null;
+    measure: Measure;
+    /** Whether bukkit.yml and spigot.yml exist here. */
+    bukkit: boolean;
+    /** Whether this is the game itself, whose player has no server to run. */
+    client: boolean;
+    /** Whether the threads that wait are the ones that tick. */
+    onTick: boolean;
+}
+
+const safe = (...texts: string[]): Advice[] => texts.map((text) => ({ text, gameplay: null }));
+
+/** Advice about settings this kind of server does not have helps nobody. */
+const available = (advice: AreaAdvice[], bukkit: boolean): Advice[] =>
+    advice.filter(({ bukkitOnly }) => bukkit || !bukkitOnly).map(({ text, gameplay }) => ({ text, gameplay }));
+
+/** Who can change the code, and how to reach them. */
+export function whoFixes({ owner, addon, version, client }: GuideSubject): string {
+    if (owner.type === 'yours') {
+        return 'This is your own code. Start with the methods listed here.';
+    }
+    if (owner.type === 'plugin') {
+        return `Check for a newer ${owner.name}${version ? ` (you run ${version})` : ''} and its settings. If that does not help, send this report to its developers, or test without the ${addon}.`;
+    }
+    if (client) {
+        return 'This is part of the game itself. See whether a video setting or a mod changes it, for example by testing without mods.';
+    }
+    return 'This is part of the server software. Check for a newer build, and report it to its developers with this link if it stays.';
+}
+
+/** Says why this costs time and what to try, from the kind of problem alone. */
+export function guideFor(subject: GuideSubject): Guide {
+    const guide = guideForServer(subject);
+    // chunk loaders, pre-generated worlds and other players are the concerns of a server owner
+    return subject.client && subject.owner.type === 'server' ? { ...guide, advice: safe(whoFixes(subject)) } : guide;
+}
+
+function guideForServer(subject: GuideSubject): Guide {
+    const { pick, owner, addon, measure, onTick } = subject;
+    const held = onTick ? 'the tick stands still' : 'the thread stands still';
+    switch (pick.kind) {
+        case 'lock':
+            return {
+                explanation: `Only one thread at a time may use this, and the others queue. While they queue, ${held}.`,
+                advice: safe(whoFixes(subject)),
+            };
+        case 'chunk':
+            return {
+                explanation: `Something asked for a chunk that was not loaded, and ${held} until it is.`,
+                advice: owner.type === 'server'
+                    ? safe('See who asked for it, and pre-generate the world so that chunks only need loading.')
+                    : safe(owner.type === 'yours' ? 'Load the chunk with getChunkAtAsync and continue when it is there, or skip chunks that are not loaded.' : whoFixes(subject)),
+            };
+        case 'database':
+        case 'network':
+        case 'file': {
+            const what = { database: 'the database', network: 'an answer over the network', file: 'the disk' }[pick.kind];
+            return {
+                explanation: `The code waits for ${what}, and ${held} until it answers.`,
+                advice: safe(owner.type === 'yours' ? 'Do this on another thread and hand the result back to the server.' : whoFixes(subject),
+                    ...(pick.kind === 'database' && owner.type !== 'yours' ? ['Until then, a database close to the server makes each wait shorter.'] : [])),
+            };
+        }
+        case 'future':
+            return owner.type === 'server'
+                ? {
+                    explanation: `The server handed work to helper threads and waits for them to finish, so ${held}. The real cost is what those threads do.`,
+                    advice: safe('Look at what the other threads spend their time on, listed further down if the report has them. Fewer processor threads than helpers makes the wait longer.'),
+                }
+                : {
+                    explanation: `The code started something on another thread and then waits for it, so ${held} as if it had never been moved.`,
+                    advice: safe(owner.type === 'yours' ? 'Continue in a callback instead of calling join() or get().' : whoFixes(subject)),
+                };
+        case 'other-wait':
+        case 'unclear-wait':
+            return { explanation: 'The thread sleeps here. The report does not show what it waits for.', advice: safe(whoFixes(subject)) };
+        case 'plugin':
+            return {
+                explanation: measure === 'allocation'
+                    ? `Memory this ${owner.type === 'yours' ? 'code' : addon} asks for, including in other code it calls.`
+                    : `Time in this ${owner.type === 'yours' ? 'code' : addon}, including the other code it calls.`,
+                advice: safe(whoFixes(subject)),
+            };
+        case 'small-plugins':
+            return {
+                explanation: `Each of these ${addon}s costs little, and together they add up.`,
+                advice: safe(`Remove ${addon}s you do not need. No single one is worth chasing.`),
+            };
+        case 'hot-method':
+            return {
+                explanation: `One method that costs a lot itself, wherever it is called from.`,
+                advice: safe('See who calls it: fewer calls is usually the only way to lower it.', whoFixes(subject)),
+            };
+        case 'rest': {
+            const context = CONTEXTS[pick.context!];
+            return { explanation: context.explanation, advice: available(context.advice, subject.bukkit) };
+        }
+        case 'server': {
+            const guide = pick.area ? AREAS[pick.area] : pick.context ? CONTEXTS[pick.context] : null;
+            return guide
+                ? { explanation: guide.explanation, advice: available(guide.advice, subject.bukkit) }
+                : { explanation: 'A part of the server software itself, not of a plugin or mod.', advice: safe('See what it calls and who calls it.', whoFixes(subject)) };
+        }
+    }
+}

@@ -2,9 +2,13 @@ import type { AllocReport, AllocSite } from './alloc.ts';
 import type { Analysis, Hotspot } from './analyze.ts';
 import type { Classifier } from './attribute.ts';
 import type { Environment } from './environment.ts';
+import { renderProblems, type FindingsResult } from './findings/index.ts';
 import type { FlagAdvice } from './flags.ts';
 import { byOwner, type HeapReport } from './heap.ts';
-import type { Model } from './types.ts';
+import { parseThreadLabel } from './threads.ts';
+import type { Model, SamplerMetadata } from './types.ts';
+import type { WaitKind } from './waits/classify.ts';
+import { aggregationMode, profileDurationMs } from './windows.ts';
 
 const useColour = process.stdout.isTTY && !process.env['NO_COLOR'];
 const c = (code: string) => (s: string) => (useColour ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -102,23 +106,38 @@ function header(analysis: Analysis, scope?: string): string[] {
             }`.trim(),
         ),
     );
-    const start = md.start_time ? new Date(md.start_time) : null;
-    const end = md.end_time ? new Date(md.end_time) : null;
-    const mins = start && end ? Math.round((end.getTime() - start.getTime()) / 60_000) : model.windowCount;
+    const duration = profileDurationMs(model);
+    const length = duration === null ? `${model.windowCount}min` : interval(duration);
+    const threadCount = model.threads.reduce((sum, thread) => sum + parseThreadLabel(thread.name).count, 0);
     out.push(
         dim(
-            `${model.mode.toLowerCase()} profile · ${mins}min / ${model.windowCount} windows · ${analysis.threadCount} threads · ` +
+            `${model.mode.toLowerCase()} profile · ${length} in ${model.windowCount} window${model.windowCount === 1 ? '' : 's'} · ${threadCount} thread${threadCount === 1 ? '' : 's'} · ` +
                 `${md.interval ? `${md.interval / 1000}ms interval · ` : ''}${md.sampler_engine ?? 'JAVA'} engine` +
                 `${md.comment ? ` · "${md.comment}"` : ''}`,
         ),
     );
-    out.push(dim(`rule packs: ${analysis.packs.join(', ')} (${analysis.ruleCount} rules)`));
     if (scope) out.push(cyan(`scope: ${scope}`));
 
     if (model.mode === 'ALLOCATION') {
         out.push(yellow('allocation profile · values below are bytes allocated, not milliseconds'));
     }
+    if (model.mode === 'LOCK') {
+        out.push(yellow('lock profile · values are time spent waiting for locks, not time running'));
+    }
+    out.push(...slowTicksOnly(md));
     return out;
+}
+
+/** Says so when fast ticks were thrown away, or every share reads as normal running. */
+function slowTicksOnly(metadata: SamplerMetadata): string[] {
+    const mode = aggregationMode(metadata);
+    if (mode.kind === 'all') {
+        return [];
+    }
+    return [
+        yellow(`only ticks over ${mode.thresholdMs}ms were sampled (${mode.includedTicks.toLocaleString()} ticks)`),
+        yellow('every figure below describes those slow ticks, not normal running'),
+    ];
 }
 
 const hours = (v: number) => `${(v / 3_600_000).toFixed(1)}h`;
@@ -137,7 +156,8 @@ function runtime(env: Environment | null): string[] {
 
     const server: string[] = [];
     if (env.players !== null) server.push(`${env.players} players`);
-    if (env.tps) server.push(`${env.tps.last1m.toFixed(2)} tps${env.tps.target ? ` of ${env.tps.target}` : ''}`);
+    // a proxy has no ticks and reports 0
+    if (env.tps && env.tps.last1m > 0) server.push(`${env.tps.last1m.toFixed(2)} tps${env.tps.target ? ` of ${env.tps.target}` : ''}`);
     if (env.uptimeMs !== null) server.push(`up ${hours(env.uptimeMs)}`);
     if (env.ping) server.push(`ping ${env.ping.median.toFixed(0)}ms median, ${env.ping.p95.toFixed(0)}ms p95`);
     if (server.length) row('server', server.join(' · '));
@@ -163,7 +183,7 @@ function runtime(env: Environment | null): string[] {
         row('heap', `${bytes(env.heap.used)} used, ${bytes(env.heap.committed)} committed${max}${phys}`);
     }
 
-    if (env.mspt) {
+    if (env.mspt && env.mspt.max > 0) {
         const m = env.mspt;
         const worst = m.ideal && m.max > m.ideal ? red(`${m.max.toFixed(0)}ms`) : `${m.max.toFixed(0)}ms`;
         row(
@@ -176,10 +196,15 @@ function runtime(env: Environment | null): string[] {
     for (const [i, g] of env.gc.entries()) {
         const recent = g.recentAvgTimeMs !== null ? `, ${g.recentAvgTimeMs.toFixed(0)}ms recently` : '';
         const every = g.everyMs !== null ? `, one every ${interval(g.everyMs)}` : '';
-        row(i === 0 ? 'gc' : '', `${g.name.padEnd(22)} avg ${g.avgTimeMs.toFixed(0)}ms${recent}${every}`);
+        const measure = g.kind === 'concurrent' ? 'cycle' : 'avg';
+        row(i === 0 ? 'gc' : '', `${g.name.padEnd(22)} ${measure} ${g.avgTimeMs.toFixed(0)}ms${recent}${every}`);
     }
     if (env.gc.length) {
-        out.push(dim('           pause means are per collector; counts and intervals are JVM lifetime'));
+        const cycles = env.gc.some((g) => g.kind === 'concurrent');
+        out.push(dim('           means are per collector; counts and intervals are JVM lifetime'));
+        if (cycles) {
+            out.push(dim('           a cycle runs beside the server and is not a pause'));
+        }
     }
 
     for (const f of env.findings) {
@@ -242,6 +267,7 @@ export function renderFlags(advice: FlagAdvice, env: Environment): string {
             bold('Recommended command line'),
             dim('Your line with the applied changes above folded in. Everything unrelated is kept.'),
             dim('Change one thing at a time and re-profile; a line pasted whole teaches you nothing.'),
+            yellow('It repeats your startup arguments. Check it for passwords before you share it.'),
             '',
             advice.recommended.join(' '),
         ]);
@@ -264,35 +290,34 @@ export function renderFlags(advice: FlagAdvice, env: Environment): string {
  */
 function denominator(analysis: Analysis, autoScoped: boolean): string[] {
     const { time } = analysis;
-    const waitShare = time.total > 0 ? time.waiting / time.total : 0;
+    const ofSampled = (value: number) => (time.total > 0 ? value / time.total : 0);
+    const ofActive = (value: number) => (time.active > 0 ? value / time.active : 0);
+    const idleShare = ofSampled(time.idle);
     const out: string[] = [bold('What counts as time')];
+    const row = (label: string, share: number, note: string) => out.push(`  ${label.padEnd(15)} ${pct(share).padStart(8)} ${dim(`· ${note}`)}`);
 
     out.push(`  sampled total   ${dim(time.total.toExponential(3))}`);
-    out.push(
-        `  parked/waiting  ${pct(waitShare).padStart(8)} ${dim('· threads asleep in epoll/park. Not a cost; excluded below.')}`,
-    );
-    out.push(`  ${bold('active')}          ${bold(pct(1 - waitShare).padStart(8))} ${dim('· every percentage in this report is a share of THIS')}`);
-
+    row('idle', idleShare, 'of sampled: threads with nothing to do. Left out of everything below.');
+    row('active', ofSampled(time.active), 'of sampled: every percentage below is a share of THIS');
+    row('  running', ofActive(time.running), 'of active: using the CPU');
     if (time.gc > 0 || time.jit > 0) {
-        const g = time.active > 0 ? time.gc / time.active : 0;
-        const j = time.active > 0 ? time.jit / time.active : 0;
-        out.push(`    of which GC   ${pct(g).padStart(8)} ${dim('· real work; lower it by allocating less')}`);
-        out.push(`    of which JIT  ${pct(j).padStart(8)} ${dim('· normal after startup or reload')}`);
+        row('    of which GC', ofActive(time.gc), 'of active: lower it by allocating less');
+        row('    of which JIT', ofActive(time.jit), 'of active: normal after startup or reload');
     }
+    row('  blocked', ofActive(time.blocked), 'of active: a cost. Stuck behind a lock, chunk, future or I/O.');
+    row('  unclear', ofActive(time.unclear), 'of active: waiting, and the stacks do not show if work was held up');
 
-    if (waitShare > 0.9) {
+    if (idleShare > 0.9) {
         out.push('');
         if (autoScoped) {
-            // we already scoped to tick threads. The high parked figure is the
+            // we already scoped to tick threads. The high idle figure is the
             // per-world tick threads idling on empty or quiet worlds, and it does
             // NOT distort the percentages, which are over active time
-            out.push(dim(`  ${(waitShare * 100).toFixed(1)}% parked across ${analysis.threadCount} tick threads is expected. Per-world`));
-            out.push(dim('  threads idle when their world is quiet. The percentages below are over active'));
-            out.push(dim("  time, so this doesn't distort them; narrow with --thread 'Server thread' for one thread."));
+            out.push(dim(`  ${pct(idleShare)} idle across the tick threads is expected. Per-world threads idle when`));
+            out.push(dim("  their world is quiet. Narrow with --thread 'Server thread' for one thread."));
         } else {
-            out.push(dim(`  ${(waitShare * 100).toFixed(1)}% parked is normal for a wall-clock profile of ${analysis.threadCount} threads;`));
-            out.push(dim('  most of them have nothing to do. Percentages below are over active time so this'));
-            out.push(dim("  doesn't distort them; use --tick-threads or --thread to narrow the frame list."));
+            out.push(dim(`  ${pct(idleShare)} idle is normal for a wall-clock profile: most threads have nothing to do.`));
+            out.push(dim('  Use --tick-threads or --thread to narrow what is listed below.'));
         }
     }
     return out;
@@ -302,22 +327,21 @@ function timeline(analysis: Analysis): string[] {
     const { windows, split } = analysis;
     const withStats = windows.filter((w) => w.stats);
     if (!withStats.length) {
-        return [dim('no per-window tick statistics · window ranking fell back to sampled time')];
+        return [dim('no per-window tick statistics, so there is no timeline')];
     }
 
     const out: string[] = [bold('Per-minute timeline')];
-    const tps = withStats.map((w) => w.stats?.tps ?? NaN);
-    const mspt = withStats.map((w) => w.stats?.mspt_max ?? NaN);
-    const players = withStats.map((w) => w.stats?.players ?? NaN);
-
-    const range = (vals: number[], fmt: (n: number) => string) => {
-        const f = vals.filter(Number.isFinite);
-        return f.length ? dim(`${fmt(Math.min(...f))} to ${fmt(Math.max(...f))}`) : '';
+    const series = (label: string, values: number[], format: (n: number) => string) => {
+        const known = values.filter(Number.isFinite);
+        if (known.length) {
+            out.push(`  ${label.padEnd(8)} ${sparkline(values)}  ${dim(`${format(Math.min(...known))} to ${format(Math.max(...known))}`)}`);
+        }
     };
 
-    out.push(`  tps      ${sparkline(tps)}  ${range(tps, (n) => n.toFixed(1))}`);
-    out.push(`  mspt max ${sparkline(mspt)}  ${range(mspt, (n) => `${n.toFixed(0)}ms`)}`);
-    out.push(`  players  ${sparkline(players)}  ${range(players, (n) => String(Math.round(n)))}`);
+    // 0 means the statistic is missing, or there are no ticks to measure as on a proxy
+    series('tps', withStats.map((w) => w.stats?.tps || NaN), (n) => n.toFixed(1));
+    series('mspt max', withStats.map((w) => w.stats?.mspt_max || NaN), (n) => `${n.toFixed(0)}ms`);
+    series('players', withStats.map((w) => w.stats?.players ?? NaN), (n) => String(Math.round(n)));
 
     const first = withStats[0];
     const last = withStats[withStats.length - 1];
@@ -325,15 +349,16 @@ function timeline(analysis: Analysis): string[] {
 
     if (split.bad.length) {
         const label = split.bad
-            .map((w) => `${clock(w.start)} (${w.stats?.mspt_max ? `${w.stats.mspt_max.toFixed(0)}ms` : `${w.stats?.tps?.toFixed(1) ?? '?'} tps`})`)
+            .map((w) => {
+                const value = split.metric === 'tps' ? `${w.stats?.tps?.toFixed(1)} tps` : `${w.stats?.mspt_max?.toFixed(0)}ms`;
+                return `${clock(w.start)} (${value})`;
+            })
             .join(', ');
         out.push('');
         out.push(`  ${red('worst')}: ${label}`);
-        out.push(
-            split.baseline.length
-                ? dim(`  ranked by ${split.metric}; compared against the other ${split.baseline.length} window(s)`)
-                : dim('  the only window · nothing to rank it against'),
-        );
+        out.push(dim(`  ranked by ${split.metric}`));
+    } else if (windows.length === 1) {
+        out.push(dim('  one minute of data · for a longer view run /spark profiler start --timeout 600'));
     }
     return out;
 }
@@ -354,11 +379,13 @@ function ownership(analysis: Analysis, classifier: Classifier): string[] {
     }
     out.push('');
     out.push(dim(`  ${analysis.ownerShares.length} owners, nothing truncated. They account for ${pct(accounted)} of active time`));
-    out.push(
-        analysis.oursShare < 0.02
-            ? dim(`  ${pct(analysis.oursShare)} of active time is in code you own. Most of the work is platform, plugins or JDK`)
-            : `  ${bold(pct(analysis.oursShare))} of active time is in code you own`,
-    );
+    if (classifier.ourNames.length) {
+        out.push(
+            analysis.oursShare < 0.02
+                ? dim(`  ${pct(analysis.oursShare)} of active time is in code you own. Most of the work is platform, plugins or JDK`)
+                : `  ${bold(pct(analysis.oursShare))} of active time is in code you own`,
+        );
+    }
     return out;
 }
 
@@ -369,92 +396,104 @@ function ownership(analysis: Analysis, classifier: Classifier): string[] {
  */
 function threads(analysis: Analysis, limit = 15): string[] {
     const rows = analysis.threadTimes.filter((t) => t.active > 0);
-    if (rows.length < 2) return [];
-
     const total = rows.reduce((a, t) => a + t.active, 0);
     if (total <= 0) return [];
 
     const shown = rows.slice(0, limit).filter((t) => t.active / total >= 0.002);
     const out: string[] = [
         bold('Which threads burn it'),
-        dim('Active time per thread. A thread parked all minute costs nothing and is not here.'),
+        dim('Active time per thread or pool. "busy" is how much of its sampled time was active,'),
+        dim('"blocked" how much of its active time was stuck waiting.'),
     ];
 
-    const width = Math.max(18, ...shown.map((t) => t.name.length));
-    for (const t of shown) {
-        const share = t.active / total;
+    const names = shown.map((t) => parseThreadLabel(t.name).name);
+    const width = Math.max(18, ...names.map((name) => name.length));
+    const columns = (name: string, role: string, count: string, share: string, busy: string, blocked: string) =>
+        `  ${name.padEnd(width)} ${role.padEnd(7)} ${count.padStart(7)} ${share.padStart(9)} ${busy.padStart(9)} ${blocked.padStart(9)}`;
+    out.push(dim(columns('name', 'role', 'threads', 'share', 'busy', 'blocked')));
+    shown.forEach((t, i) => {
         const busy = t.total > 0 ? t.active / t.total : 0;
-        out.push(
-            `  ${t.name.padEnd(width)} ${pct(share).padStart(9)} ${dim('█'.repeat(Math.max(1, Math.round(share * 30))))}` +
-                ` ${dim(`${(busy * 100).toFixed(1)}% busy`)}`,
-        );
-    }
+        out.push(columns(names[i]!, t.role, String(t.threadCount), pct(t.active / total), pct(busy), pct(t.blocked / t.active)));
+    });
 
     const rest = rows.length - shown.length;
     if (rest > 0) {
         const restShare = rows.slice(shown.length).reduce((a, t) => a + t.active, 0) / total;
-        out.push(dim(`  ${`+ ${rest} more`.padEnd(width)} ${pct(restShare).padStart(9)}`));
+        out.push(dim(`  + ${rest} more, ${pct(restShare)} together`));
     }
     return out;
 }
 
-function hotspot(h: Hotspot, i: number, opts: { showDelta: boolean }): string[] {
+const WAIT_TARGETS: Record<WaitKind, string> = {
+    lock: 'for a lock',
+    chunk: 'for a chunk',
+    future: 'for a result from another thread',
+    database: 'on a database',
+    network: 'on the network',
+    file: 'on a file',
+    other: 'on something the stack does not name',
+};
+
+/** How a stuck row is described, so waiting never reads as work. Null when running. */
+function waitingNote(h: Hotspot): string | null {
+    if (h.state === 'running' || h.wait === null) {
+        return null;
+    }
+    const waiting = `waiting ${WAIT_TARGETS[h.wait]}`;
+    return h.state === 'unclear' ? `${waiting}, unclear if it held work up` : waiting;
+}
+
+/** The line of your own source a row points at. */
+function sourceLine(line: number | undefined, source: Hotspot['source']): string[] {
+    const found = source.find((entry) => entry.n === line);
+    return found ? [`    ${dim(`${found.n}:`)} ${found.text.trim()}`] : [];
+}
+
+function hotspot(h: Hotspot, i: number, configured: boolean): string[] {
     const out: string[] = [];
 
     const title = `${h.title}${h.blame?.viaClosure ? dim(' (in a closure)') : ''}`;
-    const headline = opts.showDelta
-        ? `${red(`+${pct(h.deltaShare)}`)} ${dim(`(${pct(h.baselineShare)} → ${pct(h.badShare)})`)}`
-        : `${pct(h.badShare)} of active`;
+    const waiting = waitingNote(h);
+    out.push(`${bold(`${String(i + 1).padStart(2)}. ${title}`)}  ${pct(h.share)} of active${waiting ? yellow(` · ${waiting}`) : ''}`);
 
-    out.push(`${bold(`${String(i + 1).padStart(2)}. ${title}`)}  ${headline}`);
+    if (h.repoPath) out.push(`    ${cyan(`${h.repoPath}:${h.location?.line ?? '?'}`)}`, ...sourceLine(h.location?.line, h.source));
+    // without your source configured there is nothing to map a row to
+    else if (configured && h.blame) out.push(dim(`    (no source file indexed for ${h.blame.className})`));
+    else if (configured) out.push(dim('    not attributable to your code · platform, plugin or JDK frame'));
 
-    if (h.repoPath) out.push(`    ${cyan(`${h.repoPath}:${h.location?.line ?? '?'}`)}`);
-    else if (h.blame) out.push(dim(`    (no source file indexed for ${h.blame.className})`));
-    else out.push(dim('    not attributable to your code · platform, plugin or JDK frame'));
-
-    if (h.badMsPerTick !== null && h.badMsPerTick > 0.0005) {
-        const base = h.baselineMsPerTick !== null && opts.showDelta ? dim(` (baseline ${ms(h.baselineMsPerTick)})`) : '';
-        out.push(`    ${bold(ms(h.badMsPerTick))}/tick${base}`);
+    if (h.msPerTick !== null && h.msPerTick > 0.0005) {
+        out.push(`    ${bold(ms(h.msPerTick))}/tick${waiting ? ' spent waiting' : ''}`);
     }
 
     const inner = h.contributors.filter((cb) => cb.frame !== h.title);
     if (inner.length) {
         const shown = inner.slice(0, 3).map((cb) => `${cb.frame} ${pct(cb.share)}`);
-        out.push(dim(`    spent in: ${shown.join(' · ')}${inner.length > 3 ? ` · +${inner.length - 3} more` : ''}`));
+        const label = waiting ? 'waiting in' : 'spent in';
+        out.push(dim(`    ${label}: ${shown.join(' · ')}${inner.length > 3 ? ` · +${inner.length - 3} more` : ''}`));
     }
     out.push(dim(`    thread: ${h.threads.slice(0, 2).join(', ')}${h.threads.length > 2 ? ` +${h.threads.length - 2}` : ''}`));
-
-    for (const f of h.findings) {
-        const tag = f.confidence === 'high' ? red('●') : yellow('○');
-        out.push('');
-        out.push(`    ${tag} ${bold(f.rule.title)}  ${dim(f.rule.tags.join('/'))}`);
-        out.push(labeled('      ', 'why ', f.rule.why));
-        out.push(labeled('      ', 'fix ', f.rule.fix));
-        out.push(`      ${dim('per ')} ${dim(f.rule.guide)}`);
-        if (f.traceFrame) out.push(`      ${dim('trace')} ${dim(f.traceFrame)}`);
-        if (f.sourceLine) out.push(`      ${dim('line ')} ${dim(`${f.sourceLine.n}:`)} ${f.sourceLine.text.trim()}`);
-    }
-
-    if (!h.findings.length && h.blame) {
-        out.push(dim('    no catalogued anti-pattern matched · may just be genuinely hot work'));
-    }
     return out;
 }
 
 /** Compact one-liner per method, for the micro-optimisation worklist. */
 function microRow(h: Hotspot, i: number): string {
-    const rules = h.findings.length ? red(` ${h.findings.map((f) => f.rule.id).join(',')}`) : '';
-    const perTick = h.badMsPerTick !== null && h.badMsPerTick > 0 ? `${h.badMsPerTick.toFixed(3)}ms/t` : '-';
+    const perTick = h.msPerTick !== null && h.msPerTick > 0 ? `${h.msPerTick.toFixed(3)}ms/t` : '-';
+    const waiting = waitingNote(h);
     return (
-        `  ${String(i + 1).padStart(3)}. ${pct(h.badShare).padStart(9)} ${dim(perTick.padStart(10))}  ` +
-        `${h.title}${h.repoPath ? dim(` · ${h.repoPath}:${h.location?.line ?? '?'}`) : ''}${rules}`
+        `  ${String(i + 1).padStart(3)}. ${pct(h.share).padStart(9)} ${dim(perTick.padStart(10))}  ` +
+        `${h.title}${h.repoPath ? dim(` · ${h.repoPath}:${h.location?.line ?? '?'}`) : ''}${waiting ? yellow(` · ${waiting}`) : ''}`
     );
+}
+
+/** The verdict and ranked list, then a divider before the measurements behind them. */
+function summary(findings: FindingsResult): string[] {
+    return [renderProblems(findings), '', dim('─'.repeat(96)), bold('Details')];
 }
 
 export function renderSampler(
     analysis: Analysis,
     classifier: Classifier,
-    opts: { stacks?: boolean; micro?: boolean; scope?: string; autoScoped?: boolean } = {},
+    opts: { stacks?: boolean; micro?: boolean; scope?: string; autoScoped?: boolean; findings?: FindingsResult } = {},
 ): string {
     const out: string[] = [];
     const push = (lines: string[]) => {
@@ -462,6 +501,9 @@ export function renderSampler(
     };
 
     push(header(analysis, opts.scope));
+    if (opts.findings) {
+        push(summary(opts.findings));
+    }
     if (analysis.environment) push(runtime(analysis.environment));
     push(denominator(analysis, opts.autoScoped ?? false));
     push(timeline(analysis));
@@ -469,55 +511,26 @@ export function renderSampler(
     const threadRows = threads(analysis);
     if (threadRows.length) push(threadRows);
 
-    if (analysis.regressions.length) {
-        push([
-            bold('Regressions: what grew when the server got worse'),
-            dim('The flame graph averages the whole profile and hides these. Ranked by increase'),
-            dim('in share of active time during the worst windows versus the rest.'),
-        ]);
-        analysis.regressions.forEach((h, i) => push(hotspot(h, i, { showDelta: true })));
-    } else if (analysis.split.baseline.length) {
-        push([bold('Regressions'), dim('nothing grew meaningfully during the worst windows · load looks flat')]);
-    } else {
-        push([
-            bold('Regressions: withheld'),
-            dim(`${analysis.split.bad.length} window of data, so there is no quieter minute to diff against and`),
-            dim('no frame can be shown to have grown. Read the flat ranking below instead. A'),
-            dim('background profile (/spark profiler --background) keeps 60 one-minute windows'),
-            dim('and does support this section.'),
-        ]);
-    }
-
     push([
         bold('Hottest overall'),
-        dim('Ranked by self time across the whole profile, for reference. A frame shared by'),
-        dim('several callers is split between them, so a row is one frame under one caller.'),
+        dim('Ranked by time across the whole profile. A frame shared by several callers is'),
+        dim('split between them, and a method that both ran and waited has a row for each.'),
     ]);
-    analysis.hot.forEach((h, i) => push(hotspot(h, i, { showDelta: false })));
+    analysis.hot.forEach((h, i) => push(hotspot(h, i, classifier.ourNames.length > 0)));
 
     if (opts.micro && analysis.ours.length) {
         push([
             bold(`Micro-optimisation worklist: every method you own (${analysis.ours.length})`),
-            dim('Ranked by absolute self time, no noise floor. Rule ids flagged on the right.'),
+            dim('Ranked by share of active time, no noise floor.'),
             dim('Most of these are individually negligible; the point is the tail, not any one row.'),
         ]);
         out.push(...analysis.ours.map((h, i) => microRow(h, i)));
         out.push('');
-
-        const withFindings = analysis.ours.filter((h) => h.findings.length);
-        push([
-            dim(`${withFindings.length} of ${analysis.ours.length} matched at least one catalogued anti-pattern.`),
-            dim('Run with --json for the full detail on each.'),
-        ]);
     }
 
     if (opts.stacks) {
-        const subjects = analysis.regressions.length ? analysis.regressions : analysis.hot;
-        push([
-            bold('Stacks'),
-            dim(`Hottest contributor per ${analysis.regressions.length ? 'regression' : 'hot frame'}, innermost first.`),
-        ]);
-        for (const h of subjects) {
+        push([bold('Stacks'), dim('Hottest contributor per row, innermost first.')]);
+        for (const h of analysis.hot) {
             out.push(bold(h.title));
             for (const line of h.stack) out.push(dim(`    ${line}`));
             out.push('');
@@ -527,15 +540,15 @@ export function renderSampler(
     return out.join('\n');
 }
 
-/** One method's allocation row, with the library call it allocates through and any rules. */
+/** One method's allocation row, with the library call it allocates through. */
 function allocSite(s: AllocSite, i: number, totalBytes: number): string[] {
     const out: string[] = [];
     const share = totalBytes > 0 ? s.bytes / totalBytes : 0;
     const title = `${s.title}${s.blame.viaClosure ? dim(' (in a closure)') : ''}`;
     out.push(`${bold(`${String(i + 1).padStart(2)}. ${title}`)}  ${bold(bytes(s.bytes))} ${dim(`(${pct(share)} of allocation)`)}`);
 
-    if (s.repoPath) out.push(`    ${cyan(`${s.repoPath}:${s.location?.line ?? '?'}`)}`);
-    else out.push(dim(`    ${s.blame.owner} · (no source file indexed for ${s.blame.className})`));
+    if (s.repoPath) out.push(`    ${cyan(`${s.repoPath}:${s.location?.line ?? '?'}`)}`, ...sourceLine(s.location?.line, s.source));
+    else out.push(dim(`    ${s.blame.owner}`));
 
     if (s.bytesPerTick !== null) out.push(`    ${bold(`${bytes(s.bytesPerTick)}/tick`)}`);
 
@@ -546,20 +559,14 @@ function allocSite(s: AllocSite, i: number, totalBytes: number): string[] {
     }
     out.push(dim(`    thread: ${s.threads.slice(0, 2).join(', ')}${s.threads.length > 2 ? ` +${s.threads.length - 2}` : ''}`));
 
-    for (const f of s.findings) {
-        const tag = f.confidence === 'high' ? red('●') : yellow('○');
-        out.push('');
-        out.push(`    ${tag} ${bold(f.rule.title)}  ${dim(f.rule.tags.join('/'))}`);
-        out.push(labeled('      ', 'why ', f.rule.why));
-        out.push(labeled('      ', 'fix ', f.rule.fix));
-        out.push(`      ${dim('per ')} ${dim(f.rule.guide)}`);
-        if (f.traceFrame) out.push(`      ${dim('trace')} ${dim(f.traceFrame)}`);
-    }
-    if (!s.findings.length) out.push(dim('    no catalogued allocation anti-pattern matched · may be genuinely necessary allocation'));
     return out;
 }
 
-export function renderAllocation(report: AllocReport, classifier: Classifier, opts: { stacks?: boolean } = {}): string {
+export function renderAllocation(
+    report: AllocReport,
+    classifier: Classifier,
+    opts: { stacks?: boolean; findings?: FindingsResult } = {},
+): string {
     const out: string[] = [];
     const push = (lines: string[]) => out.push(...lines, '');
     const md = report.metadata;
@@ -568,12 +575,20 @@ export function renderAllocation(report: AllocReport, classifier: Classifier, op
     push([
         bold(`${pm?.brand ?? pm?.name ?? 'unknown platform'} ${pm?.version ?? ''}${pm?.minecraft_version ? ` (MC ${pm.minecraft_version})` : ''}`.trim()),
         dim(`allocation profile · ${report.windowCount} window(s) · ${report.threadCount} threads · ${md.sampler_engine ?? 'JAVA'} engine`),
-        dim(`rule packs: ${report.packs.join(', ')} (${report.ruleCount} rules)`),
+        ...slowTicksOnly(md),
     ]);
+    if (opts.findings) {
+        push(summary(opts.findings));
+    }
 
+    const rate =
+        report.bytesPerSecond !== null && report.durationMs !== null
+            ? [`  ${bold('per second')}      ${bold(`${bytes(report.bytesPerSecond)}/s`)} ${dim(`· over ${interval(report.durationMs)}`)}`]
+            : [];
     push([
         bold('How much is being allocated'),
         `  total sampled   ${bold(bytes(report.totalBytes))}${report.bytesPerTick !== null ? dim(` over ${report.ticks?.toLocaleString()} ticks`) : ''}`,
+        ...rate,
         ...(report.bytesPerTick !== null ? [`  ${bold('per tick')}        ${bold(bytes(report.bytesPerTick))} ${dim('· allocation rate is GC pressure; lower it and GC pauses shrink')}`] : []),
         dim('  Bytes here are objects allocated, not live heap. Allocation rate drives young-gen'),
         dim('  GC frequency, so the cure for GC pauses is almost always allocating less, not tuning.'),
@@ -586,12 +601,14 @@ export function renderAllocation(report: AllocReport, classifier: Classifier, op
         const tint = classifier.isOurs(owner) ? cyan : dim;
         ownerLines.push(`  ${owner.padEnd(18)} ${pct(share).padStart(9)}  ${bytes(b).padStart(9)}  ${tint(bar)}`);
     }
-    ownerLines.push('');
-    ownerLines.push(
-        report.oursShare < 0.02
-            ? dim(`  ${pct(report.oursShare)} of allocation is in code you own. Most of it is platform, plugins or JDK`)
-            : `  ${bold(pct(report.oursShare))} of allocation is in code you own`,
-    );
+    if (classifier.ourNames.length) {
+        ownerLines.push('');
+        ownerLines.push(
+            report.oursShare < 0.02
+                ? dim(`  ${pct(report.oursShare)} of allocation is in code you own. Most of it is platform, plugins or JDK`)
+                : `  ${bold(pct(report.oursShare))} of allocation is in code you own`,
+        );
+    }
     push(ownerLines);
 
     if (report.sites.length && report.attribution === 'owned') {
@@ -604,9 +621,8 @@ export function renderAllocation(report: AllocReport, classifier: Classifier, op
     } else if (report.sites.length) {
         push([
             bold(`Top allocators, best effort (${report.sites.length})`),
-            yellow('No configured codebase matched this profile, so these are the nearest application'),
-            dim('or library method on each allocation stack: plugins and platform code you did not'),
-            dim('configure. Point config.json at the relevant repo to blame your own methods precisely.'),
+            dim('The nearest plugin, application or library method on each allocation stack.'),
+            dim('Optional: if you have the source of one, a config.json maps its rows to file and line.'),
         ]);
         report.sites.forEach((s, i) => push(allocSite(s, i, report.totalBytes)));
     } else {
@@ -692,12 +708,12 @@ export function renderHeap(report: HeapReport, classifier: Classifier, limit = 2
     }
 
     if (report.ours.length) {
-        out.push(bold('Your types by retained size'));
+        out.push(bold('Your types by shallow size'));
         for (const row of report.ours.slice(0, limit)) {
             out.push(`  ${bytes(row.size).padStart(9)}  ${String(row.instances).padStart(9)}  ${pct(row.share).padStart(8)}  ${row.type}`);
         }
         out.push('');
-    } else {
+    } else if (classifier.ourNames.length) {
         out.push(yellow('No types from your configured packages in the histogram.'));
         out.push(dim('Script classes usually hold their data in framework collections, so the bytes'));
         out.push(dim('land under java.util.* rather than under your class names.'));

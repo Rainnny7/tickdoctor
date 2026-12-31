@@ -123,10 +123,10 @@ function blameDescription(node: Node, owner: Owner): NonNullable<AttributedFrame
  * `ConcurrentHashMap$EntryIterator#next` has no self time of its own, and the
  * row that does have it says `jdk`, which is not a plugin anyone can uninstall.
  * `native:gc` and `native:jit` terminate instead, because their caller is
- * whatever happened to allocate or compile and says nothing. A `waiting` frame
- * passes on too, so time stuck on a lock goes to the code that wanted the lock.
+ * whatever happened to allocate or compile and says nothing. A native wait is
+ * `native`, so time stuck on a lock goes to the code that wanted the lock.
  */
-const PASS_THROUGH = new Set<Owner>(['waiting', 'jdk', 'netty', 'native', 'unknown', 'other']);
+const PASS_THROUGH = new Set<Owner>(['jdk', 'netty', 'native', 'unknown', 'other']);
 
 export function ownerSelfTime(model: Model, classifier: Classifier): Map<Owner, number> {
     const out = new Map<Owner, number>();

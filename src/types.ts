@@ -351,6 +351,4 @@ export interface Config {
      * evidence for it (groovy frames present, minecraft frames present, ...).
      */
     rulePacks?: 'auto' | string[];
-    /** Extra rule files to load, as paths relative to the config. */
-    extraRules?: string[];
 }

@@ -13,7 +13,7 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { RawThreadNode, Thread } from './types.ts';
+import type { Model, RawThreadNode, Thread } from './types.ts';
 
 /** What a thread is for. */
 export type ThreadRole = 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'other';
@@ -50,6 +50,17 @@ const ROLE_NAMES: Array<[ThreadRole, RegExp]> = [
     ['jvm', /^(C[12] CompilerThread|JVMCI|GC Thread|G1 |Parallel(GC| GC)|Shenandoah|[ZX](Driver|Worker|Stat|Director|Uncommitter|Unmapper)|VM (Periodic Task )?Thread|Reference Handler|Finalizer|Signal Dispatcher|Common-Cleaner|Attach Listener|Service Thread|Monitor Deflation Thread|Notification Thread|Sweeper thread|StringDedup|JFR |process reaper|DestroyJavaVM|Cleaner-)/],
     ['plugin', /^(Craft (Async )?Scheduler|Folia Async Scheduler|Velocity (Async|Scheduler|Task)|HikariPool|luckperms|pool\b.*thread|Timer\b)|[-_ ](scheduler|task executor|plugin|async)\b/i],
 ];
+
+/** The thread a game client draws on. It also ticks, but it is not the built-in server. */
+export const RENDER_THREAD = /^(Render|Client) thread\b/i;
+
+/**
+ * Whether the report comes from a player's game. spark calls a single player
+ * world a server when its command ran there, so a render thread counts too.
+ */
+export function isGameClient(model: Model): boolean {
+    return model.metadata.platform_metadata?.type === 'CLIENT' || model.threads.some((thread) => RENDER_THREAD.test(thread.name));
+}
 
 /** spark's name for every thread of the server merged into one. */
 const EVERY_THREAD = /^All( \(x\d+\))?$/;

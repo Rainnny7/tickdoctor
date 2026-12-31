@@ -4,25 +4,17 @@
  * @author Braydon (Rainnny)
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { analyse } from '../src/analyze.ts';
-import { evaluate, PACKS, resolveRules } from '../src/rules/index.ts';
-import { buildIndex } from '../src/source.ts';
+import { buildClassifier } from '../src/attribute.ts';
+import { buildForest } from '../src/findings/forest.ts';
+import { createFrameTable } from '../src/findings/frames.ts';
+import { createInspector, RULE_COVERAGE } from '../src/findings/inspect.ts';
+import { pickProblems } from '../src/findings/pick.ts';
+import { PACKS, resolveRules } from '../src/rules/index.ts';
 import { buildModel } from '../src/tree.ts';
-import type { Node, SamplerData } from '../src/types.ts';
-import { sampler, projectConfig } from './support/profiles.ts';
-
-test('fires the rules the trace actually proves', async () => {
-    const model = await sampler();
-    const config = projectConfig();
-    const index = await buildIndex(config);
-    const analysis = await analyse(model, config, index, { badCount: 1 });
-
-    const ids = analysis.regressions[0]?.findings.map((f) => f.rule.id) ?? [];
-    assert.ok(ids.includes('groovy-closure-hot-path'), `expected closure rule, got ${ids.join(', ')}`);
-    assert.ok(ids.includes('minimessage-per-tick'), `expected minimessage rule, got ${ids.join(', ')}`);
-    assert.equal(new Set(ids).size, ids.length, 'no rule is reported twice');
-});
+import type { SamplerData } from '../src/types.ts';
+import { madeUp } from './support/madeup.ts';
 
 test('folia pack auto-detects on regionised-threading frames and flags port hazards', async () => {
     const { FOLIA_RULES } = await import('../src/rules/folia.ts');
@@ -106,17 +98,23 @@ test('inventory-full-resend fires on full resends, not on the per-tick delta it 
     assert.ok(!rule.trace!.test('net.minecraft.world.inventory.AbstractContainerMenu#broadcastChanges'));
 });
 
-/** A leaf-first stack from `class#method` keys, shaped like the frames of a real Folia report. */
-function stack(...keys: string[]): Node[] {
-    return keys.map((key) => {
-        const [className, methodName] = key.split('#');
-        return { className, methodName } as Node;
-    });
-}
+/** A leaf-first stack of `class#method` keys, in the order a report lists them when read upwards. */
+const stack = (...keys: string[]): string[] => keys;
 
-/** The ids of the trace rules of every pack that fire on a stack. */
-function firedOn(keys: Node[]): string[] {
-    return evaluate(resolveRules(Object.keys(PACKS)), keys, []).map((finding) => finding.rule.id);
+/** The ids of the rules, of every pack, that would explain a problem made of this one stack. */
+function firedOn(keys: string[]): string[] {
+    const model = madeUp({ stacks: [[[...keys].reverse(), 10_000]] });
+    const table = createFrameTable(buildClassifier({ codebases: [] }, {}), new Set());
+    const forest = buildForest(model.threads, table, { runningOnly: false, skipPacing: false });
+    const inspector = createInspector(forest, table, 1, 0);
+    const wait = pickProblems(forest, table, 1).picks.find((pick) => pick.kind === 'lock');
+    const sample = forest.cost.findIndex((cost) => cost > 0);
+    if (sample < 0) {
+        return [];
+    }
+    const pick = { key: 'test', kind: wait?.kind ?? 'server' as const, cost: 10_000, samples: [sample], anchors: [0], plugin: -1, area: null, context: null, subject: null };
+    const { frames } = inspector.breakdown(pick);
+    return resolveRules(Object.keys(PACKS)).filter((rule) => inspector.coverage(pick, rule, frames) >= RULE_COVERAGE).map((rule) => rule.id);
 }
 
 const SERVER_TICK = 'net.minecraft.server.level.ServerLevel#tick';
@@ -153,17 +151,29 @@ test('thread-ownership rules need the failure path, not the check that passes', 
 });
 
 test('lock-contention matches a contended monitor and not an idle parked thread', () => {
-    assert.deepEqual(firedOn(stack('libjvm.so#ObjectMonitor::enter_internal')), ['lock-contention']);
+    const holder = 'net.minecraft.world.entity.ai.village.poi.PoiManager#tick';
+    assert.deepEqual(firedOn(stack('libjvm.so#ObjectMonitor::enter_internal', holder)), ['lock-contention']);
+    const reentrant = stack('libjvm.so#Unsafe_Park', 'java.util.concurrent.locks.LockSupport#park', 'java.util.concurrent.locks.AbstractQueuedSynchronizer#acquire', 'java.util.concurrent.locks.ReentrantLock#lock', holder);
+    assert.deepEqual(firedOn(reentrant), ['lock-contention'], 'locks of java.util.concurrent count too');
     for (const parked of ['libjvm.so#Parker::park', 'libjvm.so#PlatformEvent::park', 'libjvm.so#Unsafe_Park', 'java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject#await']) {
         assert.deepEqual(firedOn(stack(parked)), [], parked);
     }
 });
 
-test('a database call only counts on a tick thread, even when the stack is cut at your own code', () => {
-    const rules = resolveRules(['paper']);
-    const full = stack('com.zaxxer.hikari.pool.HikariPool#getConnection', 'com.example.Shop#buy', SERVER_TICK);
-    assert.deepEqual(evaluate(rules, full.slice(0, 2), [], full).map((finding) => finding.rule.id), ['database-on-tick']);
-    assert.deepEqual(evaluate(rules, stack('com.zaxxer.hikari.pool.HikariPool#getConnection', 'java.lang.Thread#run'), []), []);
+test('a database call only counts on a tick thread', () => {
+    const query = stack('com.zaxxer.hikari.pool.HikariPool#getConnection', 'com.example.Shop#buy');
+    assert.deepEqual(firedOn([...query, SERVER_TICK]), ['database-on-tick']);
+    assert.deepEqual(firedOn([...query, 'java.lang.Thread#run']), []);
+});
+
+test('work on the global region is not said to hold up every region', async () => {
+    const { PAPER_RULES } = await import('../src/rules/paper.ts');
+    const rule = PAPER_RULES.find((entry) => entry.id === 'folia-global-tick-bottleneck')!;
+    assert.ok(!rule.trace!.test('io.papermc.paper.threadedregions.RegionizedServer#globalTick'), 'its ordinary work is nobody\'s mistake');
+    const guide = readFileSync(new URL('../REMEDIATION.md', import.meta.url), 'utf8');
+    assert.doesNotMatch(guide, /every region waits/);
+    assert.ok(rule.trace!.test('io.papermc.paper.threadedregions.scheduler.FoliaGlobalRegionScheduler$GlobalScheduledTask#run'));
+    assert.doesNotMatch(rule.why, /every region waits/i);
 });
 
 test('an unknown rule pack is an error that lists the valid ones', () => {

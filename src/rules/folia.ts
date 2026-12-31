@@ -11,7 +11,7 @@ import { THROWN_OR_LOGGED, type Rule } from './shared.ts';
  * Every fact here was verified against PaperMC/Folia source: the regionised
  * threading patches under folia-server/{paper,minecraft}-patches, branches
  * ver/1.21.8 through ver/26.2.x. The two Folia rules already in the paper pack,
- * folia-global-tick-bottleneck (RegionizedServer#globalTick) and bukkit-api-async
+ * folia-global-tick-bottleneck (tasks of FoliaGlobalRegionScheduler) and bukkit-api-async
  * (AsyncCatcher#catchOp), are NOT duplicated here.
  *
  * Most of these are source-primary. On Folia the wrong call throws immediately
@@ -48,7 +48,7 @@ export const FOLIA_RULES: Rule[] = [
         title: 'Global region scheduler used for per-entity / per-location work',
         tags: ['folia', 'paper'],
         source: /getGlobalRegionScheduler\s*\(\s*\)\s*\.\s*(?:run|runDelayed|runAtFixedRate|execute)\b/,
-        why: 'The global region is a single thread shared by the whole server. Routing per-entity, per-location or high-frequency work through getGlobalRegionScheduler() serialises it there while every region waits, which is the exact bottleneck the folia-global-tick-bottleneck trace rule detects as a symptom.',
+        why: 'Everything on the global region runs one after another on a single thread, next to the world regions. Work about one entity or place gains nothing there, delays other global tasks, and may not touch that entity or place, because another region owns it.',
         fix: 'Scope the work to where it belongs: `entity.getScheduler()` for entity work, `Bukkit.getRegionScheduler().run(plugin, location, …)` for a world position. Reserve the global scheduler for genuinely server-global state with no world or entity context, such as world time, weather or server-wide config.',
         guide: 'Folia · RegionScheduler / EntityScheduler over the global scheduler · REMEDIATION.md#folia',
     },

@@ -1,8 +1,11 @@
+import type { WaitKind } from '../waits/classify.ts';
+
 /**
  * A performance anti-pattern the profiler can catch.
  *
- * Two independent signals:
+ * Independent signals:
  *   trace   a frame in the live stack. Strong, because it actually ran.
+ *   wait    what a stuck thread was waiting for, read from its whole stack.
  *   source  a regex over the mapped source line. Locates and confirms it.
  *
  * A `trace` regex must match a class#method that GENUINELY appears in a JVM
@@ -16,6 +19,8 @@ export interface Rule {
     tags: string[];
     /** Matched against `${className}#${methodName}` of any frame in the hot stack. */
     trace?: RegExp;
+    /** Matches every wait of this kind, whichever frames it ends in. */
+    wait?: WaitKind;
     /** The trace match only counts when one of its callers also matches this. */
     under?: RegExp;
     /** The trace match only counts this many frames from the leaf, for rules about the frame itself. */
@@ -23,7 +28,10 @@ export interface Rule {
     /** Matched against a single line of source text. */
     source?: RegExp;
     why: string;
+    /** Changes nobody playing would notice. */
     fix: string;
+    /** Changes that help too, but that players feel. Shown after `fix`, with what they do and how to go back. */
+    gameplay?: { change: string; effect: string; undo: string };
     /** Attribution: a doc section, or the source of the claim. */
     guide: string;
 }

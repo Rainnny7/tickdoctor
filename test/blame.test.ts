@@ -12,23 +12,23 @@ import { buildModel } from '../src/tree.ts';
 import type { Config, SamplerData } from '../src/types.ts';
 import { sampler, projectConfig } from './support/profiles.ts';
 
-test('rolls every contributing leaf frame into one finding against buildLore', async () => {
+test('rolls every contributing leaf frame into one row against buildLore', async () => {
     const model = await sampler();
     const config = projectConfig();
     const index = await buildIndex(config);
     const analysis = await analyse(model, config, index, { badCount: 1 });
 
-    const top = analysis.regressions[0];
-    assert.ok(top, 'a regression was reported');
-    assert.equal(top.title, 'com.example.menu.MenuUtils.buildLore');
+    const top = analysis.hot.find((h) => h.title === 'com.example.menu.MenuUtils.buildLore');
+    assert.ok(top, 'buildLore has a row');
+    assert.equal(top.state, 'running');
+    assert.equal(top.wait, null);
 
-    // hand-computed above, not lifted from the tool's own output
-    assert.ok(Math.abs(top.baselineShare - 5 / 105) < 1e-6, `baseline ${top.baselineShare}`);
-    assert.ok(Math.abs(top.badShare - 60 / 160) < 1e-6, `bad ${top.badShare}`);
-    assert.ok(Math.abs(top.deltaShare - (60 / 160 - 5 / 105)) < 1e-6, `delta ${top.deltaShare}`);
+    // five windows where it is 5 of 105 and one where it is 60 of 160
+    const expected = (5 * (5 / 105) + 60 / 160) / 6;
+    assert.ok(Math.abs(top.share - expected) < 1e-6, `share ${top.share}`);
 
     // the whole point of grouping: buildLore appears once, not once per leaf
-    const buildLoreRows = analysis.regressions.filter((h) => h.title.endsWith('MenuUtils.buildLore'));
+    const buildLoreRows = analysis.hot.filter((h) => h.title.endsWith('MenuUtils.buildLore'));
     assert.equal(buildLoreRows.length, 1, 'buildLore is reported exactly once');
     assert.ok(top.contributors.length >= 3, 'the leaf frames are listed as contributors');
 });
@@ -39,8 +39,8 @@ test('maps the blamed method back to real source', async () => {
     const index = await buildIndex(config);
     const analysis = await analyse(model, config, index, { badCount: 1 });
 
-    const top = analysis.regressions[0];
-    assert.ok(top, 'a regression was reported');
+    const top = analysis.hot.find((h) => h.title === 'com.example.menu.MenuUtils.buildLore');
+    assert.ok(top, 'buildLore has a row');
     assert.ok(top.repoPath?.endsWith('com/example/menu/MenuUtils.groovy'), `repoPath was ${top.repoPath}`);
     assert.ok(top.blame?.viaClosure, 'blamed through a synthetic closure class');
     // owner is the configured codebase name, so this works for any repo

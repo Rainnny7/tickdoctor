@@ -13,17 +13,32 @@ known problem planted in them. Real reports are never committed.
 ## How attribution works
 
 - **Idle time is left out** of percentages, so a large pool of sleeping threads
-  does not shrink every figure towards zero.
+  does not shrink every figure towards zero. Blocked and unclear waits stay in,
+  charged to the method that waited.
 - **Per node, not per frame.** A frame such as `ConcurrentHashMap#get` occurs on
   many call paths, so each node's own time is walked up its own stack.
 - **Called time goes to the caller.** Time in the JDK, netty and shaded
   libraries is charged to the code that called them.
 - **Plugin guesses.** spark names only some classes. A miss is widened to a
   package prefix of three or more segments that belongs to exactly one plugin.
-- **Windows.** A window is a minute. The worst ones are compared with the rest,
-  which needs at least two.
+- **Windows.** A window is a minute. The timeline marks the worst ones, which
+  needs at least two with tick statistics.
+
+## How the ranked list is made
+
+`src/findings/` turns the call trees into a verdict and a list.
+
+- **The verdict uses only tick rate and tick times**, never the call tree. Every
+  profile has a largest cost, on a healthy server too.
+- **Each sample goes to one row**: waits first, then plugins, single costly
+  methods, and areas of the server. So the rows and the rest add up to 100%.
+- **Roles are never mixed.** Shares are of the busy time of one kind of thread.
+- **Too little data is an answer.** Under about 500 busy samples nothing is ranked.
+- `findProblems` returns plain data. The text output is one way to show it.
 
 ## Rules
+
+A rule explains a problem that was already measured. It never creates a row.
 
 A rule has a `trace` signal (a frame that ran) and/or a `source` signal (a line
 of your code). `under` requires a caller further out, for example the tick loop,
@@ -44,8 +59,7 @@ Methods the JIT always inlines are never frames: make those rules source-only.
 
 async-profiler records an allocation at the JVM stub that performs it, so bytes
 are walked up each node's stack to the nearest of your methods, or failing that
-the nearest application frame. The garbage collector and compiler rules are
-turned off, because every allocation stack would match them.
+the nearest application frame.
 
 ## Wire format
 

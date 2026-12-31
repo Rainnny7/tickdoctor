@@ -1,4 +1,4 @@
-import type { GcInfo, RollingAverage, SamplerEngine, SamplerMetadata } from './types.ts';
+import type { GcInfo, Model, RollingAverage, SamplerEngine, SamplerMetadata } from './types.ts';
 
 /**
  * Reads the runtime facts spark already ships in the profile and that the frame
@@ -206,6 +206,20 @@ function tickTimes(average: RollingAverage | null | undefined): TickTimes | null
         p95: number(average.percentile95) ?? 0,
         max: number(average.max) ?? 0,
     };
+}
+
+/**
+ * The runtime facts of a decoded report.
+ *
+ * Whether the native rules CAN fire is a property of the JDK build. A named
+ * libjvm frame anywhere in the profile proves symbols resolved; without one, an
+ * empty native:gc share says nothing about the workload.
+ */
+export function modelEnvironment(model: Model): Environment | null {
+    const hasNativeSymbols = [...model.frames.values()].some(
+        (frame) => /libjvm/.test(frame.className) && frame.methodName !== '' && !frame.methodName.startsWith('0x'),
+    );
+    return describeEnvironment(model.metadata, { hasNativeSymbols, engine: model.metadata.sampler_engine ?? 'JAVA' });
 }
 
 export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput): Environment | null {
