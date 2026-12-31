@@ -7,9 +7,10 @@
  *
  * @author Braydon (Rainnny)
  */
+import { SPARK_THREAD } from '../classify/threads.ts';
 import type { Thread } from '../format/types.ts';
 import { IDLE, perFrame, RUNNING } from '../tree/calltree.ts';
-import type { FrameTable } from './frames.ts';
+import { isSpark, type FrameTable } from './frames.ts';
 
 export interface Forest {
     count: number;
@@ -31,6 +32,10 @@ export interface Forest {
     total: number;
     /** Time a game client spent waiting for the next frame, left out of `cost`. */
     pacing: number;
+    /** Processor time in `total`, without any waiting. */
+    working: number;
+    /** Time spark needed to record, when it was left out of `cost`. */
+    spark: number;
     /** 1 for nodes that ran while the server waited for its next tick. */
     between: Uint8Array;
     /** The part of `total` in those nodes. */
@@ -38,8 +43,10 @@ export interface Forest {
 }
 
 export interface ForestOptions {
-    /** Leaves out all waiting, so that the total is processor time. */
-    runningOnly: boolean;
+    /** Which waiting counts as cost: all of it, none, so that the total is processor time, or what a test picks. */
+    waits: 'all' | 'none' | ((thread: Thread, node: number) => boolean);
+    /** Leaves out what spark does to record, which ends with the recording. */
+    skipSpark: boolean;
     /** Treats waiting for the next frame as idle, for game clients. */
     skipPacing: boolean;
 }
@@ -59,16 +66,20 @@ export function buildForest(threads: Thread[], table: FrameTable, options: Fores
         cost: new Float64Array(size),
         total: 0,
         pacing: 0,
+        working: 0,
+        spark: 0,
         between: new Uint8Array(size),
         betweenTotal: 0,
     };
     const paced = new Uint8Array(size);
+    const recording = new Uint8Array(size);
 
     const idOf = perFrame((className, methodName) => table.idOf(className, methodName));
 
     for (const thread of threads) {
         const position = new Int32Array(thread.count).fill(-1);
         const idOfFrame = idOf(thread.names);
+        const sparkThread = options.skipSpark && SPARK_THREAD.test(thread.name);
         forest.positions.set(thread, position);
         for (const node of thread.order) {
             const at = forest.count++;
@@ -85,14 +96,20 @@ export function buildForest(threads: Thread[], table: FrameTable, options: Fores
             forest.between[at] = between ? 1 : 0;
             const isPaced = options.skipPacing && ((parent >= 0 && paced[parent] === 1) || table.frames[frame]!.pacing);
             paced[at] = isPaced ? 1 : 0;
+            const { plugin } = table.frames[frame]!;
+            const isSparks = sparkThread || (options.skipSpark && ((parent >= 0 && recording[parent] === 1) || (plugin >= 0 && isSpark(table.plugins[plugin]!.name))));
+            recording[at] = isSparks ? 1 : 0;
             const state = thread.state[node]!;
-            const counted = state === RUNNING || (state !== IDLE && !options.runningOnly);
+            const counted = state === RUNNING || (state !== IDLE && (typeof options.waits === 'function' ? options.waits(thread, node) : options.waits === 'all'));
             const own = counted ? thread.selfTotal[node]! : 0;
             if (isPaced) {
                 forest.pacing += own;
+            } else if (isSparks) {
+                forest.spark += own;
             } else {
                 forest.cost[at] = own;
                 forest.total += own;
+                forest.working += state === RUNNING ? own : 0;
                 forest.betweenTotal += between ? own : 0;
             }
         }

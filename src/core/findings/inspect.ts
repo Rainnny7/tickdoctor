@@ -6,6 +6,7 @@
  */
 import type { Rule } from '../rules/index.ts';
 import { addSelf } from '../tree/calltree.ts';
+import { highest, lowest } from './extremes.ts';
 import type { Forest } from './forest.ts';
 import { outerClass, shortMethod, type FrameFacts, type FrameTable } from './frames.ts';
 import type { Pick } from './pick.ts';
@@ -230,8 +231,8 @@ export function createInspector(forest: Forest, table: FrameTable, windowCount: 
             return {
                 present: shares.filter((share) => share >= needed).length,
                 of: shares.length,
-                lowestPercent: Math.min(...shares),
-                highestPercent: Math.max(...shares),
+                lowestPercent: lowest(shares),
+                highestPercent: highest(shares),
             };
         },
 

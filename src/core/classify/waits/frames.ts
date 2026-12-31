@@ -58,8 +58,6 @@ export interface FrameTraits {
     nativeBits: number;
     /** Plumbing nobody would name as the thing waited for. */
     library: boolean;
-    /** Moves memory in bulk, so an unnamed libc frame below it is a copy. */
-    copiesMemory: boolean;
     wait: WaitSource | null;
     marker: Marker | null;
 }
@@ -67,8 +65,9 @@ export interface FrameTraits {
 /**
  * Native frames carry the shared object as their class name, or plain `native`.
  * A library unpacked to a temp dir and removed again has ` (deleted)` appended.
+ * `java` is the program that starts the JVM. Its thread sleeps until the JVM ends.
  */
-const NATIVE_CLASS = /^(native|\[.*\]|[^/]*\.(so|dylib|dll)([.\d]*)( \(deleted\))?)$/;
+const NATIVE_CLASS = /^(native|javaw?|\[.*\]|[^/]*\.(so|dylib|dll)([.\d]*)( \(deleted\))?)$/;
 
 const JVM = String.raw`lib(jvm|j9\w*)\.(so|dylib)`;
 const LIBC = String.raw`(lib(c|pthread)(-[\d.]+)?\.so[.\d]*|ld-musl-[\w-]+\.so[.\d]*|libc\.musl-[\w-]+\.so[.\d]*|libsystem_\w+\.dylib)`;
@@ -103,11 +102,8 @@ const NATIVE_FILE_CALL = new RegExp(
 );
 const NATIVE_SOCKET_CALL = new RegExp(`^${LIBC}#_*(GI_+)?(recv|recvfrom|recvmsg|send|sendto|sendmsg|connect|accept4?)$`);
 
-/** The C library with no symbol, which async-profiler prints as a path. */
-const UNRESOLVED_LIBC = /^native#\/.*\/(lib(c|pthread)(-[\d.]+)?\.so|ld-musl|libc\.musl|libsystem_\w+\.dylib)[^/]*$/;
-
-const COPIES_MEMORY =
-    /^java\.lang\.System#arraycopy$|^(jdk\.internal|sun)\.misc\.Unsafe#(copy|set|allocate|free|reallocate)\w*$|^java\.(util\.Arrays|lang\.String\w*|nio\.\w*Buffer)#/;
+/** The C library with no symbol, which async-profiler prints as a path. A cleaned report has lost the folder. */
+const UNRESOLVED_LIBC = /^native#(?:\/.*\/)?(lib(c|pthread)(-[\d.]+)?\.so|ld-musl|libc\.musl|libsystem_\w+\.dylib)[^/]*$/;
 
 /**
  * Java methods that are the wait. JDK 19 to 25 moved Object#wait and Thread#sleep
@@ -193,7 +189,7 @@ const MARKERS: Array<[Marker, RegExp]> = [
     ['foreground', /^net\.minecraft\.(server\.level\.ServerLevel#(tick|m_8793_)|class_3218#method_18765|server\.v\w+\.WorldServer#doTick|server\.TickTask#run)$/],
     ['foreground', /^io\.papermc\.paper\.threadedregions\.(TickRegionScheduler\$RegionScheduleHandle#(runTick|runTasks)|TickRegions\$ConcreteRegionTickHandle#|RegionizedServer(\$GlobalTickTickHandle)?#(tick\w*|globalTick\w*))/],
     ['foreground', /^org\.bukkit\.(plugin\.(RegisteredListener|SimplePluginManager)#(callEvent|fireEvent)|craftbukkit\.(v\w+\.)?(scheduler\.CraftScheduler#mainThreadHeartbeat|CraftServer#(enablePlugins|dispatchCommand)))$/],
-    ['foreground', /^io\.papermc\.paper\.plugin\.manager\.PaperEventManager#callEvent$|^com\.mojang\.brigadier\.CommandDispatcher#execute$|^com\.velocitypowered\.proxy\.event\.VelocityEventManager#/],
+    ['foreground', /^io\.papermc\.paper\.plugin\.manager\.PaperEventManager#callEvent$|^com\.mojang\.brigadier\.CommandDispatcher#execute$|^com\.velocitypowered\.proxy\.event\.VelocityEventManager#|^net\.md_5\.bungee\.(event\.EventBus#post|api\.plugin\.PluginManager#(callEvent|dispatchCommand))$/],
     ['foreground', /(^|\.)netty\.(channel\.AbstractChannelHandlerContext#(invoke|fire)|util\.concurrent\.(SingleThreadEventExecutor#runAllTasks|AbstractEventExecutor#(safeExecute|runTask)))/],
 
     // after the netty entries above, which are more specific
@@ -207,7 +203,7 @@ const MARKERS: Array<[Marker, RegExp]> = [
 
 /** Code between the wait and whoever asked for it. */
 const LIBRARY = new RegExp(
-    String.raw`^(java|javax|jdk|sun|com\.sun|kotlin|kotlinx)\.|(^|\.)(netty\.util\.concurrent|google\.common\.util\.concurrent|okio)\.|^ca\.spottedleaf\.concurrentutil\.lock\.|^ca\.spottedleaf\..*\$UpdateQueue#|^${TASKS}#|^${CHUNK_TASKS}#`,
+    String.raw`^(java|javax|jdk|sun|com\.sun|kotlin|kotlinx)\.|(^|\.)(netty\.util\.concurrent|google\.common\.util\.concurrent|okio|benmanes\.caffeine)\.|^ca\.spottedleaf\.concurrentutil\.lock\.|^ca\.spottedleaf\..*\$UpdateQueue#|^${TASKS}#|^${CHUNK_TASKS}#`,
 );
 
 function nativeBitsOf(key: string): number {
@@ -236,13 +232,12 @@ function nativeBitsOf(key: string): number {
 function describeFrame(className: string, methodName: string): FrameTraits {
     const key = `${className}#${methodName}`;
     if (NATIVE_CLASS.test(className)) {
-        return { native: true, nativeBits: nativeBitsOf(key), library: true, copiesMemory: false, wait: null, marker: null };
+        return { native: true, nativeBits: nativeBitsOf(key), library: true, wait: null, marker: null };
     }
     return {
         native: false,
         nativeBits: 0,
         library: LIBRARY.test(key),
-        copiesMemory: COPIES_MEMORY.test(key),
         wait: WAIT_METHODS.find(([, pattern]) => pattern.test(key))?.[0] ?? null,
         marker: MARKERS.find(([, pattern]) => pattern.test(key))?.[0] ?? null,
     };

@@ -12,10 +12,12 @@ import { analyseHeap } from '../core/details/heap.ts';
 import { findProblems, type FindingsInput } from '../core/findings/index.ts';
 import { decode } from '../core/format/decode.ts';
 import type { Model } from '../core/format/types.ts';
-import { callPaths, heapResult, problemIds, profileResult, safeReport, type CallPaths, type ReportResult } from '../core/result/index.ts';
+import { judgeHealth, stateOf, type StateSettings } from '../core/health/index.ts';
+import { callPaths, healthResult, heapResult, problemIds, profileResult, safeReport, type CallPaths, type ReportResult } from '../core/result/index.ts';
 import { selectRules, targetOf } from '../core/rules/index.ts';
 import { modelEnvironment } from '../core/runtime/environment.ts';
 import { buildModel } from '../core/tree/tree.ts';
+import { readOverlapGroups } from '../plugins/overlaps.ts';
 import { detectPacks, readSettings, resolveRules } from '../rules/index.ts';
 
 /** Room for several of the largest reports seen. */
@@ -38,10 +40,15 @@ async function open(target: Target): Promise<OpenReport> {
     const { buffer, type } = await load(target);
     const raw = decode(buffer, type);
     // taken before the report is cleaned: only values that a problem names are shown
-    const settingsFiles = raw.data.metadata?.server_configurations;
+    const settings: StateSettings = { catalogue: readSettings(), files: raw.data.metadata?.server_configurations, overlapGroups: readOverlapGroups() };
     const decoded = safeReport(raw);
     if (decoded.type === 'heap') {
         const result = heapResult(decoded.data, analyseHeap(decoded.data, buildClassifier({ codebases: [] })));
+        return { result, pathsOf: async () => null, bytes: JSON.stringify(result).length * 2 };
+    }
+
+    if (decoded.type === 'health') {
+        const result = healthResult(judgeHealth(decoded.data, settings), decoded.data.metadata?.generated_time);
         return { result, pathsOf: async () => null, bytes: JSON.stringify(result).length * 2 };
     }
 
@@ -56,8 +63,9 @@ async function open(target: Target): Promise<OpenReport> {
         classifier: buildClassifier({ codebases: [] }, model.classSources),
         rules: rules.rules,
     };
+    const findings = await findProblems({ ...input, settings });
     return {
-        result: profileResult({ model, findings: await findProblems({ ...input, settings: { catalogue: readSettings(), files: settingsFiles } }), rules }),
+        result: profileResult({ model, findings, rules, state: stateOf(model, findings, settings) }),
         // looked up again on demand: it takes less than a second, and the samples would double the memory.
         // The settings change no path, so the private files are not kept for it
         pathsOf: async (id) => {

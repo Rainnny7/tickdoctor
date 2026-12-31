@@ -1,0 +1,33 @@
+# Costs of a BungeeCord or Waterfall proxy that a setting of config.yml changes. The
+# report does not contain that file, so each rule names the default and leaves the
+# rest open.
+#
+# Class names and defaults were read from the source of BungeeCord. No recording of
+# one was at hand, so none of this was seen in a real report.
+#
+# @author Braydon (Rainnny)
+pack: bungeecord
+about: Costs of a BungeeCord or Waterfall proxy and the settings that change them.
+applies: { platform: bungeecord, minecraft: any }
+detect: { package: [net.md_5.bungee] }
+rules:
+  - id: bungeecord-compression
+    title: Small packets are compressed too
+    tags: [bungeecord]
+    when:
+      frame:
+        class: [net.md_5.bungee.netty.LengthPrependerAndCompressor, net.md_5.bungee.compress.PacketDecompressor]
+    why: The proxy compresses every packet above a certain size. For small ones that costs time and saves little data.
+    fix:
+      owner: Look at how much data the servers behind the proxy send, such as chunks at a high view distance.
+    gameplay:
+      change: If you still use the default of 256 for network_compression_threshold in config.yml, try 512 and measure again.
+      effect: nothing, as long as the connection of the proxy has room for the extra data it sends then
+      undo: set network_compression_threshold back to 256 and restart the proxy
+    source: https://github.com/SpigotMC/BungeeCord/tree/fb69b557880cd90906df013c79b5805082b6534e
+    checked: 2026-12-30
+    examples:
+      match:
+        - [net.md_5.bungee.jni.zlib.NativeZlib#process, net.md_5.bungee.netty.LengthPrependerAndCompressor#encode, io.netty.handler.codec.MessageToMessageEncoder#write]
+      miss:
+        - [net.md_5.bungee.netty.cipher.CipherEncoder#encode, io.netty.handler.codec.MessageToMessageEncoder#write]

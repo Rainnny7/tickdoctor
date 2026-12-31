@@ -4,8 +4,9 @@
  *
  * @author Braydon (Rainnny)
  */
+import { ONE_MOMENT, placeText } from './places/index.ts';
 import { show } from './settings/advice.ts';
-import type { Advice, FindingsResult, Measure, Part, Problem, ProblemGroup } from './types.ts';
+import type { Advice, Cost, FindingsResult, Measure, Part, Problem, ProblemGroup } from './types.ts';
 
 const WIDTH = 96;
 /** The first problems are worth the space. The rest get two lines. */
@@ -70,7 +71,7 @@ function settingsText({ settings, forkSettings }: Problem): string | null {
     const parts: string[] = [];
     const low = settings.filter(({ status }) => status === 'low');
     if (low.length) {
-        parts.push(`already low: ${low.slice(0, 2).map(({ key, now }) => `${key} ${show(now!)}`).join(', ')}.`);
+        parts.push(`already low: ${low.slice(0, 2).map(({ key, now, world }) => `${key} ${show(now!)}${world === null ? '' : ` for ${world}`}`).join(', ')}.`);
     }
     const unknown = settings.filter(({ status }) => status === 'could-not-check');
     if (unknown.length) {
@@ -97,12 +98,28 @@ function renderParts(parts: Part[], label: string, lines: number): string[] {
     return out;
 }
 
-function renderProblem(problem: Problem, group: ProblemGroup, rank: number, measure: Measure, detailed: boolean): string[] {
+/** From this many points between them, the own code of a plugin and all it causes are two different figures. */
+const CLEAR_DIFFERENCE = 1;
+
+/** What a plugin costs itself, beside what it costs with the server work it triggers. Null when that is about the same. */
+export function ownCostText({ percent, msPerTick }: Pick<Cost, 'percent' | 'msPerTick'>, own: Problem['ownCost'], host = 'server'): string | null {
+    if (!own || percent - own.percent < Math.max(CLEAR_DIFFERENCE, percent / 10)) {
+        return null;
+    }
+    const figure = (share: number, ms: number | null): string => `${share.toFixed(1)}%${ms !== null ? ` (${amount(ms)} ms per tick)` : ''}`;
+    return `own code ${figure(own.percent, own.msPerTick)}, with the ${host} work it triggers ${figure(percent, msPerTick)}`;
+}
+
+function renderProblem(problem: Problem, group: ProblemGroup, rank: number, measure: Measure, detailed: boolean, host: string): string[] {
     const { evidence, confidence } = problem;
     const cost = costText(problem, group, measure);
+    const own = ownCostText(problem.cost, problem.ownCost, host);
     const yours = problem.owner.type === 'yours' ? ' [your code]' : '';
     const out = [clean(` ${String(rank).padStart(2)}. ${problem.cost.percent.toFixed(1).padStart(4)}%  ${problem.title}${yours}${cost ? `  (${cost})` : ''}`)];
 
+    if (own) {
+        out.push(...wrap(own, INDENT, 'cost:      '));
+    }
     if (detailed && (rank === 1 || problem.kind === 'server' || problem.kind === 'shared-method')) {
         out.push(...wrap(firstStep(problem.explanation), INDENT, 'why:       '));
     }
@@ -118,6 +135,10 @@ function renderProblem(problem: Problem, group: ProblemGroup, rank: number, meas
         out.push(...wrap(`${evidence.callers.map((step) => step.name).join(' > ')} (${share.toFixed(0)}% of it came this way)`, INDENT, 'led to by: '));
     } else if (evidence.callers.length) {
         out.push(...renderParts(evidence.callers, 'called by: ', 2));
+    }
+    if (problem.places?.status === 'found') {
+        out.push(...wrap(problem.places.text, INDENT, 'look at:   '));
+        out.push(...problem.places.places.flatMap((place) => wrap(placeText(place), `${INDENT}           `, '- ')));
     }
     if (evidence.betweenTicksPercent !== null && evidence.betweenTicksPercent >= 50) {
         out.push(...wrap(`${evidence.betweenTicksPercent.toFixed(0)}% of it ran between ticks, in tasks the server does while it waits for the next one`, INDENT, 'when:      '));
@@ -146,19 +167,22 @@ function renderProblem(problem: Problem, group: ProblemGroup, rank: number, meas
     return out;
 }
 
-function renderGroup(group: ProblemGroup, measure: Measure, detailed: number): string[] {
+function renderGroup(group: ProblemGroup, measure: Measure, detailed: number, proxy: boolean): string[] {
     const single = group.threadCount === 1;
     const unit = measure === 'allocation' ? `of the memory ${single ? 'it allocates' : 'they allocate'}`
         : measure === 'lock-wait' ? `of ${single ? 'its' : 'their'} lock waiting`
-            : `of the time ${single ? 'it was' : 'they were'} busy`;
-    const busy = group.averageBusyThreads !== null && group.role !== 'tick' ? `, ${group.averageBusyThreads.toFixed(1)} busy on average` : '';
+            : `of the time ${single ? 'it was' : 'they were'} busy${proxy && (group.role === 'network' || group.role === 'plugin') ? ' or kept players waiting' : ''}`;
+    const busy = group.averageBusyThreads !== null && group.role !== 'tick' ? `, ${group.averageBusyThreads < 0.05 ? 'less than 0.1' : group.averageBusyThreads.toFixed(1)} busy on average` : '';
     const out = wrap(`${group.title}, in % ${unit}${busy}`, '');
-    group.problems.forEach((problem, i) => out.push(...renderProblem(problem, group, i + 1, measure, i < detailed)));
+    group.problems.forEach((problem, i) => out.push(...renderProblem(problem, group, i + 1, measure, i < detailed, proxy ? 'proxy' : 'server')));
     const largest = group.unexplained.largest.filter(({ percent }) => percent >= 0.5).map(({ name, percent }) => `${name} ${percent.toFixed(1)}%`);
     out.push(...wrap(`not listed: many small costs${largest.length ? `, the largest ${largest.join(', ')}` : ''}`, ' '.repeat(12), '')
         .map((line, i) => (i === 0 ? `     ${group.unexplained.percent.toFixed(1).padStart(4)}%  ${line.trimStart()}` : line)));
-    if (group.problems.some((problem, i) => problem.cost.percent > (group.problems[i - 1]?.cost.percent ?? Infinity) + 1)) {
+    if (group.problems.some((problem, i) => (problem.kind === 'rest' || problem.kind === 'small-plugins') && problem.cost.percent > (group.problems[i - 1]?.cost.percent ?? Infinity) + 1)) {
         out.push(...wrap('Rows that add up many small costs rank lower than their size, because no single change removes them.', '  '));
+    }
+    if (group.problems.slice(0, detailed).some(({ places }) => places?.status === 'found')) {
+        out.push(...wrap(ONE_MOMENT, '  '));
     }
     for (const note of group.notes) {
         out.push(...wrap(note, '  '));
@@ -166,7 +190,7 @@ function renderGroup(group: ProblemGroup, measure: Measure, detailed: number): s
     return out;
 }
 
-const LEVEL_MARKS = { healthy: 'OK', spikes: 'SPIKES', overloaded: 'OVERLOADED', unknown: 'UNKNOWN' } as const;
+const LEVEL_MARKS = { healthy: 'OK', problem: 'PROBLEM', spikes: 'SPIKES', overloaded: 'OVERLOADED', unknown: 'UNKNOWN' } as const;
 
 /** The result as plain text for the top of a report. */
 export function renderProblems(result: FindingsResult): string {
@@ -198,11 +222,22 @@ export function renderProblems(result: FindingsResult): string {
             out.push(...wrap(answerable.capture.why, '  '), `    ${answerable.capture.command}`);
         }
     } else if (main) {
-        out.push('', ...renderGroup(main, measure, DETAILED));
+        out.push('', ...renderGroup(main, measure, DETAILED, verdict.proxy !== null));
         for (const group of others) {
-            out.push('', ...renderGroup(group, measure, 0));
+            out.push('', ...renderGroup(group, measure, 0, verdict.proxy !== null));
         }
         out.push('', ...wrap('For everything about one of these, with its settings, a part for the developer and how to check the fix, add --explain and its number.', ''));
+    }
+
+    if (result.slowdown) {
+        const { status, text, costs, figures } = result.slowdown;
+        out.push('', ...(status === 'found' ? ['What was different in the slow minutes'] : []), ...wrap(text, status === 'found' ? '  ' : ''));
+        out.push(...[...costs, ...figures].flatMap((difference) => wrap(difference.text, '  ', '- ')));
+    }
+
+    if (result.capacity) {
+        const { status, text } = result.capacity;
+        out.push('', ...(status === 'estimate' ? ['How many players it can hold, roughly'] : []), ...wrap(text, status === 'estimate' ? '  ' : ''));
     }
 
     const possible = machine.filter((cause) => !cause.likelyCause);

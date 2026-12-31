@@ -24,12 +24,45 @@ A link, the code on its own, or a downloaded file all work. No config file is
 needed. A code or link is downloaded from spark's server; the report is analysed
 on your computer.
 
-The output starts with a verdict (healthy, lag spikes, overloaded or unknown) and
-a short ranked list. The rows never count the same time twice, and the part no row
-explains is shown too. Changes that players would notice are marked, with how to
+The output starts with a verdict (healthy, lag spikes, overloaded, a problem outside the
+tick, or unknown) and a short ranked list. The rows never count the same time twice,
+and the part no row explains is shown too. Changes that players would notice are marked, with how to
 undo them. Below the list, "Details" holds the measurements behind it.
 
 If the report is too small to judge, it says so and names the command to run.
+
+For a cost that comes from entities it names the most crowded places, with world and
+coordinates. The counts are from the moment the report was made, so they show where to
+look and prove nothing.
+
+**The output holds world names and coordinates of crowded places**, also with `--json`.
+Remove them before you share it if your players must not see them.
+
+### Health reports
+
+A health report (`/spark health upload`) works too. It says whether the server keeps up,
+and checks memory, processor, disk, ping, crowded places and, when the server is slow,
+settings worth a look. It cannot say which plugin or code is slow, because it does not
+record any. For that it names the profiler command to run next.
+
+### Proxies
+
+A proxy has no ticks, so it is judged by its network threads. A few of them carry all
+players, and whatever holds one up holds up every player on it. In this order it looks for:
+
+1. a plugin that waits on a network thread, for example for a database
+2. a network thread with hardly any time left
+3. a plugin that does heavy work there, or that keeps single logins and pings waiting
+4. a machine without processor time left
+5. long or very frequent stops to clean memory
+
+If there is none of that, it says so and lists the largest costs as information: compression,
+logins, pings, the command list and so on. The report does not contain `velocity.toml` or
+`config.yml`, so advice on a setting says "if you still use the default".
+
+This is less certain than for game servers. It was checked on Velocity under test load, not on
+a busy proxy with real players, and for BungeeCord and Waterfall only against their source.
+Lag that comes from a server behind the proxy never shows here: record that server too.
 
 ## Capturing a good report
 
@@ -44,11 +77,12 @@ Run these in game or in the console. Capture while the problem is happening.
 | Suspected memory leak | `/spark profiler start --alloc --alloc-live-only --thread * --timeout 600`, then `/spark heapsummary` (pauses the server) |
 | Proxy (Velocity) | `/sparkv profiler start --timeout 600 --not-combined` |
 
+- On a proxy, `--not-combined` shows each network thread. Without it one full thread can
+  hide in the average of all.
 - Pick a tick threshold just above your normal tick time.
 - Add `--thread *` when you suspect plugin background work or networking.
 - Ten minutes or more gives the per-minute timeline something to show.
-- spark-reader does not read health reports yet. Upload one anyway if you are
-  asking someone else for help.
+- A health report alone shows whether there is a problem, and a profile shows why.
 
 ## Useful options
 
@@ -60,8 +94,9 @@ Run these in game or in the console. Capture while the problem is happening.
 | `--no-micro` | Hide the long per-method list |
 | `--flags` | Suggest Java startup flags from the report's statistics |
 | `--explain <problem>` | Print one problem as a full task, by its number in the list or its id: exact settings, steps, how to check the fix |
+| `--check-updates` | Look for newer versions of your plugins and mods ([what is sent](#checking-for-newer-versions)) |
 | `--stacks` | Show full call stacks |
-| `--json` | One JSON result that is safe to share ([what is in it](docs/result.md)) |
+| `--json` | One JSON result without private data, but with world names and coordinates ([what is in it](docs/result.md)) |
 | `--include-private` | For yourself: adds the comment, all startup arguments and unmasked thread names |
 | `--rules <packs>` | Choose rule packs: `jvm`, `kotlin`, `groovy`, `paper`, `folia` (chosen automatically by default) |
 | `--rules-file <path>` | Add your own rules from a YAML file ([how to write one](docs/development.md#rules)) |
@@ -69,6 +104,16 @@ Run these in game or in the console. Capture while the problem is happening.
 `node src/cli/cli.ts --help` lists the rest.
 
 The longer explanation of each fix is in [REMEDIATION.md](REMEDIATION.md).
+
+## Checking for newer versions
+
+Nothing is looked up unless you add `--check-updates`. It then sends the names of the
+plugins and mods in the report to [Modrinth](https://modrinth.com/) and
+[Hangar](https://hangar.papermc.io/), and nothing else: no versions, no figures and
+nothing about your server. That includes the names of private plugins, which come back as
+"not found".
+
+Newer does not mean faster. Read what changed in a version before you update.
 
 ## Optional: map results to your own source code
 
@@ -113,7 +158,11 @@ Then ask it about a spark link or a downloaded report. More in
 - Advice is a starting point. Where no rule knows the problem, it is general.
 - A lock row shows who waits, not who holds the lock. spark does not record that.
 - Reports from game clients are read, but the advice is written for servers.
-- Health reports are not supported.
+- A health report never shows which code is slow, only that something is.
+- Positions of hoppers, furnaces and other block entities are not in reports, so no place
+  can be named for them.
+- A proxy has no ticks, worlds or settings files in its report. Players and ping are from
+  the end of the recording.
 - Allocation profiles (`--alloc`) need a server on Linux or macOS. On Windows
   spark uses its Java sampler, which records no native frames, so garbage
   collector, compiler and lock rules cannot fire.

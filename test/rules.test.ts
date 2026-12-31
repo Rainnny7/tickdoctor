@@ -103,7 +103,7 @@ const stack = (...keys: string[]): string[] => keys;
 function firedOn(keys: string[]): string[] {
     const model = madeUp({ stacks: [[[...keys].reverse(), 10_000]] });
     const table = createFrameTable(buildClassifier({ codebases: [] }, {}), new Set());
-    const forest = buildForest(model.threads, table, { runningOnly: false, skipPacing: false });
+    const forest = buildForest(model.threads, table, { waits: 'all', skipPacing: false, skipSpark: false });
     const inspector = createInspector(forest, table, 1, 0);
     const wait = pickProblems(forest, table, 1).picks.find((pick) => pick.kind === 'lock');
     const sample = forest.cost.findIndex((cost) => cost > 0);

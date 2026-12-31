@@ -158,7 +158,8 @@ function classifyWait(tree: CallTree, index: number): WaitVerdict {
             } else if (nativeBits & NATIVE_FILE) {
                 strength = 'stuck';
                 kind = 'file';
-            } else if (nativeBits & NATIVE_ASLEEP || (nativeBits & NATIVE_UNRESOLVED && !top.copiesMemory)) {
+            // an unnamed frame of the C library proves no wait here: making an object ends in one too
+            } else if (nativeBits & NATIVE_ASLEEP) {
                 strength = 'native';
             } else {
                 return IS_RUNNING;

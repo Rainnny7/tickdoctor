@@ -1,0 +1,127 @@
+# Costs of a Velocity proxy that a setting of velocity.toml changes. The report does
+# not contain that file, so each rule names the default and leaves the rest open.
+#
+# Class names and defaults were checked against Velocity 4.4.1. How much a setting
+# saves was not measured. Never add advice here to change online-mode or
+# player-info-forwarding-mode: they keep strangers out, and are no way to save time.
+#
+# @author Braydon (Rainnny)
+pack: velocity
+about: Costs of a Velocity proxy and the settings that change them.
+applies: { platform: velocity, minecraft: any }
+detect: { package: [com.velocitypowered.proxy] }
+rules:
+  - id: velocity-compression
+    title: Packets are compressed harder than needed
+    tags: [velocity]
+    when:
+      frame:
+        class: [com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder, com.velocitypowered.proxy.protocol.netty.MinecraftCompressDecoder]
+    why: >-
+      The proxy compresses everything above a certain size that it sends. A higher level takes more
+      time for each packet and saves less and less data.
+    fix:
+      owner: Look at how much data the servers behind the proxy send, such as chunks at a high view distance.
+    gameplay:
+      change: >-
+        If you still use the default of -1 (which means 6) for compression-level under [advanced] in
+        velocity.toml, try 4 and measure again.
+      effect: nothing, as long as the connection of the proxy has room for the extra data it sends then
+      undo: set compression-level back to -1 and restart the proxy
+    source: https://github.com/PaperMC/Velocity/blob/v4.4.1/proxy/src/main/resources/default-velocity.toml
+    checked: 2026-12-30
+    examples:
+      match:
+        - [com.velocitypowered.natives.compression.LibdeflateVelocityCompressor#deflate, com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder#handleCompressed, com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder#encode, io.netty.handler.codec.MessageToByteEncoder#write]
+      miss:
+        - [com.velocitypowered.proxy.protocol.netty.MinecraftCipherEncoder#encode, io.netty.handler.codec.MessageToMessageEncoder#write]
+
+  - id: velocity-pings
+    title: Many pings of the server list
+    tags: [velocity]
+    when:
+      frame:
+        class: [com.velocitypowered.proxy.connection.client.StatusSessionHandler, com.velocitypowered.proxy.connection.util.ServerListPingHandler]
+    why: Each ping makes a connection, asks all plugins that change the answer, and sends the icon and text.
+    fix:
+      owner: >-
+        If you turned on anything under [ping-passthrough] in velocity.toml (all are off by default),
+        the proxy asks a server behind it for each ping. Turn it off where the proxy's own answer will do.
+    source: https://github.com/PaperMC/Velocity/blob/v4.4.1/proxy/src/main/resources/default-velocity.toml
+    checked: 2026-12-30
+    examples:
+      match:
+        - [com.velocitypowered.proxy.connection.util.ServerListPingHandler#getInitialPing, com.velocitypowered.proxy.connection.client.StatusSessionHandler#handle, com.velocitypowered.proxy.connection.MinecraftConnection#channelRead]
+      miss:
+        - [com.velocitypowered.proxy.connection.client.InitialLoginSessionHandler#handle, com.velocitypowered.proxy.connection.MinecraftConnection#channelRead]
+
+  - id: velocity-logins
+    title: Many logins
+    tags: [velocity]
+    when:
+      frame:
+        class: [com.velocitypowered.proxy.connection.client.InitialLoginSessionHandler, com.velocitypowered.proxy.connection.client.AuthSessionHandler]
+    why: Each login makes keys and asks the account service, which costs far more than a player who stays.
+    fix:
+      owner: >-
+        Look at who joins. Many logins from few addresses are usually bots, and are best stopped
+        before they reach the proxy.
+    gameplay:
+      change: >-
+        If a few addresses cause most logins and you still use the default of 3000 for login-ratelimit
+        under [advanced] in velocity.toml, raise it.
+      effect: players who share an address, such as a family or a school, have to wait before the next one can join
+      undo: set login-ratelimit back to 3000 and restart the proxy
+    source: https://github.com/PaperMC/Velocity/blob/v4.4.1/proxy/src/main/resources/default-velocity.toml
+    checked: 2026-12-30
+    examples:
+      match:
+        - [com.velocitypowered.proxy.connection.client.InitialLoginSessionHandler#handle, com.velocitypowered.proxy.connection.MinecraftConnection#channelRead]
+      miss:
+        - [com.velocitypowered.proxy.connection.client.StatusSessionHandler#handle, com.velocitypowered.proxy.connection.MinecraftConnection#channelRead]
+
+  - id: velocity-command-tree
+    title: The proxy adds its commands to each command list
+    tags: [velocity]
+    when:
+      frame:
+        class: [com.velocitypowered.proxy.protocol.packet.AvailableCommandsPacket, com.velocitypowered.proxy.command.CommandGraphInjector]
+    why: On each join and server switch the proxy reads the whole list of that server and writes it again.
+    fix:
+      owner: Look for plugins on the servers behind the proxy that register very many commands.
+    gameplay:
+      change: >-
+        If you still use the default of true for announce-proxy-commands under [advanced] in
+        velocity.toml, set it to false. That saves adding the proxy's own commands, not reading the list.
+      effect: commands of the proxy still work, but are no longer suggested while typing
+      undo: set announce-proxy-commands back to true and restart the proxy
+    source: https://github.com/PaperMC/Velocity/blob/v4.4.1/proxy/src/main/resources/default-velocity.toml
+    checked: 2026-12-30
+    examples:
+      match:
+        - [com.velocitypowered.proxy.protocol.packet.AvailableCommandsPacket#deserializeNode, com.velocitypowered.proxy.protocol.packet.AvailableCommandsPacket#decode]
+      miss:
+        - [com.velocitypowered.proxy.protocol.packet.PluginMessagePacket#decode]
+
+  - id: velocity-commands
+    title: Many commands from players
+    tags: [velocity]
+    when:
+      frame:
+        class: [com.velocitypowered.proxy.command.VelocityCommandManager]
+    why: The proxy looks at each command first, to see whether it is one of its own.
+    fix:
+      owner: See who sends so many. One player or a macro is easier to stop than to speed up.
+    gameplay:
+      change: >-
+        If a few players flood commands and you still use the default of 50 for command-rate-limit
+        under [advanced] in velocity.toml, raise it.
+      effect: commands typed faster than that skip the proxy and go to the server unprocessed
+      undo: set command-rate-limit back to 50 and restart the proxy
+    source: https://github.com/PaperMC/Velocity/blob/v4.4.1/proxy/src/main/resources/default-velocity.toml
+    checked: 2026-12-30
+    examples:
+      match:
+        - [com.mojang.brigadier.CommandDispatcher#parse, com.velocitypowered.proxy.command.VelocityCommandManager#executeAsync]
+      miss:
+        - [com.velocitypowered.proxy.protocol.packet.chat.ChatQueue#queuePacket]

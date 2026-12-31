@@ -15,8 +15,12 @@ known problem planted in them. Real reports are never committed.
 | Folder | Holds |
 |---|---|
 | `src/core/` | Everything that reads a report and judges it. Runs in a browser too, so it never touches files or the network |
-| `rules/` | The rule packs and the settings catalogue, as YAML |
+| `src/core/health/` | Judging a health report, and what is worth checking beside the findings |
+| `src/core/findings/places/` | Where entities gather, and which of those places bear on a problem |
+| `src/core/plugins/` | Plugins that do the same job, and comparing versions |
+| `rules/` | The rule packs, the settings catalogue and the plugin groups, as YAML |
 | `src/rules/` | Reading those files and the ones a user adds |
+| `src/plugins/` | Reading the plugin groups, and asking Modrinth and Hangar for versions. Only `--check-updates` does |
 | `src/core/result/` | Cleaning a report, and the [JSON result](result.md) |
 | `src/cli/` | Arguments, downloads and text output |
 | `src/mcp/` | The MCP server for AI agents |
@@ -42,12 +46,34 @@ known problem planted in them. Real reports are never committed.
 `src/core/findings/` turns the call trees into a verdict and a list.
 
 - **The verdict uses only tick rate and tick times**, never the call tree. Every
-  profile has a largest cost, on a healthy server too.
+  profile has a largest cost, on a healthy server too. A proxy has neither, see below.
 - **Each sample goes to one row**: waits first, then plugins, single costly
   methods, and areas of the server. So the rows and the rest add up to 100%.
 - **Roles are never mixed.** Shares are of the busy time of one kind of thread.
 - **Too little data is an answer.** Under about 500 busy samples nothing is ranked.
 - `findProblems` returns plain data. The text output is one way to show it.
+
+### Proxies
+
+`src/core/findings/proxy/` holds what differs for a proxy.
+
+| File | Holds |
+|---|---|
+| `load.ts` | How much the network threads worked, and which plugins kept somebody waiting |
+| `verdict.ts` | The verdict, and every limit it uses |
+| `areas.ts` | Names for the work of Velocity, BungeeCord and Waterfall, by class |
+| `texts.ts` | What to say about a plugin that waits |
+
+- **All limits are judgements.** Nobody publishes any. They sit well away from what a proxy in
+  good order showed under test load, and a report of a busy one is reason to look again.
+- **A wait counts only where it holds somebody up:** on a network thread, or in a handler of an
+  event on another one. Idle threads and timers that sleep do not.
+- **The report does not say who chose the thread.** On Velocity one handler with `async = false`
+  moves all later handlers of that event to the network thread, also those of other plugins. No
+  text may blame the plugin that waits for being there.
+- **Compression is told by the class that asks for it.** The library beneath changes between versions.
+- `rules/velocity.yaml` and `rules/bungeecord.yaml` advise settings. Never add advice to change
+  `online-mode` or the forwarding mode: they keep strangers out.
 
 ## Rules
 
@@ -111,6 +137,20 @@ says for each rule whether it was found, not found, or could not be checked and 
 platform and version. `findSetting` looks one up. Add a new entry when a version
 moves a setting, with a link to the source that shows it.
 
+Game rules are in the same catalogue. Their `file` is `the game rules` and their `path`
+is the name of the rule, which Minecraft 1.21.11 changed for all of them. The default that
+a report names goes before the one in the catalogue.
+
+### Plugins that do the same job
+
+`rules/plugins.yaml` lists groups of plugins and mods. To add a group or a plugin:
+
+- Write each name exactly as it is in `plugin.yml`, or the id of the mod. Only the whole
+  name matches, ignoring case. Put other names it had under `also`.
+- Give each plugin a `source`, an https link where its name and job can be checked.
+- Leave out plugins made to work together, and libraries or addons of one another.
+- Say in `why` what is done twice, and never that it costs time. A report has to show that.
+
 - Native `libjvm.so` symbols only resolve on JDK builds that ship them.
 - Folia thread names differ between versions: `Region Scheduler Thread #N` and
   `Folia Region Scheduler Thread #N`.
@@ -126,7 +166,8 @@ the nearest application frame.
 
 `safeReport` in `src/core/result/clean.ts` runs right after decoding and keeps only
 the fields it names. Every output starts from it, so to use another field of a report,
-add it there, and to the lists in `test/privacy.test.ts`.
+add it there, and to the lists in `test/privacy.test.ts`. It also leaves out figures that
+spark writes as 0 because the platform does not measure them.
 
 `src/core/result/types.ts` is the format. After changing it, run
 `npm run result-schema`, which writes `docs/result.schema.json`. A test fails while
@@ -136,6 +177,10 @@ the two differ. Raise `version` when a field goes away or changes its meaning.
 
 - `ThreadNode.children` is a flat pool; `children_refs` are indices into it.
 - `times[i]` pairs with `time_windows[i]`.
+- In every minute of a proxy, players, ticks, tick rate and tick times are 0, which means
+  not measured.
+- Chunks in the world statistics have chunk coordinates and no height. Folia and some
+  forks list each region as a world.
 - Window ids come from a clock with a random offset of up to 30 seconds, so
   `WindowStatistics.start_time` / `end_time` are the reliable times.
 - In allocation mode the values are bytes, not milliseconds.

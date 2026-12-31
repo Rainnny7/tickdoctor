@@ -15,22 +15,26 @@ export interface Dial {
     less: 'lower' | 'higher' | { value: SettingValue };
     /** A first step to try from the default, when there is a sensible one. Never a known optimum. */
     step?: number;
-    /** Whether 0 is simply the least. Otherwise 0 and below mean something else, and no advice is built on them. */
-    zero?: true;
+    /** What 0 stands for. Unless it is known, 0 and below mean something else, and no advice is built on them. */
+    zero?: 'least' | 'no limit';
+    /** When the choice that saves work takes something away, whom it is for. It is then told and never suggested. */
+    onlyFor?: string;
+    /** How the work grows with the number: like the number itself, or like the area around a player. Left out when nobody knows. */
+    grows?: 'number' | 'area';
     /** The setting that gives a single world another value than this one. */
     worlds?: string;
 }
 
-const limit = (step?: number): Dial => ({ less: 'lower', zero: true, ...(step ? { step } : {}) });
-const pause: Dial = { less: 'higher' };
-const range = (step: number): Dial => ({ less: 'lower', step });
+const limit = (step?: number): Dial => ({ less: 'lower', zero: 'least', grows: 'number', ...(step ? { step } : {}) });
+const pause: Dial = { less: 'higher', grows: 'number' };
+const range = (step: number): Dial => ({ less: 'lower', step, grows: 'area' });
 
 const KINDS = ['monsters', 'animals', 'water-animals', 'water-ambient', 'water-underground', 'axolotls', 'ambient'];
 const SEEN = ['players', 'animals', 'monsters', 'misc', 'display', 'other'];
 
 const DIALS: Record<string, Dial> = {
-    'view-distance': { less: 'lower', step: 1, worlds: 'world-view-distance' },
-    'simulation-distance': { less: 'lower', step: 1, worlds: 'world-simulation-distance' },
+    'view-distance': { less: 'lower', step: 1, grows: 'area', worlds: 'world-view-distance' },
+    'simulation-distance': { less: 'lower', step: 1, grows: 'area', worlds: 'world-simulation-distance' },
     ...Object.fromEntries(KINDS.map((kind) => [`spawn-limit-${kind}`, limit(kind === 'monsters' ? 10 : undefined)])),
     ...Object.fromEntries(KINDS.map((kind) => [`spawn-interval-${kind}`, pause])),
     'mob-spawn-range': { less: 'lower' },
@@ -44,17 +48,23 @@ const DIALS: Record<string, Dial> = {
     ...Object.fromEntries(SEEN.map((kind) => [`tracking-range-${kind}`, range(16)])),
     'merge-radius-item': { less: 'higher' },
     'merge-radius-experience': { less: 'higher' },
-    'item-despawn-rate': { less: 'lower' },
-    'arrow-despawn-rate': { less: 'lower' },
-    'hopper-transfer': { less: 'higher' },
+    'item-despawn-rate': { less: 'lower', grows: 'number' },
+    'arrow-despawn-rate': { less: 'lower', grows: 'number' },
+    'hopper-transfer': { less: 'higher', grows: 'number' },
     'hopper-check': { less: 'higher', step: 1 },
     'max-entity-collisions': limit(),
-    'max-tnt-per-tick': { less: 'lower' },
+    'max-tnt-per-tick': { less: 'lower', grows: 'number' },
     'optimize-explosions': { less: { value: true } },
     'redstone-implementation': { less: { value: 'ALTERNATE_CURRENT' } },
-    'autosave-interval': { less: 'higher' },
+    'autosave-interval': { less: 'higher', grows: 'number' },
     'max-auto-save-chunks-per-tick': { less: 'lower' },
+    'random-tick-speed': { less: 'lower', zero: 'least', grows: 'number' },
+    'max-entity-cramming': { less: 'lower', zero: 'no limit', grows: 'number' },
+    'spawn-mobs': { less: { value: false }, onlyFor: 'In a world that needs no mobs, such as a lobby, false saves most of this work. Everywhere else leave it.' },
 };
+
+/** Every setting with a dial. */
+export const DIAL_IDS = Object.keys(DIALS);
 
 /** The dial of a setting, or null when the catalogue has one nobody judged yet. */
 export const dialOf = (id: string): Dial | null => (Object.hasOwn(DIALS, id) ? DIALS[id]! : null);
@@ -71,16 +81,16 @@ const NONE: SettingUse = { main: [], also: [] };
 const use = (main: string[], also: string[] = []): SettingUse => ({ main, also });
 
 const AREA_SETTINGS: Partial<Record<AreaId | ContextId, SettingUse>> = {
-    'mob-spawning': use(['spawn-limit-monsters', 'spawn-interval-monsters'],
+    'mob-spawning': use(['spawn-limit-monsters', 'spawn-interval-monsters', 'spawn-mobs'],
         [...KINDS.flatMap((kind) => [`spawn-limit-${kind}`, `spawn-interval-${kind}`]), 'mob-spawn-range']),
-    'random-ticks': use(['simulation-distance']),
+    'random-ticks': use(['random-tick-speed', 'simulation-distance']),
     'chunk-ticking': use(['simulation-distance']),
     'chunk-sending': use(['view-distance']),
     'entity-tracking': use(['tracking-range-monsters', 'tracking-range-animals', 'tracking-range-misc'], SEEN.map((kind) => `tracking-range-${kind}`)),
     explosions: use(['optimize-explosions'], ['max-tnt-per-tick']),
     saving: use(['autosave-interval'], ['max-auto-save-chunks-per-tick']),
     entities: use(['activation-range-monsters', 'activation-range-animals'],
-        ['activation-range-villagers', 'activation-range-misc', 'activation-range-water', 'max-entity-collisions', 'item-despawn-rate']),
+        ['activation-range-villagers', 'activation-range-misc', 'activation-range-water', 'max-entity-collisions', 'max-entity-cramming', 'item-despawn-rate']),
     'block-entities': use([], ['hopper-transfer', 'hopper-check']),
 };
 
@@ -91,12 +101,12 @@ const CLASS_SETTINGS: Array<[RegExp, SettingUse]> = [
     [/\.world\.entity\.item\.ItemEntity\b/, ITEMS],
     [/\.world\.entity\.ExperienceOrb\b/, use(['merge-radius-experience'], ['activation-range-misc'])],
     [/\.world\.entity\.projectile\.(\w+\.)*\w*Arrow\b/, use(['arrow-despawn-rate'], ['activation-range-misc'])],
-    [/\.world\.entity\.(raid\.|monster\.(\w+\.)*(Pillager|Vindicator|Evoker|Ravager|Witch|Illusioner)\b)/, use(['activation-range-raiders'], ['max-entity-collisions'])],
+    [/\.world\.entity\.(raid\.|monster\.(\w+\.)*(Pillager|Vindicator|Evoker|Ravager|Witch|Illusioner)\b)/, use(['activation-range-raiders'], ['max-entity-collisions', 'max-entity-cramming'])],
     [/\.world\.entity\.monster\.(Phantom|Ghast)\b/, use(['activation-range-flying-monsters'])],
-    [/\.world\.entity\.monster\./, use(['activation-range-monsters'], ['max-entity-collisions'])],
-    [/\.world\.entity\.npc\./, use(['activation-range-villagers'], ['max-entity-collisions'])],
+    [/\.world\.entity\.monster\./, use(['activation-range-monsters'], ['max-entity-collisions', 'max-entity-cramming'])],
+    [/\.world\.entity\.npc\./, use(['activation-range-villagers'], ['max-entity-collisions', 'max-entity-cramming'])],
     [/\.world\.entity\.animal\.(\w+\.)*(Squid|GlowSquid|Dolphin|Cod|Salmon|Pufferfish|TropicalFish|WaterAnimal)\b/, use(['activation-range-water'])],
-    [/\.world\.entity\.animal\./, use(['activation-range-animals'], ['max-entity-collisions'])],
+    [/\.world\.entity\.animal\./, use(['activation-range-animals'], ['max-entity-collisions', 'max-entity-cramming'])],
     [/\.HopperBlockEntity\b/, use(['hopper-check', 'hopper-transfer'])],
     // another block or entity has nothing in common with the usual ones
     [/\.world\.(entity\.(decoration|vehicle|projectile|player|boss|Display)|level\.block\.entity)\b/, NONE],

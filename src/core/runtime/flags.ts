@@ -1,18 +1,18 @@
-import type { Environment } from './environment.ts';
-import { parseSize, pauseCollector } from './environment.ts';
-
 /**
- * JVM flag recommendations derived from one profile.
+ * JVM flag recommendations derived from one report.
  *
  * The rule this module lives or dies by: every recommendation names the number
- * that justifies it, and a check that has no evidence emits nothing. A flag
- * recommender that pastes a generic tuned line is worse than useless, because it
- * looks authoritative while knowing nothing about the server it is aimed at.
+ * that justifies it, and the OpenJDK or Oracle source for what the flag does sits
+ * beside the check. A check without evidence says nothing, and so does every
+ * check that depends on a Java version or collector the report does not name.
  *
  * Where a recommendation is a judgement rather than a measurement, it says so in
- * its own `cost` line. The reader should be able to disagree with it on the
- * evidence shown.
+ * its own `cost` line, and is not put into the line to paste.
+ *
+ * @author Braydon (Rainnny)
  */
+import type { Collector, Environment } from './environment.ts';
+import { latestPauseMs, parseSize, pauseCollector } from './environment.ts';
 
 const GIB = 1024 ** 3;
 
@@ -39,8 +39,7 @@ export interface FlagChange {
 /** An edit to apply to the running command line. */
 type Edit =
     | { kind: 'set'; name: string; value: string }
-    | { kind: 'drop'; name: string }
-    | { kind: 'add'; token: string };
+    | { kind: 'drop'; name: string };
 
 export interface FlagAdvice {
     jdkMajor: number | null;
@@ -69,7 +68,7 @@ export function javaMajor(version: string): number | null {
 /**
  * Rewrite a command line in place: `set` replaces a flag's value where it
  * already sits (so the reader can diff against what they run), `drop` removes
- * it, `add` appends. Anything not named is preserved verbatim, including the
+ * it. A flag to set that is not there is appended. Anything not named is preserved verbatim, including the
  * --add-opens and -D arguments that have nothing to do with GC.
  */
 export function applyEdits(vmArgs: string, edits: Edit[]): string[] {
@@ -98,346 +97,254 @@ export function applyEdits(vmArgs: string, edits: Edit[]): string[] {
         if (applied.has(name)) continue;
         out.push(/^X(mx|ms|mn|ss)$/.test(name) ? `-${name}${value}` : `-XX:${name}=${value}`);
     }
-    for (const e of edits) if (e.kind === 'add') out.push(e.token);
     return out;
 }
 
-/** GC-relevant flags worth confirming as correct rather than silently ignoring. */
-const KEEP_REASONS: Record<string, string> = {
-    AlwaysPreTouch: 'zeroes heap pages at startup so no page fault lands mid-tick',
-    DisableExplicitGC: 'stops a plugin calling System.gc() and forcing a full pause',
-    ParallelRefProcEnabled: 'harmless, but a no-op on G1: g1Arguments.cpp already enables it when ParallelGCThreads > 1',
-    PerfDisableSharedMem: 'keeps hsperfdata off the filesystem, which can stall on a write',
-    HeapDumpOnOutOfMemoryError: 'costs nothing until the JVM is already dying',
-    UseG1GC: 'the collector the rest of these flags are tuned for',
-    UnlockExperimentalVMOptions:
-        'still required on 21-25 for the experimental G1 flags, G1MixedGCLiveThresholdPercent among them',
+interface KeptFlag {
+    why: string;
+    /** Collectors it does something for. All when absent. */
+    collectors?: Collector[];
+    /** Java versions it does something in, both included. */
+    from?: number;
+    to?: number;
+}
+
+/** Flags worth confirming as correct rather than silently ignoring. Only for those that are switched on. */
+const KEEP_REASONS: Record<string, KeptFlag> = {
+    // https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html
+    AlwaysPreTouch: { why: 'takes the whole heap from the system at startup, so that is not done during a tick' },
+    // ZGC and Shenandoah answer System.gc() beside the server: https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/gc/z/zDriver.cpp
+    DisableExplicitGC: { why: 'ignores plugins that call System.gc(), which would stop everything for a full collection', collectors: ['g1', 'parallel', 'serial', 'cms'] },
+    // G1 sets it when it has several threads: https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/gc/g1/g1Arguments.cpp
+    ParallelRefProcEnabled: { why: 'harmless, but G1 already switches this on by itself when it has several threads', collectors: ['g1'], from: 11, to: 26 },
+    // https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/runtime/globals.hpp
+    PerfDisableSharedMem: { why: 'keeps the performance counters of Java out of a file on disk. Tools such as jps then do not see the server' },
+    HeapDumpOnOutOfMemoryError: { why: 'does nothing until Java runs out of memory. It then writes a file as large as the heap in use' },
 };
 
+interface DeadFlag {
+    /** First version that accepts the flag, warns, and ignores it. */
+    obsoleteIn: number;
+    /** First version that no longer knows it and refuses to start. */
+    expiredIn: number;
+    note: string;
+}
+
 /**
- * Flags HotSpot no longer honours, keyed by the release that killed them.
+ * Flags HotSpot no longer honours. Every version below is from the
+ * `special_jvm_flags` table of that release, for example
+ * https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/runtime/arguments.cpp
+ * (change the tag for another release).
  *
- * Verified against the `special_jvm_flags` table in `arguments.cpp` at the
- * jdk-21-ga, jdk-24-ga and jdk-25-ga tags, and by running the JVMs. HotSpot has
- * three end states and they need different advice:
- *   obsolete  accepted, warns, ignored ("support was removed in N.0")
- *   expired   entry deleted, JVM refuses to start unless the flag errors are
- *             suppressed, in which case it boots and still reports the flag
- *
- * Deliberately absent: the DIAGNOSTIC intrinsics (UseAESIntrinsics and friends)
- * and the EXPERIMENTAL G1 flags. Both are fatal without their unlock flag, and
- * suppressing unrecognized options does NOT rescue them, so a profile from a
- * running JVM can never show one unlocked. A check for them would be a rule that
- * looks rigorous and can never fire.
+ * Deliberately absent: experimental and diagnostic flags without their unlock
+ * flag. Java does not start with those, so no report can show one.
  */
-const DEAD_FLAGS: Record<string, { obsoleteIn?: number; expiredIn?: number; note: string }> = {
+const DEAD_FLAGS: Record<string, DeadFlag> = {
+    // https://openjdk.org/jeps/490
     ZGenerational: {
-        obsoleteIn: 24,
-        expiredIn: 26,
-        note:
-            'JEP 490 removed non-generational ZGC, so -XX:+UseZGC alone is generational from 24. ' +
-            'Both polarities are ignored with a warning, which makes -XX:-ZGenerational carried over ' +
-            'from a JDK 21 config the dangerous one: it does not get you the old collector back.',
+        obsoleteIn: 24, expiredIn: 26,
+        note: 'Since Java 24, ZGC always works with generations. Switching this off does not bring the old kind back.',
     },
-    UseBiasedLocking: {
-        expiredIn: 19,
-        note: 'Deprecated in 15 by JEP 374 and removed outright in 18, with the entry deleted in 19.',
-    },
-    G1UsePreventiveGC: {
-        obsoleteIn: 21,
-        note: 'Obsoleted in 21 and ignored since.',
-    },
+    // https://openjdk.org/jeps/374
+    UseBiasedLocking: { obsoleteIn: 18, expiredIn: 19, note: 'Java 15 switched biased locking off by default, and Java 18 removed it.' },
+    // https://bugs.openjdk.org/browse/JDK-8297639
+    G1UsePreventiveGC: { obsoleteIn: 21, expiredIn: 22, note: 'G1 no longer has the collections it switched on or off.' },
+    // https://openjdk.org/jeps/363
+    UseConcMarkSweepGC: { obsoleteIn: 14, expiredIn: 15, note: 'Java 14 removed this collector, and uses its default one instead.' },
+    // https://openjdk.org/jeps/366
+    UseParallelOldGC: { obsoleteIn: 15, expiredIn: 16, note: '-XX:+UseParallelGC alone does the same.' },
 };
 
-/** Kept flags whose reason only holds under G1. */
-const G1_ONLY_KEEPS = new Set(['ParallelRefProcEnabled', 'UseG1GC', 'UnlockExperimentalVMOptions']);
-
+const MIB = 1024 ** 2;
+/** Regions G1 aims for: https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/gc/g1/g1HeapRegionBounds.hpp */
 const TARGET_REGIONS = 2048;
+/** What G1 aims for without the flag: https://docs.oracle.com/en/java/javase/25/gctuning/garbage-first-garbage-collector-tuning.html */
+const DEFAULT_PAUSE_TARGET_MS = 200;
+/** A lower target than one tick of a server costs many more collections. */
+const LOWEST_PAUSE_TARGET_MS = 50;
+/** Share of its smallest young generation that G1 uses without the flag, same source as the regions, in g1_globals.hpp. */
+const DEFAULT_YOUNG_PERCENT = 5;
+/** With more time than this spent in stops, shorter but more frequent ones make it worse. */
+const PAUSED_SHARE = 0.05;
+/** A heap smaller than this is touched in no time. */
+const PRETOUCH_FROM = 4 * GIB;
 
 /**
- * G1's own ergonomic region size, from G1HeapRegion::setup_heap_region_size and
- * the bounds in g1HeapRegionBounds.hpp (1M min, 32M ergonomic cap, 2048 target).
- * Identical across 21, 24 and 25.
+ * The region size G1 picks by itself, or null when that cannot be known.
+ *
+ * Up to Java 14 it is based on the middle of the first and the largest heap and
+ * rounded down, from 15 on the largest heap rounded up:
+ * https://github.com/openjdk/jdk/blob/jdk-11-ga/src/hotspot/share/gc/g1/heapRegion.cpp
+ * https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/gc/g1/g1HeapRegion.cpp
  */
-export function ergonomicRegionSize(heapBytes: number): number {
-    const MIN = 1024 ** 2;
-    const MAX_ERGO = 32 * 1024 ** 2;
-    const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
-    const roundUpPow2 = (v: number) => 2 ** Math.ceil(Math.log2(v));
-    return clamp(roundUpPow2(clamp(heapBytes / TARGET_REGIONS, MIN, MAX_ERGO)), MIN, 512 * 1024 ** 2);
+export function ergonomicRegionSize(heapBytes: number, firstHeapBytes: number | null, jdkMajor: number | null): number | null {
+    if (jdkMajor === null || (jdkMajor < 15 && firstHeapBytes === null)) {
+        return null;
+    }
+    const wanted = (jdkMajor < 15 ? (heapBytes + firstHeapBytes!) / 2 : heapBytes) / TARGET_REGIONS;
+    const power = jdkMajor < 15 ? Math.floor(Math.log2(wanted)) : Math.ceil(Math.log2(wanted));
+    return Math.min(Math.max(2 ** power, MIB), 32 * MIB);
 }
 
 export interface FlagInput {
     env: Environment;
-    /** native:gc as a share of active time in this profile, when known. */
-    gcShareOfActive: number | null;
 }
 
-export function recommendFlags({ env, gcShareOfActive }: FlagInput): FlagAdvice {
-    const flags = env.flags;
+/** OpenJ9 and Zing take other flags, or give the same ones another meaning. */
+function isHotSpot(env: Environment): boolean {
+    return !/openj9|\bibm\b/i.test(`${env.jdk?.vendor ?? ''} ${env.jdk?.build ?? ''}`)
+        && !env.gc.some(({ name }) => /^(GPGC|scavenge|global|partial gc|balanced)/i.test(name));
+}
+
+/** What to change about the startup flags, and which were checked and are fine. */
+export function recommendFlags({ env }: FlagInput): FlagAdvice {
+    const { flags, collector, physical } = env;
     const jdkMajor = env.jdk ? javaMajor(env.jdk.version) : null;
-    const heapBytes = flags['Xmx'] ? parseSize(flags['Xmx']) : (env.heap?.max ?? null);
+    const maxHeap = parseSize(flags['Xmx'] ?? '');
+    const heapBytes = maxHeap ?? (env.heap?.max || null);
 
     const changes: FlagChange[] = [];
     const edits: Edit[] = [];
-    const gb = (b: number) => `${(b / GIB).toFixed(b >= 10 * GIB ? 0 : 1)}GB`;
+    const gb = (bytes: number) => `${(bytes / GIB).toFixed(bytes >= 10 * GIB ? 0 : 1)}GB`;
+    const mb = (bytes: number) => `${Math.round(bytes / MIB)}M`;
+    const hotSpot = isHotSpot(env);
 
-    // every sizing check below reasons about how G1 behaves
-    const g1 = env.collector === 'g1';
-    const young = pauseCollector(env.gc);
-    const pause = young ? (young.recentAvgTimeMs ?? young.avgTimeMs) : 0;
-    const budget = env.mspt?.ideal ?? null;
-    const target = Number(flags['MaxGCPauseMillis'] ?? '');
-
-    // 0. Flags this JDK no longer honours. Unambiguous, so they come first.
     for (const [name, dead] of Object.entries(DEAD_FLAGS)) {
-        if (flags[name] === undefined || jdkMajor === null) continue;
-        const expired = dead.expiredIn !== undefined && jdkMajor >= dead.expiredIn;
-        const obsolete = dead.obsoleteIn !== undefined && jdkMajor >= dead.obsoleteIn;
-        if (!expired && !obsolete) continue;
-
+        const value = flags[name];
+        if (!hotSpot || value === undefined || jdkMajor === null || jdkMajor < dead.obsoleteIn) {
+            continue;
+        }
         edits.push({ kind: 'drop', name });
         changes.push({
             id: `dead-flag-${name}`,
             applied: true,
             level: 'change',
             title: `-XX:${name} does nothing on Java ${jdkMajor}`,
-            edit: `drop -XX:${flags[name] === 'true' ? '+' : flags[name] === 'false' ? '-' : ''}${name}${
-                flags[name] !== 'true' && flags[name] !== 'false' ? `=${flags[name]}` : ''
-            }`,
-            why: expired
-                ? `HotSpot deleted this flag in ${dead.expiredIn}, so the JVM only started because unrecognized ` +
-                  `options are being ignored. ${dead.note}`
-                : `HotSpot obsoleted this flag in ${dead.obsoleteIn}. It is accepted, warns on every start, and ` +
-                  `is then ignored. ${dead.note}`,
-            cost: 'None. It is already having no effect; removing it just stops the line lying about what it does.',
+            // only the sign, because a value could be anything
+            edit: `drop -XX:${value === 'true' ? '+' : value === 'false' ? '-' : ''}${name}`,
+            why: jdkMajor >= dead.expiredIn
+                ? `Java ${dead.expiredIn} and later do not know this flag. The server only starts because it is told to ignore unknown flags. ${dead.note}`
+                : `Since Java ${dead.obsoleteIn} it is accepted with a warning and then ignored. ${dead.note}`,
+            cost: 'None. It already has no effect.',
         });
     }
 
-    // A line carrying dead flags AND the switch that hides them is worth saying
-    // out loud, because it is why nobody noticed.
-    if (flags['IgnoreUnrecognizedVMOptions'] === 'true') {
+    // more heap than memory always ends on the disk, whatever the collector
+    if (maxHeap && physical && maxHeap >= physical.total) {
         changes.push({
-            id: 'unrecognized-options-ignored',
+            id: 'heap-larger-than-machine',
             applied: false,
-            level: 'consider',
-            title: 'Flag errors are being suppressed',
-            edit: '-XX:+IgnoreUnrecognizedVMOptions',
-            why:
-                'A flag HotSpot has deleted normally stops the JVM starting, which is how you find out it is ' +
-                'gone. With this set the JVM boots anyway and still reports the dead flag, so a stale line ' +
-                'can survive JDK upgrades indefinitely without a single visible error.',
-            cost:
-                'Removing it means a genuinely unknown flag becomes a failed start, which is the point, but ' +
-                'do it when you can watch the server come up rather than on a restart you are not present for.',
-        });
-    }
-
-    // 1. The pause target versus the server's own tick budget. G1 sizes the young
-    //    generation to hit MaxGCPauseMillis, so a target above the tick budget is
-    //    an instruction to allow pauses longer than a tick.
-    if (g1 && Number.isFinite(target) && target > 0 && budget !== null && target > budget) {
-        edits.push({ kind: 'set', name: 'MaxGCPauseMillis', value: String(budget) });
-        // The flag is misconfigured either way, but severity should follow the
-        // evidence: a target above budget that is not yet producing pauses above
-        // budget is latent headroom, not a live problem.
-        changes.push({
-            id: 'pause-target-above-tick-budget',
-            applied: true,
-            level: pause > budget ? 'change' : 'consider',
-            title: 'Lower the pause target to the tick budget',
-            edit: `-XX:MaxGCPauseMillis=${target}  ->  -XX:MaxGCPauseMillis=${budget}`,
-            why:
-                `G1 sizes the young generation to hit MaxGCPauseMillis, and at ${target}ms it is ` +
-                `permitted a pause ${(target / budget).toFixed(1)}x longer than this server's ${budget}ms tick budget. ` +
-                (pause > budget
-                    ? `The observed mean pause is ${pause.toFixed(0)}ms, already past budget, so G1 is meeting the target it was given rather than the one you want.`
-                    : pause > 0
-                      ? `The observed mean pause is ${pause.toFixed(0)}ms, still inside budget, so this is latent headroom rather than a live problem: G1 is permitted to grow pauses to ${target}ms as load rises.`
-                      : ''),
-            cost:
-                'G1 will shrink the young generation to hit the lower target, so collections get ' +
-                'more frequent and total GC CPU goes up while individual pauses come down. That is ' +
-                'the right trade only because the tick is healthy at p95 and the spikes are what hurt. ' +
-                'Watch the native:gc share after the change.',
-        });
-    }
-
-    // 2. The young-size pins and the pause target fight each other: while young gen
-    //    is pinned, G1 cannot shrink it to honour a lower target.
-    const pinMax = Number(flags['G1MaxNewSizePercent'] ?? '');
-    const pinMin = Number(flags['G1NewSizePercent'] ?? '');
-    const pinnedBytes = heapBytes && Number.isFinite(pinMax) ? (heapBytes * pinMax) / 100 : null;
-    if (g1 && heapBytes && pinnedBytes !== null && pinnedBytes >= 6 * GIB) {
-        const dropped = [
-            Number.isFinite(pinMin) ? `-XX:G1NewSizePercent=${pinMin}` : '',
-            `-XX:G1MaxNewSizePercent=${pinMax}`,
-        ]
-            .filter(Boolean)
-            .join(' ');
-        if (Number.isFinite(pinMin)) edits.push({ kind: 'drop', name: 'G1NewSizePercent' });
-        edits.push({ kind: 'drop', name: 'G1MaxNewSizePercent' });
-        const fallbackPct = Math.max(5, Math.floor(((4 * GIB) / heapBytes) * 100));
-        changes.push({
-            id: 'young-gen-pinned-large',
-            applied: true,
             level: 'change',
-            title: 'Unpin the young generation so the pause target can act',
-            edit: `drop ${dropped}`,
-            why:
-                `These pin the young generation at ${gb(pinnedBytes)} of a ${gb(heapBytes)} heap. Evacuation ` +
-                `pause length scales with how much survives in it, so while the pins are set G1 cannot ` +
-                `shrink young gen to honour a lower pause target. ` +
-                `The 30/40 split in Aikar's flags is sized for 6-12GB heaps, where it means 2-5GB.`,
-            cost:
-                'This is a judgement, not a measurement. Adaptive young sizing is G1\'s documented ' +
-                'mechanism and is the reason MaxGCPauseMillis exists, but the pins are in Aikar\'s ' +
-                'flags because adaptive sizing behaved badly on small heaps on older JDKs. If you want ' +
-                `an explicit cap instead, keep -XX:G1MaxNewSizePercent=${fallbackPct} for roughly 4GB.`,
+            title: 'The heap may grow larger than the memory of the machine',
+            edit: `lower -Xmx, now ${gb(maxHeap)}`,
+            why: `Java may use ${gb(maxHeap)} for its heap, and needs more memory besides it. The machine has ${gb(physical.total)}. `
+                + 'What does not fit is moved to disk, or the system stops the server.',
+            cost: 'The report cannot prove which size is enough. Use one that leaves room for the system and the rest of Java, and look at memory use after a collection at a busy hour.',
         });
     }
 
-    // 3. Region count. G1's bookkeeping is per region and every extra one is work
-    //    inside the pause.
-    const mb = (b: number) => `${Math.round(b / 1024 ** 2)}M`;
-    const regionSize = flags['G1HeapRegionSize'] ? parseSize(flags['G1HeapRegionSize']) : null;
-    if (g1 && heapBytes && regionSize && regionSize > 0) {
-        const regions = Math.round(heapBytes / regionSize);
-        const ergonomic = ergonomicRegionSize(heapBytes);
-        const ergonomicRegions = Math.round(heapBytes / ergonomic);
+    // G1: judged by the stops that really happened, never by the flags alone
+    const young = pauseCollector(env.gc);
+    const pause = young && young.generation === 'young' && young.total > 1 && young.recentTotal !== 0 ? latestPauseMs(young) : 0;
+    const pausedShare = young?.everyMs ? young.avgTimeMs / (young.everyMs + young.avgTimeMs) : 0;
+    const budget = env.mspt?.ideal ?? null;
+    if (hotSpot && collector === 'g1' && budget !== null && pause > Math.max(budget, LOWEST_PAUSE_TARGET_MS)) {
+        const observed = `A stop to clean new objects takes ${pause.toFixed(0)}ms on average, and a tick may take ${budget}ms.`;
 
-        if (regions > TARGET_REGIONS && ergonomicRegions <= TARGET_REGIONS) {
-            // G1 would already pick the right size. The fix is to stop overriding
-            // it, not to hand-tune a second number that has to track the heap.
-            edits.push({ kind: 'drop', name: 'G1HeapRegionSize' });
+        // https://docs.oracle.com/en/java/javase/25/gctuning/garbage-first-garbage-collector-tuning.html
+        const target = flags['MaxGCPauseMillis'] === undefined ? DEFAULT_PAUSE_TARGET_MS : Number(flags['MaxGCPauseMillis']);
+        const lower = Math.max(budget, LOWEST_PAUSE_TARGET_MS);
+        if (target > lower && pausedShare < PAUSED_SHARE) {
+            edits.push({ kind: 'set', name: 'MaxGCPauseMillis', value: String(lower) });
             changes.push({
-                id: 'region-size-override-worse-than-default',
+                id: 'pause-target-above-tick-budget',
                 applied: true,
                 level: 'change',
-                title: 'Delete the region size override; G1 already picks better',
-                edit: `drop -XX:G1HeapRegionSize=${mb(regionSize)}`,
-                why:
-                    `A ${gb(heapBytes)} heap at ${mb(regionSize)} is ${regions.toLocaleString()} regions, and G1's ` +
-                    `remembered-set and evacuation bookkeeping is per region, so the excess is work inside every ` +
-                    `pause. Left alone, G1 sizes regions as heap/2048 rounded up to a power of two and clamped to ` +
-                    `32M, which for this heap is ${mb(ergonomic)} and ${ergonomicRegions.toLocaleString()} regions. ` +
-                    `The override is doing nothing but making it worse.`,
-                cost:
-                    'Larger regions mean coarser granularity for mixed collections and a higher ' +
-                    'humongous-allocation threshold, which is half a region, so very large arrays change ' +
-                    'category. Neither is usually visible on a server workload. Dropping the flag also means ' +
-                    'the size tracks the heap automatically if you resize it later.',
+                title: 'Ask for shorter stops',
+                edit: `-XX:MaxGCPauseMillis=${target}${flags['MaxGCPauseMillis'] === undefined ? ' (the default)' : ''}  ->  -XX:MaxGCPauseMillis=${lower}`,
+                why: `${observed} G1 sizes the memory for new objects to stay near this target, and ${target}ms allows stops longer than a tick.`,
+                cost: 'Stops become shorter but more frequent, and collecting takes more processor time in total. It is a goal and not a promise. Record again afterwards, and undo it if full collections appear.',
             });
-        } else if (regions > TARGET_REGIONS) {
-            // Heap is big enough that even ergonomics hits the 32M cap, so an
-            // explicit value is the only way down.
-            edits.push({ kind: 'set', name: 'G1HeapRegionSize', value: mb(64 * 1024 ** 2) });
+        }
+
+        // "decrease -XX:G1NewSizePercent" for long young collections, and no -Xmn: same guide.
+        // The upper limit is left alone, because the default (60) is higher than what is usually set
+        const youngPercent = Number(flags['G1NewSizePercent'] ?? '');
+        const pins = [
+            ...(youngPercent > DEFAULT_YOUNG_PERCENT ? [{ name: 'G1NewSizePercent', edit: `drop -XX:G1NewSizePercent=${youngPercent}`, atLeast: heapBytes && (heapBytes * youngPercent) / 100 }] : []),
+            ...(flags['Xmn'] !== undefined ? [{ name: 'Xmn', edit: 'drop -Xmn', atLeast: parseSize(flags['Xmn']) }] : []),
+        ];
+        if (pins.length) {
+            edits.push(...pins.map(({ name }) => ({ kind: 'drop' as const, name })));
+            const atLeast = pins.at(-1)!.atLeast;
             changes.push({
-                id: 'region-count-high',
+                id: 'young-gen-pinned',
                 applied: true,
-                level: 'consider',
-                title: 'Raise the region size past what ergonomics can choose',
-                edit: `-XX:G1HeapRegionSize=${mb(regionSize)}  ->  -XX:G1HeapRegionSize=64M`,
-                why:
-                    `A ${gb(heapBytes)} heap at ${mb(regionSize)} is ${regions.toLocaleString()} regions against a ` +
-                    `target of ${TARGET_REGIONS}. G1's own ergonomics caps at 32M, which still leaves ` +
-                    `${ergonomicRegions.toLocaleString()} regions, so only an explicit value gets you there.`,
-                cost:
-                    'Past the ergonomic cap you are outside what G1 tunes itself to, so verify against a ' +
-                    'profile rather than assuming. The humongous threshold rises with the region size.',
+                level: 'change',
+                title: 'Let G1 shrink the memory for new objects',
+                edit: pins.map(({ edit }) => edit).join(', '),
+                why: `${observed} This flag keeps the memory for new objects${atLeast ? ` at ${gb(atLeast)} or more` : ' from shrinking'}, so G1 cannot make it smaller to shorten a stop.`,
+                cost: 'The report does not show whether G1 wants to go lower, so this may change little. If it does, stops become shorter and more frequent.',
             });
         }
 
-        // Non-powers of two are silently rounded UP, with nothing but
-        // PrintFlagsFinal to tell you. Verified on 21 and 25: 20M becomes 32M.
-        const rounded = 2 ** Math.ceil(Math.log2(regionSize));
-        if (rounded !== regionSize) {
+        const regionSize = parseSize(flags['G1HeapRegionSize'] ?? '');
+        const ownSize = heapBytes ? ergonomicRegionSize(heapBytes, parseSize(flags['Xms'] ?? ''), jdkMajor) : null;
+        if (heapBytes && regionSize && ownSize && ownSize > regionSize && heapBytes / regionSize > TARGET_REGIONS) {
             changes.push({
-                id: 'region-size-not-power-of-two',
+                id: 'region-size-below-default',
                 applied: false,
                 level: 'consider',
-                title: `G1HeapRegionSize=${mb(regionSize)} is not a power of two`,
-                edit: `-XX:G1HeapRegionSize=${mb(regionSize)}  is actually  ${mb(rounded)}`,
-                why:
-                    `HotSpot rounds the region size up to the next power of two without rejecting the value ` +
-                    `or warning, so you are running ${mb(rounded)} regions, not ${mb(regionSize)}. Only ` +
-                    `-XX:+PrintFlagsFinal shows the real number.`,
-                cost: 'None. Write the value you actually want so the line says what it does.',
+                title: 'The region size is smaller than what G1 would pick',
+                edit: `drop -XX:G1HeapRegionSize=${mb(regionSize)}`,
+                why: `${observed} A ${gb(heapBytes)} heap has ${Math.round(heapBytes / regionSize).toLocaleString('en-US')} regions of ${mb(regionSize)}. `
+                    + `G1 aims for about ${TARGET_REGIONS.toLocaleString('en-US')} and would use ${mb(ownSize)} here.`,
+                cost: 'A judgement: the report does not show how much of a stop the number of regions costs. Try it alone and compare.',
             });
         }
-    }
 
-    // 4. Heap sized far above the live set. Everything about pause length scales
-    //    with heap, so this is upstream of the other changes.
-    //
-    //    Gated on uptime: a JVM that started 20 minutes ago has not filled its
-    //    heap yet, and recommending a smaller one off that sample would be advice
-    //    to shrink the heap because the server is new. Caught on a real profile
-    //    taken 24 minutes after a restart.
-    const settled = env.uptimeMs === null || env.uptimeMs >= 2 * 3_600_000;
-    if (g1 && heapBytes && env.heap && env.heap.used > 0 && settled) {
-        const occupancy = env.heap.used / heapBytes;
-        if (occupancy < 0.5) {
-            const suggestedGb = Math.max(4, Math.ceil((env.heap.used * 1.6) / GIB));
+        // the same guide advises it when stops spend their time in the system, which only the collector's log shows
+        const free = physical ? physical.total - physical.used : 0;
+        const untouched = heapBytes ? heapBytes - (env.heap?.used ?? 0) : 0;
+        if (maxHeap && maxHeap >= PRETOUCH_FROM && parseSize(flags['Xms'] ?? '') === maxHeap && flags['AlwaysPreTouch'] === undefined
+            && env.swapUsed === 0 && free >= untouched) {
             changes.push({
-                id: 'heap-above-live-set',
+                id: 'no-pretouch',
                 applied: false,
                 level: 'consider',
-                title: `Heap is ${gb(heapBytes)} against ${gb(env.heap.used)} in use`,
-                edit: `-Xms${flags['Xms'] ?? '?'} -Xmx${flags['Xmx'] ?? '?'}  ->  -Xms${suggestedGb}G -Xmx${suggestedGb}G`,
-                why:
-                    `Heap occupancy in this profile is ${(occupancy * 100).toFixed(0)}%. Young-generation size, ` +
-                    `and therefore pause length, is a percentage of total heap, so an oversized heap ` +
-                    `lengthens every pause for headroom you are not using. It also takes RAM the OS ` +
-                    `would otherwise spend on the page cache for region-file I/O.`,
-                cost:
-                    'This is a single sample of a value that moves with load, so confirm it against a ' +
-                    'profile taken at peak before acting. Too small a heap trades a pause problem for ' +
-                    'a much worse full-GC problem. Change it on its own and re-profile.',
+                title: 'Take the whole heap at startup',
+                edit: 'add -XX:+AlwaysPreTouch',
+                why: `${observed} Without this flag, the first use of each part of the ${gb(maxHeap)} heap has to wait for the system, and that can happen in a stop. The machine has ${gb(free)} free.`,
+                cost: 'Startup takes longer. The report cannot show whether this is the reason: in the log of the garbage collector (-Xlog:gc*) the system time ("Sys") of a stop would be high.',
             });
         }
     }
 
-    // 5. Baseline hygiene, only worth saying when it is actually missing.
-    if (flags['Xms'] && flags['Xmx'] && flags['Xms'] !== flags['Xmx']) {
-        edits.push({ kind: 'set', name: 'Xms', value: flags['Xmx'] });
+    // "should be a better solution for most use cases": https://openjdk.org/jeps/439. The default from Java 23 on: https://openjdk.org/jeps/474
+    if (hotSpot && collector === 'zgc' && (jdkMajor === 21 || jdkMajor === 22) && flags['ZGenerational'] === undefined && env.vmArgs
+        && env.gc.some(({ name }) => name === 'ZGC Cycles')) {
         changes.push({
-            id: 'heap-not-pinned',
-            applied: true,
-            level: 'change',
-            title: 'Pin the heap so it never resizes at runtime',
-            edit: `-Xms${flags['Xms']}  ->  -Xms${flags['Xmx']}`,
-            why: `-Xms${flags['Xms']} and -Xmx${flags['Xmx']} differ, so the heap can grow or shrink mid-run, and each resize is a full pause.`,
-            cost: 'The process reserves the full heap from the start. On a dedicated box that is what you want.',
-        });
-    }
-    if (heapBytes && heapBytes >= 4 * GIB && flags['AlwaysPreTouch'] !== 'true') {
-        edits.push({ kind: 'add', token: '-XX:+AlwaysPreTouch' });
-        changes.push({
-            id: 'no-pretouch',
-            applied: true,
-            level: 'change',
-            title: 'Pre-touch the heap at startup',
-            edit: 'add -XX:+AlwaysPreTouch',
-            why: `A ${gb(heapBytes)} heap without pre-touching takes first-touch page faults during normal operation, which land inside ticks as small unexplained stalls.`,
-            cost: 'Startup gets slower in proportion to heap size, and the process commits its full heap immediately.',
+            id: 'zgc-without-generations',
+            applied: false,
+            level: 'consider',
+            title: 'Try the newer kind of ZGC',
+            edit: 'add -XX:+ZGenerational',
+            why: `Java ${jdkMajor} still uses the older ZGC, which goes through the whole heap every time. The newer one cleans new objects on their own, is meant to need less processor time and memory, and is the only one since Java 24.`,
+            cost: 'Nothing in this report proves the older one is a problem here. Record before and after. Remove the flag again when you move to Java 24 or later.',
         });
     }
 
-    const kept: Array<{ flag: string; why: string }> = [];
-    const changedNames = new Set(edits.map((e) => (e.kind === 'add' ? '' : e.name)));
-    for (const [name, why] of Object.entries(KEEP_REASONS)) {
-        const value = flags[name];
-        if (value === undefined || changedNames.has(name)) continue;
-        if (!g1 && G1_ONLY_KEEPS.has(name)) {
-            continue;
-        }
-        // a boolean flag without its +/- is not the flag the reader is running
-        const flag = value === 'true' ? `-XX:+${name}` : value === 'false' ? `-XX:-${name}` : `-XX:${name}=${value}`;
-        kept.push({ flag, why });
+    const dropped = new Set(edits.filter(({ kind }) => kind === 'drop').map(({ name }) => name));
+    const kept = !hotSpot ? [] : Object.entries(KEEP_REASONS)
+        .filter(([name, { collectors, from, to }]) => flags[name] === 'true'
+            && (!collectors || (collector !== null && collectors.includes(collector)))
+            && ((!from && !to) || (jdkMajor !== null && jdkMajor >= (from ?? 0) && jdkMajor <= (to ?? Infinity))))
+        .map(([name, { why }]) => ({ flag: `-XX:+${name}`, why }));
+    const experimental = ['G1NewSizePercent', 'G1MaxNewSizePercent'].filter((name) => flags[name] !== undefined && !dropped.has(name));
+    // both are experimental in every release: https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/gc/g1/g1_globals.hpp
+    if (hotSpot && flags['UnlockExperimentalVMOptions'] === 'true' && experimental.length) {
+        kept.push({ flag: '-XX:+UnlockExperimentalVMOptions', why: `Java does not start with ${experimental.join(' and ')} without it` });
     }
-
-    void gcShareOfActive;
 
     return {
         jdkMajor,

@@ -2,12 +2,16 @@ import type { AllocReport, AllocSite } from '../core/details/alloc.ts';
 import type { Analysis, Hotspot } from '../core/details/analyze.ts';
 import type { Classifier } from '../core/classify/attribute.ts';
 import type { Environment } from '../core/runtime/environment.ts';
+import { highest, lowest } from '../core/findings/extremes.ts';
 import { renderProblems, type FindingsResult } from '../core/findings/index.ts';
 import { byOwner, type HeapReport } from '../core/details/heap.ts';
 import { parseThreadLabel } from '../core/classify/threads.ts';
+import type { ServerState } from '../core/health/index.ts';
+import type { PluginUpdate } from '../core/plugins/updates.ts';
 import type { Model, SamplerMetadata } from '../core/format/types.ts';
 import type { WaitKind } from '../core/classify/waits/classify.ts';
 import { aggregationMode, profileDurationMs } from '../core/tree/windows.ts';
+import { renderState } from './state.ts';
 import { bold, bytes, cyan, dim, red, wrap, yellow } from './style.ts';
 
 const BARS = '▁▂▃▄▅▆▇█';
@@ -15,8 +19,8 @@ const BARS = '▁▂▃▄▅▆▇█';
 function sparkline(values: number[]): string {
     const finite = values.filter((v) => Number.isFinite(v));
     if (!finite.length) return '';
-    const min = Math.min(...finite);
-    const max = Math.max(...finite);
+    const min = lowest(finite);
+    const max = highest(finite);
     const span = max - min || 1;
     return values
         .map((v) => (Number.isFinite(v) ? (BARS[Math.round(((v - min) / span) * (BARS.length - 1))] ?? ' ') : ' '))
@@ -114,7 +118,7 @@ const interval = (v: number) => (v < 90_000 ? `${(v / 1000).toFixed(1)}s` : `${(
  * here: pause length against tick percentiles. Burying it under the hotspots
  * means the reader finds the wrong answer first.
  */
-function runtime(env: Environment | null): string[] {
+export function runtime(env: Environment | null): string[] {
     if (!env) return [];
     const out: string[] = [bold('Runtime and GC')];
     const row = (label: string, value: string) => out.push(`  ${dim(label.padEnd(8))} ${value}`);
@@ -230,14 +234,18 @@ function timeline(analysis: Analysis): string[] {
     const series = (label: string, values: number[], format: (n: number) => string) => {
         const known = values.filter(Number.isFinite);
         if (known.length) {
-            out.push(`  ${label.padEnd(8)} ${sparkline(values)}  ${dim(`${format(Math.min(...known))} to ${format(Math.max(...known))}`)}`);
+            out.push(`  ${label.padEnd(8)} ${sparkline(values)}  ${dim(`${format(lowest(known))} to ${format(highest(known))}`)}`);
         }
     };
 
-    // 0 means the statistic is missing, or there are no ticks to measure as on a proxy
+    // 0 means the statistic is missing
     series('tps', withStats.map((w) => w.stats?.tps || NaN), (n) => n.toFixed(1));
     series('mspt max', withStats.map((w) => w.stats?.mspt_max || NaN), (n) => `${n.toFixed(0)}ms`);
     series('players', withStats.map((w) => w.stats?.players ?? NaN), (n) => String(Math.round(n)));
+
+    if (out.length === 1) {
+        out.push(dim('  no tick rate, tick times or players in the report'));
+    }
 
     const first = withStats[0];
     const last = withStats[withStats.length - 1];
@@ -381,15 +389,22 @@ function microRow(h: Hotspot, i: number): string {
     );
 }
 
-/** The verdict and ranked list, then a divider before the measurements behind them. */
-function summary(findings: FindingsResult): string[] {
-    return [renderProblems(findings), '', dim('─'.repeat(96)), bold('Details')];
+/** What comes before the measurements. */
+export interface Summary {
+    findings: FindingsResult;
+    state: ServerState;
+    updates: PluginUpdate[] | undefined;
+}
+
+/** The verdict, the ranked list and what else is worth a look, then a divider before the measurements behind them. */
+function summary({ findings, state, updates }: Summary): string[] {
+    return [renderProblems(findings), ...renderState(state, updates), '', dim('─'.repeat(96)), bold('Details')];
 }
 
 export function renderSampler(
     analysis: Analysis,
     classifier: Classifier,
-    opts: { stacks?: boolean; micro?: boolean; scope?: string; autoScoped?: boolean; findings?: FindingsResult } = {},
+    opts: { stacks?: boolean; micro?: boolean; scope?: string; autoScoped?: boolean; summary?: Summary } = {},
 ): string {
     const out: string[] = [];
     const push = (lines: string[]) => {
@@ -397,8 +412,8 @@ export function renderSampler(
     };
 
     push(header(analysis, opts.scope));
-    if (opts.findings) {
-        push(summary(opts.findings));
+    if (opts.summary) {
+        push(summary(opts.summary));
     }
     if (analysis.environment) push(runtime(analysis.environment));
     push(denominator(analysis, opts.autoScoped ?? false));
@@ -461,7 +476,7 @@ function allocSite(s: AllocSite, i: number, totalBytes: number): string[] {
 export function renderAllocation(
     report: AllocReport,
     classifier: Classifier,
-    opts: { stacks?: boolean; findings?: FindingsResult } = {},
+    opts: { stacks?: boolean; summary?: Summary } = {},
 ): string {
     const out: string[] = [];
     const push = (lines: string[]) => out.push(...lines, '');
@@ -473,8 +488,8 @@ export function renderAllocation(
         dim(`allocation profile · ${report.windowCount} window(s) · ${report.threadCount} threads · ${md.sampler_engine ?? 'JAVA'} engine`),
         ...slowTicksOnly(md),
     ]);
-    if (opts.findings) {
-        push(summary(opts.findings));
+    if (opts.summary) {
+        push(summary(opts.summary));
     }
 
     const rate =

@@ -13,8 +13,9 @@ import { describeWait } from '../classify/waits/site.ts';
 import { BLOCKED, RUNNING, UNCLEAR } from '../tree/calltree.ts';
 import { stableName } from '../tree/names.ts';
 import { AREAS, NESTED_AREAS, type AreaId, type ContextId } from './areas.ts';
+import { highest } from './extremes.ts';
 import type { Forest } from './forest.ts';
-import { outerClass, shortClass, shortMethod, type FrameTable } from './frames.ts';
+import { isSpark, outerClass, shortClass, shortMethod, type FrameTable } from './frames.ts';
 import { findShared, outermostMatch } from './shared.ts';
 import type { ProblemKind } from './types.ts';
 
@@ -129,8 +130,14 @@ function nearestPlugins(forest: Forest, table: FrameTable): Int32Array {
     return nearest;
 }
 
-/** Splits a group's samples into at most `limit` problems and an honest rest. */
-export function pickProblems(forest: Forest, table: FrameTable, limit: number): Picks {
+/**
+ * Splits a group's samples into at most `limit` problems and an honest rest.
+ *
+ * On threads where a plugin that waits holds others up, `holdUpMs` is how much of
+ * it matters. Such waits then come first and stay rows of their own, whatever share
+ * they have: what they cost is the time of others, which no share shows.
+ */
+export function pickProblems(forest: Forest, table: FrameTable, limit: number, holdUpMs: number | null = null): Picks {
     const { count, parent, frame, cost, total } = forest;
     const taken = new Uint8Array(count);
     const plugins = nearestPlugins(forest, table);
@@ -201,7 +208,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
             labelOf[i] = label;
             anchorOf[i] = site;
         }
-        take(set.labels, labelOf, anchorOf, () => smallest);
+        take(set.labels, labelOf, anchorOf, (label) => (holdUpMs !== null && isHoldUp(label) ? Math.min(smallest, holdUpMs) : smallest));
     }
 
     // ---- plugins and mods, with the server work they trigger ----
@@ -265,7 +272,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
         const labels: Label[] = [];
         for (const [id, entry] of own) {
             const outside = entry.byUnit.get(-1) ?? 0;
-            const concentrated = Math.max(0, ...[...entry.byUnit].filter(([unit]) => unit >= 0).map(([, value]) => value));
+            const concentrated = highest([...entry.byUnit].filter(([unit]) => unit >= 0).map(([, value]) => value), 0);
             const facts = table.frames[id]!;
             const scattered = entry.cost >= total * SCATTERED_SHARE && concentrated < entry.cost * DOMINANT;
             const loop = outside >= total * LOOP_OWN_SHARE && facts.plugin < 0;
@@ -332,8 +339,9 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
         take(set.labels, labelOf, anchorOf, () => smallest);
     }
 
-    const ranked = mergeMinorWaits(picks).sort((a, b) => b.cost - a.cost);
-    const kept = ranked.slice(0, limit).sort((a, b) => weight(b) - weight(a));
+    const first = (pick: Pick): number => (holdUpMs !== null && isHoldUp(pick) ? 1 : 0);
+    const ranked = (holdUpMs === null ? mergeMinorWaits(picks) : picks).sort((a, b) => first(b) - first(a) || b.cost - a.cost);
+    const kept = ranked.slice(0, limit).sort((a, b) => first(b) - first(a) || weight(b) - weight(a));
     for (const dropped of ranked.slice(limit)) {
         for (const i of dropped.samples) {
             taken[i] = 0;
@@ -360,6 +368,11 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number): 
  */
 const weight = (pick: Pick): number => (pick.kind === 'rest' || pick.kind === 'small-plugins' ? pick.cost * SPREAD_WEIGHT : pick.cost);
 
+/** Whether a plugin waits here for something the report can name. */
+export const isHoldUp = ({ kind, plugin }: { kind: ProblemKind; plugin: number }): boolean => plugin >= 0 && HOLD_UPS.has(kind);
+
+const HOLD_UPS: ReadonlySet<ProblemKind> = new Set(Object.values(WAIT_KINDS));
+
 /** Parts of the tick whose units are types of things, not methods. */
 const TYPED: ReadonlySet<ContextId | null> = new Set<ContextId | null>(['entities', 'block-entities']);
 
@@ -371,13 +384,14 @@ function mergeMinorWaits(picks: Pick[]): Pick[] {
             return true;
         }
         own.cost += wait.cost;
-        own.samples.push(...wait.samples);
-        own.anchors.push(...wait.anchors);
+        // one by one, because a list this long does not fit into the arguments of a call
+        wait.samples.forEach((sample, i) => {
+            own.samples.push(sample);
+            own.anchors.push(wait.anchors[i]!);
+        });
         return false;
     });
 }
-
-const isSpark = (name: string): boolean => name.toLowerCase() === 'spark';
 
 interface Units {
     set: LabelSet;

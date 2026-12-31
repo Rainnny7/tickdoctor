@@ -14,8 +14,8 @@ export function renderFlags(advice: FlagAdvice, env: Environment, wholeLine: boo
 
     push([
         bold('JVM flags'),
-        dim('Derived from this profile. Every recommendation names the number behind it, and'),
-        dim('a check with no evidence in the profile prints nothing at all.'),
+        dim('Derived from this report. Every recommendation names the number behind it, and'),
+        dim('a check with no evidence in the report prints nothing at all.'),
     ]);
 
     if (advice.blind) {
@@ -37,8 +37,8 @@ export function renderFlags(advice: FlagAdvice, env: Environment, wholeLine: boo
     if (!advice.changes.length) {
         push([
             bold('Nothing to change'),
-            dim('No check found evidence in this profile for a different flag. That is a statement'),
-            dim('about what this profile shows, not a blessing of the whole command line.'),
+            dim('No check found evidence in this report for a different flag. Only flags for memory'),
+            dim('and the garbage collector are checked, and only against what this report shows.'),
         ]);
     }
 
@@ -55,7 +55,8 @@ export function renderFlags(advice: FlagAdvice, env: Environment, wholeLine: boo
         out.push('');
     }
 
-    if (advice.recommended.length) {
+    // without a change the line would only repeat what is running
+    if (advice.changes.some((change) => change.applied)) {
         push([
             bold(wholeLine ? 'Recommended command line' : 'Recommended memory and collector flags'),
             ...(wholeLine ? [
@@ -65,7 +66,7 @@ export function renderFlags(advice: FlagAdvice, env: Environment, wholeLine: boo
                 dim('Your flags with the applied changes above folded in. Keep the other arguments of your'),
                 dim('command line, which are not shown here. --include-private shows the whole line.'),
             ]),
-            dim('Change one thing at a time and re-profile; a line pasted whole teaches you nothing.'),
+            dim('Change one thing at a time and record again, so that you see which change helped.'),
             '',
             advice.recommended.join(' '),
         ]);

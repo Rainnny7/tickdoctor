@@ -8,11 +8,14 @@
  */
 import type { ThreadRole } from '../classify/threads.ts';
 import type { MachineCause } from './machine/types.ts';
+import type { ProxyFigures } from './proxy/types.ts';
+import type { Crowds, ProblemPlaces } from './places/types.ts';
 
 /** What the numbers of a report measure. Time, lock waits and bytes answer different questions. */
 export type Measure = 'time' | 'lock-wait' | 'allocation';
 
-export type VerdictLevel = 'healthy' | 'spikes' | 'overloaded' | 'unknown';
+/** 'problem' is for a proxy, which has no ticks that could be slow. */
+export type VerdictLevel = 'healthy' | 'problem' | 'spikes' | 'overloaded' | 'unknown';
 
 /** A recording to make next, and why this report is not enough. */
 export interface Capture {
@@ -20,15 +23,15 @@ export interface Capture {
     command: string;
 }
 
-/** The figures a verdict was based on. Null when the report does not have them. */
+/** The figures a verdict was based on. Null when the report does not have them, and for a proxy. */
 export interface VerdictNumbers {
     tps1m: number | null;
     tps5m: number | null;
-    targetTps: number;
+    targetTps: number | null;
     medianMs: number | null;
     p95Ms: number | null;
     maxMs: number | null;
-    idealMs: number;
+    idealMs: number | null;
     /** Slowest tick in any minute of the recording, which can be older than the figures above. */
     worstWindowMs: number | null;
 }
@@ -56,6 +59,8 @@ export interface Verdict {
     /** Null when no tick was long, or the recording is too short to say how often. */
     pattern: SpikePattern | null;
     capture: Capture | null;
+    /** Null for everything but the recording of a proxy. */
+    proxy: ProxyFigures | null;
 }
 
 /** Whether the report holds enough samples to rank anything. */
@@ -213,8 +218,15 @@ export interface Problem {
     kind: ProblemKind;
     title: string;
     cost: Cost;
+    /**
+     * The part of `cost` a plugin or mod uses itself: its own methods and the libraries
+     * they call, without the server work it triggers. Null for problems of other kinds.
+     */
+    ownCost: { percent: number; msPerTick: number | null } | null;
     owner: ProblemOwner;
     evidence: Evidence;
+    /** Where to look on the server. Null when the problem has nothing to do with places. */
+    places: ProblemPlaces | null;
     /** Where your own code is involved, most expensive first. */
     source: Array<{ method: string; file: string; line: number }>;
     /** Why this costs time. */
@@ -266,11 +278,84 @@ export interface Suspect {
     text: string;
 }
 
+/** A problem that cost more per tick in the slow minutes. */
+export interface SlowdownCost {
+    /** The `id` of the problem in the main group. */
+    problem: string;
+    slowMsPerTick: number;
+    calmMsPerTick: number;
+    text: string;
+}
+
+/** Something the server measured that was higher in the slow minutes. */
+export interface SlowdownFigure {
+    id: 'players' | 'entities' | 'tile-entities' | 'chunks' | 'cpu-process' | 'cpu-other' | 'heap' | 'allocation';
+    name: string;
+    unit: 'count' | 'percent' | 'megabytes' | 'megabytes-per-second';
+    slow: number;
+    calm: number;
+    text: string;
+}
+
+/** The minutes in which a normal tick took longer, and what else was higher in them. Single long ticks are in `Verdict.pattern`. */
+export interface Slowdown {
+    /**
+     * found        `costs` or `figures` name what was clearly higher
+     * nothing      nothing the report holds was
+     * cannot-tell  the minutes do not allow an answer, and `text` says why
+     */
+    status: 'found' | 'nothing' | 'cannot-tell';
+    /** Minutes that could be judged, and how many of them were slow. */
+    minutes: number;
+    slowMinutes: number;
+    /** A normal tick in the slow minutes and in the others. */
+    slowMs: number;
+    calmMs: number;
+    text: string;
+    /** Higher at the same time, which does not prove a cause. Largest rise first. */
+    costs: SlowdownCost[];
+    figures: SlowdownFigure[];
+}
+
+/** From a lower to an upper bound that leave out little of what fits the minutes. */
+export interface Range {
+    low: number;
+    high: number;
+}
+
+/** What the minutes with few and with many players say about how many the server can hold. */
+export interface PlayerCapacity {
+    /** `cannot-tell` leaves every estimate null, and `text` says why. */
+    status: 'estimate' | 'cannot-tell';
+    /** Minutes that were compared. */
+    minutes: number;
+    /** The fewest and the most players on in them. */
+    seen: Range;
+    /** Tick time that each player adds. */
+    msPerPlayer: Range | null;
+    /** A normal tick with nobody on. */
+    emptyMs: Range | null;
+    /**
+     * Players at which a normal tick takes all the time it may. `high` is null when the
+     * minutes allow more than the recording can speak for, and all of it is when even `low` is.
+     */
+    limit: { low: number; high: number | null } | null;
+    /** The highest player count the recording can speak for. */
+    farthest: number;
+    text: string;
+}
+
 export interface FindingsResult {
     measure: Measure;
     verdict: Verdict;
     /** Never proven: the report holds minutes, not single ticks. */
     suspect: Suspect | null;
+    /** Null when normal ticks were steady, or cannot be told by the minute. */
+    slowdown: Slowdown | null;
+    /** Null for short recordings, servers nobody was on, and where several threads tick. */
+    capacity: PlayerCapacity | null;
+    /** Where the entities were. Null when the report does not say. */
+    crowds: Crowds | null;
     answerable: Answerable;
     /** The threads that decide the tick, or the busiest ones where nothing ticks. */
     main: ProblemGroup | null;

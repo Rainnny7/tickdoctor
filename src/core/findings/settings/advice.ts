@@ -11,12 +11,15 @@ import { findSetting, type Setting, type SettingPlace, type Target } from '../..
 import type { SettingAdvice, SettingValue } from '../types.ts';
 import { dialOf, type Dial, type SettingUse } from './dials.ts';
 import { plainValue, type SettingsFiles, type WorldValue } from './files.ts';
+import { GAME_RULES, readGameRule, type GameRules } from './rules.ts';
 
 /** The settings of one server, and what is needed to look them up. */
 export interface SettingsContext {
     catalogue: Map<string, Setting>;
     files: SettingsFiles;
     target: Pick<Target, 'platform' | 'minecraft'>;
+    /** The game rules as the report lists them. Without this nothing is said about any. */
+    gameRules: GameRules;
     /** Whether the server keeps up, so that nothing has to change. */
     healthy: boolean;
 }
@@ -50,7 +53,8 @@ export function adviseSettings(uses: SettingUse, percent: number, context: Setti
     return [...main, ...also].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
 }
 
-function adviseOne(id: string, percent: number, context: SettingsContext): SettingAdvice[] {
+/** What one setting is set to: for all worlds first, then for those that differ. */
+export function adviseOne(id: string, percent: number, context: SettingsContext): SettingAdvice[] {
     const { catalogue, files, target } = context;
     const lookup = findSetting(catalogue, id, target);
     if (!lookup.place) {
@@ -58,6 +62,9 @@ function adviseOne(id: string, percent: number, context: SettingsContext): Setti
         return lookup.reason === 'wrong platform' ? [] : [notChecked(lookup.setting, id, null, REASONS[lookup.reason] ?? lookup.reason)];
     }
     const { setting, place } = lookup;
+    if (place.file === GAME_RULES) {
+        return adviseGameRule(setting, place, percent, context);
+    }
     if (!files.any) {
         return [notChecked(setting, id, place, 'the report holds no settings files')];
     }
@@ -83,7 +90,21 @@ function adviseOne(id: string, percent: number, context: SettingsContext): Setti
         return [notChecked(setting, id, place, reason)];
     }
     const different = worlds.filter((world) => world.value !== null && world.value !== 'default' && world.value !== shared.value);
-    const judged = [shared, ...different].map((value) => judge(setting, place, dial, value, percent, context));
+    return judgeAll(setting, place, dial, [shared, ...different], percent, context);
+}
+
+/** A game rule is compared with the default that the server itself names, since mods and forks change them. */
+function adviseGameRule(setting: Setting, place: SettingPlace, percent: number, context: SettingsContext): SettingAdvice[] {
+    const rule = readGameRule(context.gameRules, place.path);
+    if (typeof rule === 'string') {
+        return [notChecked(setting, setting.id, place, rule)];
+    }
+    const inForce = [{ world: null, value: rule.shared }, ...rule.worlds].map((entry): InForce => ({ ...entry, file: place.file, key: place.path, note: null }));
+    return judgeAll(setting, { ...place, default: rule.usual }, dialOf(setting.id), inForce, percent, context);
+}
+
+function judgeAll(setting: Setting, place: SettingPlace, dial: Dial | null, values: InForce[], percent: number, context: SettingsContext): SettingAdvice[] {
+    const judged = values.map((value) => judge(setting, place, dial, value, percent, context));
     // of many worlds, those with a change to make matter most
     const [first, ...others] = judged;
     const shown = others.sort((a, b) => Number(b.suggested !== null) - Number(a.suggested !== null)).slice(0, MAX_WORLDS);
@@ -146,12 +167,16 @@ function judge(setting: Setting, place: SettingPlace, dial: Dial | null, { world
         return advice('shown', null, 'spark-reader does not know which value costs less.');
     }
     if (typeof dial.less === 'object') {
-        return value === dial.less.value ? advice('low', null, 'It is already set to the choice that saves work.') : step(dial.less.value);
+        return value === dial.less.value ? advice('low', null, 'It is already set to the choice that saves work.')
+            : dial.onlyFor ? advice('shown', null, dial.onlyFor) : step(dial.less.value);
     }
     if (typeof value !== 'number' || typeof usual !== 'number') {
         return advice('shown', null, 'There is no number to compare it with.');
     }
-    if (value < 0 || (value === 0 && !dial.zero)) {
+    if (value === 0 && dial.zero === 'no limit' && usual > 0) {
+        return advice('change', usual, `${show(usual)} is the default, and 0 removes the limit, which allows the most work.`);
+    }
+    if (value < 0 || (value === 0 && dial.zero !== 'least')) {
         return value === usual
             ? advice('shown', null, 'It is at the default.')
             : advice('shown', null, `${value} has a special meaning here and is no amount. Look it up before changing it.`);

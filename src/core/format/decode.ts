@@ -13,22 +13,26 @@
 import protobuf from 'protobufjs/light.js';
 import { SCHEMA } from './schema.ts';
 import { decodeThreads } from './threads.ts';
-import type { HeapData, PlatformMetadata, SamplerData, SparkType } from './types.ts';
+import type { HealthData, HeapData, PlatformMetadata, SamplerData, SparkType } from './types.ts';
 import { DELIMITED, eachField, VARINT, WireReader } from './wire.ts';
 
 const ROOT = protobuf.Root.fromJSON(SCHEMA);
 const MESSAGES = {
     sampler: ROOT.lookupType('spark.SamplerData'),
     heap: ROOT.lookupType('spark.HeapData'),
+    health: ROOT.lookupType('spark.HealthData'),
 };
 /** Field number of SamplerData.threads. */
 const THREADS = 2;
 
 export type Decoded =
     | { type: 'sampler'; data: SamplerData }
-    | { type: 'heap'; data: HeapData };
+    | { type: 'heap'; data: HeapData }
+    | { type: 'health'; data: HealthData };
 
-const HEALTH_UNSUPPORTED = 'health reports are not supported yet. Pass a profiler or heap dump.';
+/** A week of minutes. A longer list was made to keep this tool busy, and no comparison of minutes is quick on it. */
+const MAX_WINDOWS = 10_000;
+
 const UNREADABLE = 'could not read this spark report: the data is damaged, truncated or not a spark report';
 
 /** One top-level field as it sits on the wire. */
@@ -121,7 +125,7 @@ function known(holder: object | null | undefined, field: string): void {
 }
 
 /** Newer spark builds can add enum values. Name them so nothing downstream meets a number. */
-function normaliseEnums(data: SamplerData | HeapData): void {
+function normaliseEnums(data: Decoded['data']): void {
     const metadata = data.metadata as
         | (NonNullable<SamplerData['metadata']> & { platform_metadata?: PlatformMetadata })
         | null
@@ -136,6 +140,16 @@ function normaliseEnums(data: SamplerData | HeapData): void {
     known(metadata?.creator, 'type');
 }
 
+/** Whether there is anything to say about a report. A named type may be empty, as long as it says what made it. */
+function hasContent(decoded: Decoded, named: boolean): boolean {
+    const { metadata } = decoded.data;
+    if (decoded.type === 'health') {
+        return Boolean(metadata?.platform_metadata ?? metadata?.platform_statistics ?? metadata?.system_statistics) || Object.keys(decoded.data.time_window_statistics ?? {}).length > 0;
+    }
+    const content = decoded.type === 'sampler' ? decoded.data.threads : decoded.data.entries;
+    return Boolean(content?.length) || (named && Boolean(metadata));
+}
+
 /**
  * Decode a raw spark protobuf buffer. When `type` is null (a local file carries
  * no content-type) the wire shape decides what it is. Every way of failing ends
@@ -147,24 +161,27 @@ export function decode(bytes: Uint8Array, type: SparkType | null): Decoded {
     let kind = type;
     try {
         const reader = new WireReader(bytes);
-        const fields = kind === 'health' ? [] : topLevelFields(reader);
+        const fields = topLevelFields(reader);
         kind ??= sniff(reader, fields);
         if (kind === 'sampler') {
             decoded = { type: 'sampler', data: decodeSampler(reader, fields) };
         } else if (kind === 'heap') {
             decoded = { type: 'heap', data: decodeWithSchema(MESSAGES.heap, bytes, fields) };
+        } else if (kind === 'health') {
+            decoded = { type: 'health', data: decodeWithSchema(MESSAGES.health, bytes, fields) };
         }
     } catch (error) {
         cause = error;
     }
-    if (kind === 'health') {
-        throw new Error(HEALTH_UNSUPPORTED);
-    }
-
-    const content = decoded?.type === 'sampler' ? decoded.data.threads : decoded?.data.entries;
-    // a named report type may legitimately be empty, but it still says what made it
-    if (!decoded || (!content?.length && (!type || !decoded.data.metadata))) {
+    if (!decoded || !hasContent(decoded, type !== null)) {
         throw new Error(UNREADABLE, { cause });
+    }
+    const windows = Math.max(
+        decoded.type === 'sampler' ? decoded.data.time_windows?.length ?? 0 : 0,
+        decoded.type === 'heap' ? 0 : Object.keys(decoded.data.time_window_statistics ?? {}).length,
+    );
+    if (windows > MAX_WINDOWS) {
+        throw new Error(`this spark report holds ${windows} minutes, and more than ${MAX_WINDOWS} cannot be read`);
     }
     normaliseEnums(decoded.data);
     return decoded;

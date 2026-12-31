@@ -8,6 +8,8 @@
  */
 import { AREAS, CONTEXTS } from './areas.ts';
 import type { Pick } from './pick.ts';
+import { proxyGuide } from './proxy/texts.ts';
+import type { ProxyThreads } from './proxy/types.ts';
 import type { Advice, Measure, ProblemOwner } from './types.ts';
 
 export interface Guide {
@@ -26,6 +28,8 @@ export interface GuideSubject {
     measure: Measure;
     /** Whether this is the game itself, whose player has no server to run. */
     client: boolean;
+    /** For a proxy: which of its threads these are, and whether it is Velocity. */
+    proxy: { threads: ProxyThreads; velocity: boolean } | null;
     /** Whether the threads that wait are the ones that tick. */
     onTick: boolean;
     /** Whether the work starts in the code of a block. */
@@ -37,7 +41,7 @@ export interface GuideSubject {
 const safe = (...texts: string[]): Advice[] => texts.map((text) => ({ text, gameplay: null, from: null }));
 
 /** Who can change the code, and how to reach them. */
-export function whoFixes({ owner, addon, version, client }: GuideSubject): string {
+export function whoFixes({ owner, addon, version, client, proxy }: GuideSubject): string {
     if (owner.type === 'yours') {
         return 'This is your own code. Start with the methods listed here.';
     }
@@ -47,18 +51,20 @@ export function whoFixes({ owner, addon, version, client }: GuideSubject): strin
     if (client) {
         return 'This is part of the game itself. See whether a video setting or a mod changes it, for example by testing without mods.';
     }
-    return 'This is part of the server software. Check for a newer build, and report it to its developers with this link if it stays.';
+    return `This is part of the ${proxy ? 'proxy' : 'server'} software. Check for a newer build, and report it to its developers with this link if it stays.`;
 }
 
 /** Says why this costs time and what to try, from the kind of problem alone. */
 export function guideFor(subject: GuideSubject): Guide {
-    const guide = guideForServer(subject);
+    const { pick, owner, proxy } = subject;
+    const guide = (proxy && proxyGuide({ kind: pick.kind, owner, ...proxy })) ?? guideForServer(subject);
     // chunk loaders, pre-generated worlds and other players are the concerns of a server owner
     return subject.client && subject.owner.type === 'server' ? { ...guide, advice: safe(whoFixes(subject)) } : guide;
 }
 
 function guideForServer(subject: GuideSubject): Guide {
     const { pick, owner, addon, measure, onTick } = subject;
+    const host = subject.proxy ? 'proxy' : 'server';
     const held = onTick ? 'the tick stands still' : 'the thread stands still';
     switch (pick.kind) {
         case 'lock':
@@ -86,7 +92,7 @@ function guideForServer(subject: GuideSubject): Guide {
         case 'future':
             return owner.type === 'server'
                 ? {
-                    explanation: `The server handed work to helper threads and waits for them to finish, so ${held}. The real cost is what those threads do.`,
+                    explanation: `The ${host} handed work to helper threads and waits for them to finish, so ${held}. The real cost is what those threads do.`,
                     advice: safe('Look at what the other threads spend their time on, listed further down if the report has them. Fewer processor threads than helpers makes the wait longer.'),
                 }
                 : {
@@ -115,7 +121,7 @@ function guideForServer(subject: GuideSubject): Guide {
             };
         case 'shared-method':
             return {
-                explanation: 'Several parts of the server ask for this work, so each of them shows only a piece of it.',
+                explanation: `Several parts of the ${host} ask for this work, so each of them shows only a piece of it.`,
                 advice: safe('See who asks for it most often. Doing it less often is usually the only way to lower it.'),
             };
         case 'rest': {
@@ -138,7 +144,7 @@ function guideForServer(subject: GuideSubject): Guide {
             const guide = pick.area ? AREAS[pick.area] : pick.context ? CONTEXTS[pick.context] : null;
             return guide
                 ? { explanation: guide.explanation, advice: guide.advice }
-                : { explanation: subject.client ? 'A part of the game itself, not of a mod.' : 'A part of the server software itself, not of a plugin or mod.', advice: safe(whoFixes(subject)) };
+                : { explanation: subject.client ? 'A part of the game itself, not of a mod.' : `A part of the ${host} software itself, not of a plugin or mod.`, advice: safe(whoFixes(subject)) };
         }
     }
 }

@@ -20,13 +20,19 @@ import { buildForest, type Forest } from './forest.ts';
 import { createFrameTable, type FrameTable } from './frames.ts';
 import { openSettings } from './settings/files.ts';
 import { findMachineCauses } from './machine/index.ts';
-import { pickProblems, type Pick } from './pick.ts';
+import { findCrowds } from './places/index.ts';
+import { isHoldUp, pickProblems, type Pick } from './pick.ts';
+import { proxyPlace } from './proxy/areas.ts';
+import { holdsUp, measureProxy, type ProxyLoad } from './proxy/load.ts';
+import { BLOCKED_SHARE, SLOW_HANDLER_SHARE } from './proxy/verdict.ts';
+import { estimateCapacity } from './slowdown/capacity.ts';
+import { findSlowdown } from './slowdown/index.ts';
 import { findSuspect } from './spikes.ts';
-import type { Answerable, FindingsResult, Measure, Problem, ProblemGroup, Suspect, Verdict } from './types.ts';
+import type { Answerable, FindingsResult, Measure, PlayerCapacity, Problem, ProblemGroup, Slowdown, Suspect, Verdict } from './types.ts';
 import { judge } from './verdict.ts';
 
 export type * from './types.ts';
-export { renderProblems } from './render.ts';
+export { ownCostText, renderProblems } from './render.ts';
 
 /** Fewer busy samples than this and the order of the list would be luck. */
 export const MIN_SAMPLES = 500;
@@ -87,6 +93,7 @@ const ROLE_LABELS: Record<ThreadRole, [one: string, several: string]> = {
     chunk: ['the chunk loading thread', 'the chunk loading threads'],
     plugin: ['the background thread of a plugin', 'the background threads of plugins'],
     jvm: ["Java's own thread", "Java's own threads"],
+    helper: ['the thread of the console or the log', 'the threads of the console and the log'],
     other: ['the one other thread', 'the other threads'],
 };
 
@@ -146,7 +153,7 @@ function exceedsTicks(forest: Forest, ticks: number | null, environment: Environ
 }
 
 /** Whether there is enough to rank, or what to record instead. */
-function canAnswer(model: Model, measure: Measure, forest: Forest | null, samples: number | null, group: ThreadGroup | null): Answerable {
+function canAnswer(model: Model, measure: Measure, forest: Forest | null, samples: number | null, group: ThreadGroup | null, verdict: Verdict): Answerable {
     const again = (why: string) => ({ why, command: profilerCommand(model.metadata, 600, modeFlags(model.metadata)) });
     if (model.mode === 'UNKNOWN') {
         return { ok: false, samples, message: 'This report measures something this version does not know, so nothing is ranked.', capture: null };
@@ -161,8 +168,16 @@ function canAnswer(model: Model, measure: Measure, forest: Forest | null, sample
             capture: { why: 'To see what costs time instead:', command: profilerCommand(model.metadata, 600) },
         };
     }
-    if (samples === null || samples >= MIN_SAMPLES) {
+    // a wait that holds players up counts from far fewer samples than an order of costs
+    if (samples === null || samples >= MIN_SAMPLES || blamedThreads(verdict)) {
         return { ok: true, samples, message: null, capture: null };
+    }
+    if (verdict.proxy && verdict.level === 'healthy') {
+        return {
+            ok: false, samples,
+            message: `This proxy had next to nothing to do: about ${Math.round(samples)} samples of work on ${group.label}. That is too little to rank, and nothing here needs a fix.`,
+            capture: again('To see what costs most, record for at least 10 minutes while many players are on:'),
+        };
     }
     const what = measure === 'allocation' ? 'memory samples' : 'samples of work';
     const mode = aggregationMode(model.metadata);
@@ -171,7 +186,7 @@ function canAnswer(model: Model, measure: Measure, forest: Forest | null, sample
         message: `Too little data: about ${Math.round(samples)} ${what} on ${group.label}, and at least ${MIN_SAMPLES} are needed to say what costs most.`,
         capture: mode.kind === 'ticks-over'
             ? { why: `Few ticks took over ${mode.thresholdMs} ms. Record for longer:`, command: profilerCommand(model.metadata, 1800, [`--only-ticks-over ${Math.round(mode.thresholdMs)}`]) }
-            : again(isGameClient(model)
+            : again(verdict.proxy ? 'Record for at least 10 minutes while many players are on:' : isGameClient(model)
                 ? 'Record for at least 10 minutes while the game runs badly:'
                 : 'Record for at least 10 minutes while players are on and it lags:'),
     };
@@ -185,6 +200,25 @@ function forkName(model: Model, bukkit: boolean): string | null {
     const platform = model.metadata.platform_metadata;
     const name = platform?.brand || platform?.name;
     return bukkit && name && !COMMON_SERVERS.test(name) ? name : null;
+}
+
+/** The threads a verdict on a proxy blames, or null. */
+function blamedThreads({ proxy }: Verdict): ThreadRole | null {
+    switch (proxy?.cause) {
+        case 'blocked-network-thread':
+        case 'full-network-thread':
+        case 'plugin-on-network':
+            return 'network';
+        case 'slow-handler':
+            return 'plugin';
+        default:
+            return null;
+    }
+}
+
+/** From how many ms the waits of plugins on these threads of a proxy matter, or null where they hold up nobody. */
+function holdUpOf(role: ThreadRole, load: ProxyLoad): number | null {
+    return role === 'network' ? load.loopMs * BLOCKED_SHARE : role === 'plugin' ? load.handlerMs * SLOW_HANDLER_SHARE : null;
 }
 
 function groupTitle(measure: Measure, group: ThreadGroup, verdict: Verdict, included: boolean): string {
@@ -215,10 +249,12 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     const measure: Measure = model.mode === 'ALLOCATION' ? 'allocation' : model.mode === 'LOCK' ? 'lock-wait' : 'time';
     const client = isGameClient(model);
     const mods = /fabric|forge|quilt/i.test(`${metadata.platform_metadata?.name} ${metadata.platform_metadata?.brand}`);
+    const proxy = metadata.platform_metadata?.type === 'PROXY';
     const bukkit = !client && metadata.platform_metadata?.type === 'SERVER' && !mods;
     const fork = forkName(model, bukkit);
     const groups = groupThreads(model, input.threads ?? (() => true));
-    const table = createFrameTable(classifier, new Set(Object.keys(metadata.sources ?? {}).map((name) => name.toLowerCase())), fork !== null);
+    const table = createFrameTable(classifier, new Set(Object.keys(metadata.sources ?? {}).map((name) => name.toLowerCase())),
+        { fork: fork !== null, ...(proxy ? { placeOf: proxyPlace } : {}) });
     const durationMs = profileDurationMs(model);
     // execution reports count the interval in microseconds, allocation reports in bytes
     const interval = (metadata.interval ?? 0) / (measure === 'time' ? 1000 : 1);
@@ -228,40 +264,55 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
 
     const tick = groups.find((group) => group.role === 'tick') ?? null;
     const severalTickThreads = (groups.find((group) => group.role === 'tick' && !group.render)?.threadCount ?? 0) > 1;
-    const verdict = judge(model, environment, severalTickThreads);
-
     // a waiting tick thread holds up the game, but a waiting helper costs nothing: its group
-    // is judged by the processor time it uses, which is what `averageBusyThreads` states
+    // is judged by the processor time it uses, which is what `averageBusyThreads` states.
+    // On a proxy some waits hold up players
+    const waits = proxy ? holdsUp(table) : 'none';
     const forestOf = (group: ThreadGroup): Forest => buildForest(group.threads, table, {
-        runningOnly: measure === 'time' && group.role !== 'tick',
+        waits: measure !== 'time' || group.role === 'tick' ? 'all' : group.role === 'network' || group.role === 'plugin' ? waits : 'none',
         skipPacing: client,
+        skipSpark: measure === 'time' && group.role !== 'tick',
     });
     const built = groups.filter((group) => group.role !== 'jvm').map((group) => ({ group, forest: forestOf(group) }));
+    const forestFor = (role: ThreadRole): Forest | null => built.find(({ group }) => group.role === role)?.forest ?? null;
+    const load = proxy && measure === 'time' ? measureProxy(forestFor('network'), forestFor('plugin'), table) : null;
+    const verdict = judge(model, environment, severalTickThreads, load);
     // in a lock report the tick may not wait at all, and a proxy has no tick
     const busiest = [...built].sort((a, b) => b.forest.total - a.forest.total)[0] ?? null;
-    const main = built.find(({ group, forest }) => group === tick && (measure === 'time' || forest.total > 0)) ?? busiest;
+    const blamed = built.find(({ group }) => group.role === blamedThreads(verdict));
+    const main = blamed ?? built.find(({ group, forest }) => group === tick && (measure === 'time' || forest.total > 0)) ?? busiest;
     const everything = built.reduce((all, { forest }) => all + forest.total, 0);
     const samples = main && samplesPerCost > 0 ? main.forest.total * samplesPerCost : null;
-    const answerable = canAnswer(model, measure, main?.forest ?? null, samples, main?.group ?? null);
+    const answerable = canAnswer(model, measure, main?.forest ?? null, samples, main?.group ?? null, verdict);
 
     const rules = new Set(input.rules);
     // one freeze says nothing about the settings, and apart from it the server keeps up
     const keepsUp = verdict.level === 'healthy' || (verdict.level === 'spikes' && verdict.pattern?.kind === 'once');
     const settings = input.settings && !client ? {
         catalogue: input.settings.catalogue, files: openSettings(input.settings.files), target: targetOf(model), healthy: keepsUp,
+        gameRules: metadata.platform_statistics?.world?.game_rules ?? [],
     } : null;
+    const crowds = findCrowds(metadata.platform_statistics?.world);
     const players = metadata.platform_statistics?.player_count || null;
     const seconds = durationMs ? durationMs / 1000 : null;
     const platform = metadata.platform_metadata;
     // the ticks of a game client say nothing about how smoothly it draws
     const check = { metadata, seconds, onlyTickThreads: model.threads.every((thread) => threadRole(thread) === 'tick'), client, players, healthy: keepsUp && !client };
     let suspect: Suspect | null = null;
+    let slowdown: Slowdown | null = null;
+    let capacity: PlayerCapacity | null = null;
     const describe = async ({ group, forest }: (typeof built)[number], limit: number): Promise<ProblemGroup> => {
-        const { picks, unexplained, leftovers, sparkCost } = pickProblems(forest, table, limit);
+        const { picks, unexplained, leftovers, sparkCost } = pickProblems(forest, table, limit, load && holdUpOf(group.role, load));
         const share = (cost: number): number => (forest.total > 0 ? (cost / forest.total) * 100 : 0);
         const notes: string[] = [];
         if (share(sparkCost) >= 1 && !picks.some((pick) => pick.key.toLowerCase() === 'plugin:spark')) {
             notes.push(`spark's own recording is ${share(sparkCost).toFixed(1)}% and is not a problem.`);
+        }
+        if (share(forest.spark) >= 1) {
+            notes.push(`spark's own recording took ${(forest.spark / 1000).toFixed(1)} s more on these threads. It is left out, because it ends with the recording.`);
+        }
+        if (picks.some(isHoldUp) && load && holdUpOf(group.role, load) !== null) {
+            notes.push('Plugins that make players wait come first, whatever their share.');
         }
         if (forest.pacing > 0) {
             notes.push('Time spent waiting for the next frame is left out: that is spare time.');
@@ -293,11 +344,12 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
             onTick: isTick,
             addon: mods ? 'mod' : 'plugin',
             client, bukkit, fork, versions,
+            proxy: !proxy ? null : { threads: group.role === 'network' || group.role === 'plugin' ? group.role : 'other', velocity: /velocity/i.test(`${platform?.name} ${platform?.brand}`) },
             source: input.source ?? NO_SOURCE,
-            settings, check,
+            settings, check, crowds,
             regions: severalTickThreads,
             brief: {
-                threads: group.label, measure, players, seconds, client,
+                threads: group.label, measure, players, seconds, client, proxy,
                 platform: [platform?.brand || platform?.name, platform?.minecraft_version].filter(Boolean).join(' ') || null,
                 slowTicksOverMs: mode.kind === 'ticks-over' ? mode.thresholdMs : null,
             },
@@ -305,16 +357,25 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
         if (isTick && comparable && !group.render && verdict.level === 'spikes') {
             suspect ??= findSuspect(model, forest, picks, problems, verdict.pattern);
         }
+        // minutes mix all regions when several threads tick, and a game client has no use for them
+        const { idealMs } = verdict.numbers;
+        if (isTick && group.threadCount === 1 && !client && idealMs !== null) {
+            capacity = estimateCapacity(model, idealMs);
+            slowdown = findSlowdown({
+                model, idealMs, longTicks: verdict.level === 'spikes',
+                costs: comparable && !mismatch && samplesPerCost > 0 ? { forest, picks, problems, samplesPerCost } : null,
+            });
+        }
         const found: ProblemGroup = {
             id: group.render ? 'render' : group.role,
             role: group.role,
             label: group.label,
-            title: groupTitle(measure, group, verdict, isTick && group === main?.group),
+            title: groupTitle(measure, group, verdict, (isTick || proxy) && group === main?.group),
             threadCount: group.threadCount,
             total: forest.total,
             slowTicksOverMs: mode.kind === 'ticks-over' ? mode.thresholdMs : null,
             samples: samplesPerCost > 0 ? Math.round(forest.total * samplesPerCost) : null,
-            averageBusyThreads: measure === 'time' && durationMs ? forest.total / durationMs : null,
+            averageBusyThreads: measure === 'time' && durationMs ? (isTick ? forest.total : forest.working) / durationMs : null,
             problems,
             unexplained: { percent: share(unexplained), largest: leftovers.map(({ name, cost }) => ({ name, percent: share(cost) })) },
             notes,
@@ -333,18 +394,16 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     const mainGroup = answerable.ok && main ? await describe(main, MAIN_ROWS) : null;
     const others: ProblemGroup[] = [];
     for (const entry of answerable.ok ? heavy : []) {
-        const described = await describe(entry, OTHER_ROWS);
-        // spark keeps its own thread busy while it records, which ends with the recording
-        const spark = described.problems.find((problem) => problem.id.toLowerCase() === 'plugin:spark');
-        if (!spark || spark.cost.percent < 50) {
-            others.push(described);
-        }
+        others.push(await describe(entry, OTHER_ROWS));
     }
 
     const limits: string[] = [];
     const mode = aggregationMode(metadata);
     if (mode.kind === 'ticks-over') {
         limits.push(`Only ticks over ${mode.thresholdMs} ms were recorded (${mode.includedTicks} of them), so the shares describe those slow ticks and not normal running.`);
+    }
+    if (proxy) {
+        limits.push('Advice for proxies is less certain than for game servers. It was checked on proxies under test load, not on a busy one with real players.');
     }
     if (measure === 'allocation') {
         limits.push('This report counts memory, not time. A large share here says nothing about how long the code takes.');
@@ -356,7 +415,7 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     if (groups.length > 0 && groups.every((group) => group.role === 'tick') && measure === 'time') {
         limits.push('Only the tick was recorded or selected, so other threads are not judged. Add --thread * to the command to include them.');
     }
-    return { measure, verdict, suspect, answerable, main: mainGroup, others, machine: findMachineCauses(model, environment, verdict), limits };
+    return { measure, verdict, suspect, slowdown, capacity, crowds, answerable, main: mainGroup, others, machine: findMachineCauses(model, environment, verdict), limits };
 }
 
 /** The problem a person or an agent asks for: by its number in the main list, its id, or `group/id`. */

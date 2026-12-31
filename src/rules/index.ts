@@ -11,7 +11,7 @@ import type { Model } from '../core/format/types.ts';
 const FOLDER = new URL('../../rules/', import.meta.url);
 
 /** The built-in packs and their files, in order: a later pack replaces a rule of an earlier one. */
-export const PACKS: Record<string, URL> = Object.fromEntries(['jvm', 'kotlin', 'groovy', 'paper', 'folia'].map((name) => [name, new URL(`${name}.yaml`, FOLDER)]));
+export const PACKS: Record<string, URL> = Object.fromEntries(['jvm', 'kotlin', 'groovy', 'paper', 'folia', 'velocity', 'bungeecord'].map((name) => [name, new URL(`${name}.yaml`, FOLDER)]));
 
 const loaded = new Map<string, RulePack>();
 

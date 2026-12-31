@@ -17,7 +17,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { Diagnosis, Explanation, PathsAnswer, ReportResult } from '../src/core/result/index.ts';
 import { createReports } from '../src/mcp/reports.ts';
 import { ask, connect } from './support/agent.ts';
-import { madeUpReport, PARK, SHOP, TICK, ZOMBIE, type MadeUp, type Stack } from './support/madeup.ts';
+import { madeUpHealth, madeUpReport, madeUpWorld, PARK, SHOP, TICK, ZOMBIE, type MadeUp, type Stack } from './support/madeup.ts';
 import { encode } from './support/raw.ts';
 
 const CLI = fileURLToPath(new URL('../src/cli/cli.ts', import.meta.url));
@@ -122,6 +122,37 @@ test('a heap summary lists its largest types and has no problems to explain', as
     assert.match(explained.text, /heap summary/);
 });
 
+test('a health report is judged, and has nothing to explain', async () => {
+    const report = join(folder, 'health');
+    const world = madeUpWorld({ farms: [[10, -3, { 'minecraft:cow': 90, ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`example:kind_${i}`, 1])) }]] });
+    await writeFile(report, encode('spark.HealthData', madeUpHealth({ tps: 14, medianMs: 70, p95Ms: 90, minutes: 3, players: 30, world, files: { 'bukkit.yml': { 'spawn-limits': { monsters: 280 } } } })));
+    const { text, structured } = await ask<Diagnosis>(client, 'diagnose', { report });
+    assert.equal(structured.report.kind, 'health');
+    assert.equal(structured.verdict!.level, 'overloaded');
+    assert.deepEqual(structured.groups, []);
+    assert.deepEqual(structured.entities!.places.map((place) => [place.world, place.x, place.z, place.entities]), [['farms', 168, -40, 110]]);
+    assert.match(text, /cannot say which code, plugin or mod is slow/);
+    assert.match(text, /profiler start --timeout 600/);
+    assert.match(text, /x 168, z -40 in `farms`: 110 entities in one chunk.*and 18 more types/, 'the count is of all types, not of those in the answer');
+    assert.match(text, /30 players/);
+    assert.match(text, /Worth checking, not proven[^]*`spawn-limits\.monsters` is 280 in bukkit\.yml/);
+    for (const tool of ['explain_problem', 'call_paths']) {
+        const refused = await ask(client, tool, { report, problem: 'tick/plugin:Shop' });
+        assert.ok(refused.failed);
+        assert.match(refused.text, /health report.*does not record any code.*profiler start/);
+    }
+});
+
+test('the places of a problem are in its task and in the structured answer', async () => {
+    const world = madeUpWorld({ farms: [[2, 2, { 'minecraft:zombie': 120 }], [3, 2, { 'minecraft:zombie': 60 }]] });
+    const report = await fileOf('places', { tps: 14, medianMs: 70, stacks: [[ZOMBIE, 60_000], [SHOP, 20_000]], world });
+    const { structured, text } = await ask<Explanation>(client, 'explain_problem', { report, problem: 'tick/entities:Zombie' });
+    const { status, places } = structured.problem.places!;
+    assert.deepEqual([status, places.map(({ world: name, x, z, chunks, entities }) => [name, x, z, chunks, entities])], ['found', [['farms', 40, 40, 2, 180]]]);
+    assert.match(text, /WHERE TO LOOK[^]*x 40, z 40 in `farms`: 180 entities in 2 chunks side by side/);
+    assert.match(text, /from the one moment the report was made/);
+});
+
 test('the answers are short', async () => {
     // more kinds of work than any one screen can list
     const stacks = Array.from({ length: 40 }, (_, i): Stack => [[...TICK, `net.minecraft.world.level.block.entity.SomeRatherLongName${i}BlockEntity#tickEverythingInside`], 4000 - i * 10]);
@@ -139,9 +170,6 @@ test('mistakes get an answer that helps', async () => {
     assert.ok(unknown.failed);
     assert.match(unknown.text, /Known ids:\n- `tick\/plugin:Shop`/);
 
-    const health = join(folder, 'health');
-    await writeFile(health, encode('spark.HealthData', { metadata: { generated_time: 5 }, time_window_statistics: { 1: { ticks: 1200 } } }));
-    assert.match((await ask(client, 'diagnose', { report: health })).text, /health reports are not supported/);
     assert.match((await ask(client, 'diagnose', { report: join(folder, 'none') })).text, /no such file/);
     assert.match((await ask(client, 'diagnose', {})).text, /needs report/);
     assert.match((await ask(client, 'delete_world', { report })).text, /no such tool/);

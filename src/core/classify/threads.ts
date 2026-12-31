@@ -17,7 +17,7 @@ import type { CallTree, Model } from '../format/types.ts';
 import { perFrame } from '../tree/calltree.ts';
 
 /** What a thread is for. */
-export type ThreadRole = 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'other';
+export type ThreadRole = 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'helper' | 'other';
 
 // Only the methods that ARE the loop. Helpers on the same classes are called from
 // every thread, so matching a whole class would turn chunk workers into tick threads.
@@ -45,12 +45,18 @@ const TICK_FRAMES: Array<{ owner: RegExp; method: RegExp }> = [
 const TICK_THREAD_NAME =
     /^(Server thread|Render thread|Client thread|(Folia )?Region Scheduler Thread|Region Thread|TickRegionScheduler|Global Tick Thread|(Async World Thread|Paper Async World)( ?-.*| .*)?)([-# ]+(\d+|\(#?\d+\)))?$/i;
 
+// Linux keeps 15 characters of a native thread's name, so some names of the JVM end early.
 const ROLE_NAMES: Array<[ThreadRole, RegExp]> = [
-    ['network', /^((Netty|Velocity Netty)\b|(nio|epoll|kqueue|default|ioUring|multiThreadIo)EventLoopGroup\b)/i],
+    ['network', /^((Netty|Velocity Netty)\b|(nio|epoll|kqueue|default|ioUring|multiThreadIo)EventLoopGroup\b|Velocity DNS Resolver\b|HttpClient-\d+-SelectorManager$)/i],
     ['chunk', /^(Worker-(Main|Bootstrap)|IO-Worker|Chunk|Moonrise|Tuinity|C2ME|RegionFile|Paper (Common Worker|Async Chunk|Chunk|RegionFile|IO Worker)|Folia (Chunk|I\/O|IO))/i],
-    ['jvm', /^(C[12] CompilerThread|JVMCI|GC Thread|G1 |Parallel(GC| GC)|Shenandoah|[ZX](Driver|Worker|Stat|Director|Uncommitter|Unmapper)|VM (Periodic Task )?Thread|Reference Handler|Finalizer|Signal Dispatcher|Common-Cleaner|Attach Listener|Service Thread|Monitor Deflation Thread|Notification Thread|Sweeper thread|StringDedup|JFR |process reaper|DestroyJavaVM|Cleaner-)/],
-    ['plugin', /^(Craft (Async )?Scheduler|Folia Async Scheduler|Velocity (Async|Scheduler|Task)|HikariPool|luckperms|pool\b.*thread|Timer\b)|[-_ ](scheduler|task executor|plugin|async)\b/i],
+    ['jvm', /^(java$|C[12] CompilerThre|JVMCI|GC Thread|G1 |Parallel(GC| GC)|Shenandoah|[ZX](Driver|Worker|Stat|Director|Uncommitter|Unmapper)|VM (Periodic Task )?Thread|VM Periodic Tas$|Reference Handler|Finalizer|Signal Dispatcher|Common-Cleaner|Attach Listener|Service Thread|Monitor Deflati(on Thread|$)|Notification Thread|Sweeper thread|StringDedup|JFR |process reaper|DestroyJavaVM|Cleaner-)/],
+    ['plugin', /^(Craft (Async )?Scheduler|Folia Async Scheduler|Velocity (Async|Scheduler|Task)|HikariPool|luckperms|pool\b.*thread|Timer\b)|[-_ ](scheduler|task executor|pool thread|plugin|async)\b|^spark-(monitoring|java-sampler|worker|async)|^Async-profiler Timer$/i],
+    // the console and the log
+    ['helper', /^(main$|Log4j2-.*AsyncLogger)/],
 ];
+
+/** The threads spark records with. */
+export const SPARK_THREAD = /^(spark-|Async-profiler)/;
 
 /** The thread a game client draws on. It also ticks, but it is not the built-in server. */
 export const RENDER_THREAD = /^(Render|Client) thread\b/i;

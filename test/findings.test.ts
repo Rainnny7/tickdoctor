@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildClassifier } from '../src/core/classify/attribute.ts';
-import { findProblems, renderProblems, type FindingsResult, type ProblemGroup } from '../src/core/findings/index.ts';
+import { findProblems, ownCostText, renderProblems, type FindingsResult, type ProblemGroup } from '../src/core/findings/index.ts';
 import { PACKS, resolveRules } from '../src/rules/index.ts';
 import { buildIndex, sourceLookup } from '../src/source/source.ts';
 import { ENTITIES, IDLE, madeUp, PARK, problemsOf, SHOP, TICK, ZOMBIE, type Stack } from './support/madeup.ts';
@@ -107,6 +107,35 @@ test('a plugin owns the server work it asks for, and no sample is counted twice'
     assertAddsUp(result);
 });
 
+test('a plugin has its own cost beside the server work it triggers', async () => {
+    const entities = [...SHOP, 'net.minecraft.server.level.ServerLevel#getEntities'];
+    const result = await problemsOf({
+        ticks: 1000,
+        stacks: [
+            [SHOP, 1000],
+            // a library the plugin calls is its own doing, also when the JDK is in between
+            [[...SHOP, 'java.util.ArrayList#sort', 'com.google.gson.Gson#toJson'], 2000],
+            [entities, 3000],
+            [[...entities, 'java.util.ArrayList#add'], 500],
+            // the server asks the plugin back
+            [[...entities, 'com.shop.MoveListener#test'], 1500],
+            [ZOMBIE, 2000],
+        ],
+    });
+    const shop = result.main!.problems.find(({ id }) => id === 'plugin:Shop')!;
+    assert.equal(shop.cost.percent, 80);
+    assert.deepEqual(shop.ownCost, { percent: 45, msPerTick: 4.5 });
+    const text = renderProblems(result).replace(/\s+/g, ' ');
+    assert.match(text, /80\.0% Shop and the server work it triggers \(8\.0 ms per tick\)/);
+    assert.match(text, /own code 45\.0% \(4\.5 ms per tick\), with the server work it triggers 80\.0% \(8\.0 ms per tick\)/);
+    assert.match(shop.brief, /Of that, 45\.0% \(4\.50 ms per tick\) is its own: .*The rest is server work it triggers\./);
+    assert.ok(result.main!.problems.filter(({ kind }) => kind !== 'plugin').every(({ ownCost }) => ownCost === null));
+
+    const alone = (await problemsOf({ stacks: [[SHOP, 5000], [ZOMBIE, 5000]] })).main!.problems.find(({ id }) => id === 'plugin:Shop')!;
+    assert.match(alone.brief, /All of that is its own/);
+    assert.equal(ownCostText(alone.cost, alone.ownCost), null, 'one figure is enough when both are the same');
+});
+
 test('rows and the unexplained rest add up to 100%', async () => {
     const small = Array.from({ length: 30 }, (_, i): Stack => [[...TICK, `net.minecraft.world.Part${i}#work`], 200]);
     const many = Array.from({ length: 12 }, (_, i): Stack => [[...TICK, `net.minecraft.world.Large${i}#work`], 1000 + i]);
@@ -153,18 +182,6 @@ test('other threads with heavy load are listed apart from the tick', async () =>
 
     const light = await problemsOf({ threads: { ...threads, 'Tuinity Chunk System Worker #1': [[generate, 6000]] } });
     assert.equal(light.others.length, 0, 'a tenth of one processor thread is not heavy');
-});
-
-test('a proxy has no tick verdict and still gets a list', async () => {
-    const NETTY = ['java.lang.Thread#run', 'io.netty.channel.epoll.EpollIoHandler#run'];
-    const result = await problemsOf({
-        type: 'PROXY', platform: 'Velocity', ticks: 0,
-        threads: { 'Netty epoll Worker (x8)': [[[...NETTY, 'com.shop.PriceTask#run'], 40_000], [[...NETTY, 'com.velocitypowered.proxy.protocol.netty.MinecraftCompressDecoder#decode'], 10_000]] },
-    });
-    assert.equal(result.verdict.level, 'unknown');
-    assert.equal(result.verdict.numbers.tps5m, null);
-    assert.equal(rows(result.main)[0]![1], 80);
-    assert.doesNotMatch(renderProblems(result), /\b0(\.0)? (tps|ticks per second)/i);
 });
 
 test("the Java sampler's rows admit that work may be waiting", async () => {

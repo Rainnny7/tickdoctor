@@ -81,8 +81,9 @@ rate. You allocate less. Flags buy headroom; they don't remove the cost.
 
 ### Flags: G1 baseline (Aikar's flags)
 
-The standard, battle-tested young-gen-heavy G1 tune. For a server with `Xg` of
-heap; keep `-Xms` == `-Xmx` so the heap never resizes:
+A widely used G1 tune with a large young generation. It is a starting point and
+not a fix for a measured problem: record before and after, and run `--flags` on a
+report to see which flags have evidence behind them.
 
 ```
 -Xms10G -Xmx10G
@@ -99,14 +100,15 @@ heap; keep `-Xms` == `-Xmx` so the heap never resizes:
 
 Why these move the needle, in priority order:
 
-- **`G1NewSizePercent` / `G1MaxNewSizePercent` (30/40)** is the lever that
-  matters most. A larger young gen means short-lived objects die *young*, before
-  G1 promotes them and pays remembered-set and card cost. If your `native:gc` is
-  promotion-dominated and you can't cut allocation further, push these to
-  **40/50**. This is the flag change to make first.
-- **`AlwaysPreTouch`** zeroes every heap page at startup so no page fault
-  stalls mid-tick. Costs a slower boot; worth it.
-- **`Xms == Xmx`** matters because heap resizing mid-run is a full pause. Pin it.
+- **`G1NewSizePercent` / `G1MaxNewSizePercent` (30/40)** has two sides. A larger
+  young generation means fewer collections and more objects that die before they
+  are copied. It also makes each stop longer, because G1 may not shrink it to meet
+  its pause target. When stops take longer than a tick, lower `G1NewSizePercent`
+  or remove it. The default maximum is 60, so 40 is a limit and not a raise.
+- **`AlwaysPreTouch`** takes every page of the heap from the system at startup, so
+  that is not done during a tick. The server starts more slowly.
+- **`Xms == Xmx`** avoids the delay of growing the heap while players are on. It
+  only makes sense when the machine really has that memory to spare.
 - **`InitiatingHeapOccupancyPercent=15`** starts the concurrent cycle early so
   a mixed collection is never forced under pressure.
 
@@ -121,7 +123,7 @@ fix:
 # On JDK 24+ this is all you need; ZGC is generational and there is no other mode:
 -XX:+UseZGC -Xms16G -Xmx16G
 
-# On JDK 21-23 only, generational ZGC is opt-in:
+# On JDK 21 and 22, generational ZGC is opt-in (the default from 23 on):
 -XX:+UseZGC -XX:+ZGenerational -Xms16G -Xmx16G
 
 # Shenandoah (Corretto/Liberica; lower footprint than ZGC):
@@ -147,7 +149,7 @@ or warned about under a different collector.
 - Allocation profile bytes/tick on the offending method drops.
 - `-Xlog:gc*:file=gc.log:time,uptime:filecount=5,filesize=10M` → pause count and
   duration. Watch **young-gen pause frequency** track your allocation cut, and
-  **promotion volume** (`to-space`) fall when you enlarge young gen.
+  **promotion volume** (`to-space`) and pause length when you change young gen.
 
 ---
 

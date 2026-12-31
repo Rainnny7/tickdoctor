@@ -10,21 +10,26 @@ import { buildClassifier } from '../core/classify/attribute.ts';
 import { decode, type Decoded } from '../core/format/decode.ts';
 import { modelEnvironment } from '../core/runtime/environment.ts';
 import { findProblem, findProblems } from '../core/findings/index.ts';
-import { heapResult, problemIds, profileResult, safeReport, type ReportResult } from '../core/result/index.ts';
+import { judgeHealth, modelWithoutThreads, stateOf, type StateSettings } from '../core/health/index.ts';
+import type { PluginUpdate } from '../core/plugins/updates.ts';
+import { healthResult, heapResult, problemIds, profileResult, safeReport, type ReportResult } from '../core/result/index.ts';
 import { load, parseTarget } from './fetch.ts';
 import { recommendFlags } from '../core/runtime/flags.ts';
-import { splitTime } from '../core/classify/idle.ts';
 import { analyseHeap } from '../core/details/heap.ts';
 import { histogramFromHprof, isHprof } from '../hprof/hprof.ts';
+import { readOverlapGroups } from '../plugins/overlaps.ts';
+import { checkUpdates } from '../plugins/updates.ts';
 import { renderFlags } from './flags.ts';
+import { renderHealth } from './health.ts';
 import { renderAllocation, renderHeap, renderSampler, renderScan } from './report.ts';
+import { renderUpdates } from './state.ts';
 import { selectRules, targetOf, type RulePack } from '../core/rules/index.ts';
 import { configuredRuleFiles, detectPacks, PACKS, readRuleFiles, readSettings, resolveRules } from '../rules/index.ts';
 import { scanCodebase } from '../source/scan.ts';
 import { loadIndex, sourceLookup } from '../source/source.ts';
 import { detectTickThreads, describeDetection } from '../core/classify/threads.ts';
 import { buildModel } from '../core/tree/tree.ts';
-import type { Config } from '../core/format/types.ts';
+import type { Config, Model } from '../core/format/types.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -36,7 +41,7 @@ spark-reader · read a spark report from any Minecraft server or proxy
   node src/cli/cli.ts mcp       serve reports to an AI agent over MCP (stdio)
 
   <code|url|file>   a spark code (abc123def), a spark.lucko.me or bytebin URL,
-                    or a path to a downloaded profile / heap dump
+                    or a path to a downloaded profile, health report or heap dump
 
 Defaults are broad: all threads, all frames, and the full micro worklist are
 on unless you narrow them. Percentages stay over ACTIVE time (idle threads
@@ -70,9 +75,13 @@ Options:
                     evidence in the profile prints nothing.
   --explain <problem>  only the whole task for one problem, by its number in the list or
                     its id: settings, a part for the developer, how to check the fix
+  --check-updates   look for newer versions of the plugins and mods of the report. Sends
+                    their names to modrinth.com and hangar.papermc.io, and nothing else.
+                    Newer does not mean faster
   --stacks          print the full stack of each hotspot
   --json            print one documented JSON result that is safe to share: no names of
                     people, addresses, disk paths, startup arguments or server configs.
+                    It does hold world names and coordinates of crowded places.
                     See docs/result.md
   --include-private for your own eyes: adds the report's code and comment and all
                     startup arguments, and does not mask thread names
@@ -83,8 +92,8 @@ Options:
   --help
 
 Examples:
-  node src/cli/cli.ts LeBHWb63vo --tick-threads --thread 'Server thread'
-  node src/cli/cli.ts LeBHWb63vo --ours --tick-threads
+  node src/cli/cli.ts YOUR_CODE --tick-threads --thread 'Server thread'
+  node src/cli/cli.ts YOUR_CODE --ours --tick-threads
   node src/cli/cli.ts ./dump.sparkprofile --rules jvm,paper --no-micro
 `;
 
@@ -116,6 +125,13 @@ const print = (result: ReportResult): void => {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 };
 
+/** Looks for newer versions. Only for `--check-updates`, because it sends the names of the plugins away. */
+async function lookUpUpdates(model: Model): Promise<PluginUpdate[]> {
+    const { platform, minecraft } = targetOf(model);
+    process.stderr.write('· looking for newer versions: the names of the plugins and mods are sent to modrinth.com and hangar.papermc.io\n');
+    return checkUpdates(model.metadata.sources, { platform, minecraft });
+}
+
 /** Says which advice was not written by this tool. */
 function reportAdded(packs: RulePack[]): void {
     const builtIn = new Set(packs.length > 0 ? resolveRules(Object.keys(PACKS)).map(({ id }) => id) : []);
@@ -143,6 +159,7 @@ async function main(): Promise<void> {
             scan: { type: 'boolean', default: false },
             flags: { type: 'boolean', default: false },
             explain: { type: 'string' },
+            'check-updates': { type: 'boolean', default: false },
             stacks: { type: 'boolean', default: false },
             json: { type: 'boolean', default: false },
             'include-private': { type: 'boolean', default: false },
@@ -269,14 +286,43 @@ async function main(): Promise<void> {
     const settingsFiles = decoded.data.metadata?.server_configurations;
     decoded = safeReport(decoded, { includePrivate });
     const owner = includePrivate ? { code } : undefined;
+    const settings: StateSettings = { catalogue: readSettings(), files: settingsFiles, overlapGroups: readOverlapGroups() };
+    // --explain and --flags print one thing only, so nothing is sent for them
+    const updatesFor = async (model: Model): Promise<PluginUpdate[] | undefined> => (values['check-updates'] ? lookUpUpdates(model) : undefined);
+    const printFlags = (model: Model): void => {
+        const env = modelEnvironment(model);
+        if (!env) {
+            throw new Error('this report carries no runtime statistics, so there are no flags to read');
+        }
+        process.stdout.write(`${renderFlags(recommendFlags({ env }), env, includePrivate)}\n`);
+    };
 
     if (decoded.type === 'heap') {
         const classifier = buildClassifier(config);
         const report = analyseHeap(decoded.data, classifier);
+        const updates = await updatesFor(modelWithoutThreads({ metadata: decoded.data.metadata ?? {} }));
         if (values.json) {
-            print(heapResult(decoded.data, report, owner));
+            print(heapResult(decoded.data, report, { updates, private: owner }));
         } else {
-            process.stdout.write(`${renderHeap(report, classifier)}\n`);
+            process.stdout.write(`${[renderHeap(report, classifier), ...(updates ? renderUpdates(updates) : [])].join('\n')}\n`);
+        }
+        return;
+    }
+
+    if (decoded.type === 'health') {
+        if (values.explain !== undefined) {
+            throw new Error('a health report has no problems to explain, because it does not record any code. Run spark-reader without --explain to see what to record');
+        }
+        const report = judgeHealth(decoded.data, settings);
+        if (values.flags && !values.json) {
+            printFlags(report.model);
+            return;
+        }
+        const updates = await updatesFor(report.model);
+        if (values.json) {
+            print(healthResult(report, decoded.data.metadata?.generated_time, { updates, private: owner }));
+        } else {
+            process.stdout.write(`${renderHealth(report, updates)}\n`);
         }
         return;
     }
@@ -340,16 +386,7 @@ async function main(): Promise<void> {
     // before the blame walk and source indexing that the hotspot report needs. The
     // JSON holds the same advice beside everything else.
     if (values.flags && !values.json) {
-        const env = modelEnvironment(model);
-        if (!env) {
-            throw new Error('this profile carries no runtime statistics, so there are no flags to read');
-        }
-        const time = splitTime(model);
-        const advice = recommendFlags({
-            env,
-            gcShareOfActive: time.active > 0 ? time.gc / time.active : null,
-        });
-        process.stdout.write(`${renderFlags(advice, env, includePrivate)}\n`);
+        printFlags(model);
         return;
     }
 
@@ -367,7 +404,7 @@ async function main(): Promise<void> {
         classifier,
         rules: rules.rules,
         source: lookup,
-        settings: { catalogue: readSettings(), files: settingsFiles },
+        settings,
     });
 
     if (values.explain !== undefined) {
@@ -383,6 +420,10 @@ async function main(): Promise<void> {
         return;
     }
 
+    const state = stateOf(model, findings, settings);
+    const updates = await updatesFor(model);
+    const summary = { findings, state, updates };
+
     // Allocation profiles are a different question ("what allocates", in bytes)
     // and need per-node attribution, not the execution self-time model.
     if (model.mode === 'ALLOCATION') {
@@ -390,9 +431,9 @@ async function main(): Promise<void> {
             limit: values.limit ? Number(values.limit) : 25,
         });
         if (values.json) {
-            print(profileResult({ model, findings, rules, allocation: alloc, ...(owner ? { private: owner } : {}) }));
+            print(profileResult({ model, findings, rules, state, updates, allocation: alloc, ...(owner ? { private: owner } : {}) }));
         } else {
-            process.stdout.write(`${renderAllocation(alloc, classifier, { stacks: values.stacks, findings })}\n`);
+            process.stdout.write(`${renderAllocation(alloc, classifier, { stacks: values.stacks, summary })}\n`);
         }
         return;
     }
@@ -405,12 +446,12 @@ async function main(): Promise<void> {
     });
 
     if (values.json) {
-        print(profileResult({ model, findings, rules, analysis, ...(owner ? { private: owner } : {}) }));
+        print(profileResult({ model, findings, rules, state, updates, analysis, ...(owner ? { private: owner } : {}) }));
         return;
     }
 
     process.stdout.write(
-        `${renderSampler(analysis, classifier, { stacks: values.stacks, micro, scope, autoScoped, findings })}\n`,
+        `${renderSampler(analysis, classifier, { stacks: values.stacks, micro, scope, autoScoped, summary })}\n`,
     );
 }
 

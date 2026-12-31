@@ -8,6 +8,8 @@
  * @author Braydon (Rainnny)
  */
 import type { Rule } from '../../rules/index.ts';
+import { proxySteps } from '../proxy/texts.ts';
+import type { ProxyThreads } from '../proxy/types.ts';
 import type { DeveloperTask, Evidence, Measure, Problem, ProblemKind, ProblemOwner } from '../types.ts';
 
 /** What a developer's part is written from. */
@@ -22,6 +24,8 @@ export interface DeveloperSubject {
     measure: Measure;
     rule: Rule | null;
     bukkit: boolean;
+    /** For a proxy: which of its threads these are, and whether it is Velocity. */
+    proxy: { threads: ProxyThreads; velocity: boolean } | null;
     /** Whether several threads tick at once, each for a part of the world. */
     regions: boolean;
     /** Whether the thread that waits is one that ticks. */
@@ -31,7 +35,11 @@ export interface DeveloperSubject {
 /** Rules are written as steps with numbers. */
 export const stepsOf = (text: string): string[] => text.split('\n').map((line) => line.replace(/^\s*\d+\.\s*/, '').trim()).filter(Boolean);
 
-function changesFor({ kind, measure, bukkit, evidence, onTick }: DeveloperSubject): string[] {
+function changesFor({ kind, owner, measure, bukkit, proxy, evidence, onTick }: DeveloperSubject): string[] {
+    const special = proxy && proxySteps({ kind, owner, ...proxy });
+    if (special) {
+        return special;
+    }
     const off = onTick ? 'off the tick' : 'where nothing has to wait for it';
     switch (kind) {
         case 'chunk':
@@ -58,13 +66,13 @@ function changesFor({ kind, measure, bukkit, evidence, onTick }: DeveloperSubjec
         default:
             return measure === 'allocation'
                 ? ['Look for objects that are made again on each call, such as copies of lists, text and items, and reuse or skip them.']
-                : ['Find out how often it runs. Work that runs every tick can often run less often, or only when something changed.',
+                : [`Find out how often it runs. Work that runs ${proxy ? 'for every packet or event' : 'every tick'} can often run less often, or only when something changed.`,
                     'Look for the same answer being worked out again on each run, and remember it.',
-                    'Look for loops over all players, entities or blocks, and go through only those that matter.'];
+                    `Look for loops over all players${proxy ? ' or servers' : ', entities or blocks'}, and go through only those that matter.`];
     }
 }
 
-function keepsFor({ kind, measure, bukkit, regions, owner, onTick }: DeveloperSubject): string[] {
+function keepsFor({ kind, measure, bukkit, proxy, regions, owner, onTick }: DeveloperSubject): string[] {
     const home = regions ? 'the thread of the region it belongs to' : 'the tick thread';
     switch (kind) {
         case 'chunk':
@@ -81,7 +89,7 @@ function keepsFor({ kind, measure, bukkit, regions, owner, onTick }: DeveloperSu
             return ['What the lock protects must still be changed by one thread at a time.'];
         default:
             return [
-                owner.type === 'server' ? 'The game must play the same: farms, redstone and plugins depend on the order in which things happen.' : 'What players see and get must stay the same.',
+                owner.type === 'server' && !proxy ? 'The game must play the same: farms, redstone and plugins depend on the order in which things happen.' : 'What players see and get must stay the same.',
                 measure === 'allocation' ? 'A reused object must not be kept by someone else or shared between threads.' : 'A remembered answer goes stale. Decide what makes it wrong, and forget it then.',
             ];
     }

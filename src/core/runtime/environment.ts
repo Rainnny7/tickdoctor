@@ -38,12 +38,12 @@ export interface GcStats {
     everyMs: number | null;
     /**
      * Mean pause in ms from PlatformStatistics, which spark maintains
-     * separately. Its collection COUNT disagrees with the MXBean count by
-     * orders of magnitude on real profiles, so only the mean is taken from it,
-     * and only when it differs enough from the lifetime mean to be worth
-     * showing. Null otherwise.
+     * separately and counts from the start of the recording. Taken only when it
+     * differs enough from the lifetime mean to be worth showing. Null otherwise.
      */
     recentAvgTimeMs: number | null;
+    /** Collections while the profile was recorded, or null when spark did not count them (it does so only with its async engine). */
+    recentTotal: number | null;
 }
 
 export interface EnvFinding {
@@ -66,6 +66,8 @@ export interface Environment {
     os: { name: string; arch: string } | null;
     cpu: { threads: number; model: string; process: number | null; system: number | null } | null;
     physical: { used: number; total: number } | null;
+    /** Memory moved to disk. Windows counts its memory itself in here. */
+    swapUsed: number | null;
     heap: { used: number; committed: number; max: number | null } | null;
     tps: { last1m: number; last5m: number | null; last15m: number | null; target: number | null } | null;
     /** Tick times over the last 5 minutes, or the last 1 when spark sent no more. */
@@ -128,7 +130,12 @@ const OLD = /old|major|marksweep|global|tenured/i;
 const CONCURRENT = /^(ZGC|Shenandoah)(?!.*Pauses)|ConcurrentMarkSweep|GPGC/;
 
 /** Mean pause at which a full collection is worth reporting: several ticks lost at once. */
-const LONG_OLD_PAUSE_MS = 200;
+const LONG_FULL_MS = 200;
+/** One full collection is common while a server starts. It has to be this long to matter alone. */
+const LONE_FULL_MS = 1000;
+/** A shorter one matters when it uses up a whole tick, and keeps coming at least this often. */
+const REPEATED_FULL_MS = 50;
+const REPEATED_EVERY_MS = 10 * 60_000;
 
 const COLLECTORS: Array<[Collector, RegExp, string]> = [
     ['g1', /^G1 /, 'UseG1GC'],
@@ -150,6 +157,24 @@ function detectCollector(names: string[], flags: Record<string, string>): Collec
 export function pauseCollector(gc: GcStats[]): GcStats | null {
     const pauses = gc.filter((stats) => stats.kind === 'pause');
     return pauses.find((stats) => stats.generation === 'young') ?? pauses[0] ?? null;
+}
+
+/** The mean of the recording where it differs from that of the whole run, else that of the whole run. */
+export const latestPauseMs = (stats: GcStats): number => stats.recentAvgTimeMs ?? stats.avgTimeMs;
+
+/**
+ * Whether full collections are long or frequent enough to be felt. Collectors
+ * that run beside the server never count: "ConcurrentMarkSweep" mixes its rare
+ * full stops into the time of its ordinary cycles, so they cannot be told apart
+ * (https://github.com/openjdk/jdk8u/blob/master/hotspot/src/share/vm/gc_implementation/concurrentMarkSweep/concurrentMarkSweepGeneration.cpp).
+ */
+export function isCostlyFullCollection(stats: GcStats): boolean {
+    if (stats.kind !== 'pause' || stats.generation !== 'old') {
+        return false;
+    }
+    const latest = latestPauseMs(stats);
+    const repeated = stats.total > 2 && stats.everyMs !== null && stats.everyMs <= REPEATED_EVERY_MS;
+    return latest >= LONE_FULL_MS || (latest >= LONG_FULL_MS && stats.total > 1) || (latest >= REPEATED_FULL_MS && repeated);
 }
 
 function gcStats(lifetime: Record<string, GcInfo>, recent: Record<string, GcInfo>, uptimeMs: number | null): GcStats[] {
@@ -185,6 +210,7 @@ function gcStats(lifetime: Record<string, GcInfo>, recent: Record<string, GcInfo
             avgTimeMs,
             everyMs,
             recentAvgTimeMs: worthShowing ? recentAvg : null,
+            recentTotal: recent[name] ? (number(recent[name].total) ?? 0) : null,
         });
     }
     return out.sort((a, b) => b.total - a.total);
@@ -261,6 +287,7 @@ export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput
         physical: ss?.memory?.physical?.total
             ? { used: ss.memory.physical.used ?? 0, total: ss.memory.physical.total }
             : null,
+        swapUsed: number(ss?.memory?.swap?.used),
         heap: heapUsage?.committed
             ? { used: heapUsage.used ?? 0, committed: heapUsage.committed, max: number(heapUsage.max) }
             : null,
@@ -292,10 +319,9 @@ export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput
 
 function derive(env: Environment, input: EnvironmentInput): EnvFinding[] {
     const out: EnvFinding[] = [];
-    const { mspt, flags } = env;
+    const { mspt } = env;
     const young = pauseCollector(env.gc);
-    const pause = young ? (young.recentAvgTimeMs ?? young.avgTimeMs) : 0;
-    const heapBytes = flags['Xmx'] ? parseSize(flags['Xmx']) : (env.heap?.max ?? null);
+    const pause = young && young.recentTotal !== 0 ? latestPauseMs(young) : 0;
 
     // The headline. A stop-the-world pause is nobody's stack, so a profile can
     // look clean and still stutter. Three gates, all needed: the worst tick has
@@ -307,76 +333,31 @@ function derive(env: Environment, input: EnvironmentInput): EnvFinding[] {
         out.push({
             id: 'gc-pause-dominates-mspt',
             level: 'high',
-            title: 'Tick spikes are GC pauses, not tick work',
+            title: 'Tick spikes fit garbage collection pauses, not tick work',
             detail:
                 `${young!.name} averages ${pause.toFixed(0)}ms while p95 tick time is ` +
                 `${mspt.p95.toFixed(1)}ms against a worst tick of ${mspt.max.toFixed(0)}ms. ` +
-                `The tick is inside budget almost all the time, so the outliers are ` +
-                `stop-the-world pauses. Cutting tick work will not move them; cutting ` +
-                `allocation rate and pause length will. See REMEDIATION.md#gc.`,
+                `Most ticks are far shorter than that, and one pause can fill most of the ` +
+                `worst one. If so, cutting tick work will not move it; allocating less and ` +
+                `shorter pauses will. The report does not say when each pause happened.`,
         });
     }
 
     // A full collection is rare enough to vanish from tick percentiles and long
     // enough to be felt by everyone, so it gets its own finding.
-    const meanPause = (stats: GcStats) => Math.max(stats.avgTimeMs, stats.recentAvgTimeMs ?? 0);
-    const slowestOld = env.gc
-        .filter((stats) => stats.kind === 'pause' && stats.generation === 'old')
-        .sort((a, b) => meanPause(b) - meanPause(a))[0];
-    if (slowestOld && meanPause(slowestOld) >= LONG_OLD_PAUSE_MS) {
-        const every = slowestOld.everyMs !== null ? `, about one every ${(slowestOld.everyMs / 60_000).toFixed(1)} minutes` : '';
+    const slowestOld = env.gc.filter(isCostlyFullCollection).sort((a, b) => latestPauseMs(b) - latestPauseMs(a))[0];
+    if (slowestOld) {
+        const latest = latestPauseMs(slowestOld);
+        const every = slowestOld.everyMs !== null && slowestOld.total > 1 ? `, about one every ${(slowestOld.everyMs / 60_000).toFixed(1)} minutes` : '';
         out.push({
             id: 'old-gc-long-pauses',
-            level: meanPause(slowestOld) >= 500 ? 'high' : 'note',
-            title: `Full collections freeze the server for ${(meanPause(slowestOld) / 1000).toFixed(1)}s`,
+            level: latest >= 500 ? 'high' : 'note',
+            title: `Full collections freeze the server for ${latest >= 1000 ? `${(latest / 1000).toFixed(1)}s` : `${latest.toFixed(0)}ms`}`,
             detail:
                 `${slowestOld.name} ran ${slowestOld.total} time(s)${every}, averaging ` +
-                `${meanPause(slowestOld).toFixed(0)}ms. Nothing ticks while it runs. It usually means the ` +
-                `old generation is filling up: too small a heap, a leak, or something calling System.gc().`,
+                `${latest.toFixed(0)}ms. Everything stands still while it runs. Common reasons are a heap too small for what is ` +
+                `loaded, a leak, or something calling System.gc(). The report does not say which.`,
         });
-    }
-
-    // Aikar's 30/40 young split assumes a 6-12GB heap. At 30GB it pins a 12GB
-    // young gen, and young-pause length scales with what has to be evacuated.
-    const youngPct = Number(flags['G1MaxNewSizePercent'] ?? flags['G1NewSizePercent'] ?? '');
-    const g1 = env.collector === 'g1';
-    if (g1 && heapBytes && Number.isFinite(youngPct) && youngPct > 0) {
-        const youngBytes = (heapBytes * youngPct) / 100;
-        if (youngBytes >= 6 * GIB) {
-            const target = flags['MaxGCPauseMillis'];
-            out.push({
-                id: 'young-gen-oversized',
-                level: 'note',
-                title: `Young generation is pinned at ${(youngBytes / GIB).toFixed(1)}GB`,
-                detail:
-                    `G1MaxNewSizePercent=${youngPct} of a ${(heapBytes / GIB).toFixed(0)}GB heap. Young-pause ` +
-                    `length scales with the size of the young generation, and the 30/40 split in ` +
-                    `Aikar's flags targets 6-12GB heaps.` +
-                    (pause > 0 && target ? ` Observed pause is ${pause.toFixed(0)}ms against MaxGCPauseMillis=${target}.` : '') +
-                    ` Lower G1MaxNewSizePercent, or drop both pins and let MaxGCPauseMillis size it.`,
-            });
-        }
-    }
-
-    // G1 is tuned around roughly 2048 regions. More than that adds per-region
-    // bookkeeping to every evacuation pause.
-    const regionSize = flags['G1HeapRegionSize'] ? parseSize(flags['G1HeapRegionSize']) : null;
-    if (g1 && heapBytes && regionSize && regionSize > 0) {
-        const regions = Math.round(heapBytes / regionSize);
-        if (regions > 2048) {
-            let suggested = regionSize;
-            while (heapBytes / suggested > 2048 && suggested < 32 * 1024 * 1024) suggested *= 2;
-            out.push({
-                id: 'g1-region-count',
-                level: 'note',
-                title: `${regions.toLocaleString()} G1 regions`,
-                detail:
-                    `A ${(heapBytes / GIB).toFixed(0)}GB heap at G1HeapRegionSize=${(regionSize / 1024 ** 2).toFixed(0)}M. ` +
-                    `G1 is tuned around 2048 regions and each extra one adds bookkeeping to every ` +
-                    `evacuation pause. -XX:G1HeapRegionSize=${(suggested / 1024 ** 2).toFixed(0)}M gives ` +
-                    `${Math.round(heapBytes / suggested).toLocaleString()}.`,
-            });
-        }
     }
 
     // Whether the native rules could fire at all is a property of the build, not

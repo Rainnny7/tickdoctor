@@ -271,7 +271,7 @@ export interface HeapData {
     entries?: HeapEntry[];
 }
 
-/** A `/spark health --upload` report: statistics without a profile. */
+/** A `/spark health upload` report: statistics without a profile. */
 export interface HealthData {
     metadata?: ReportMetadata & { generated_time?: number };
     time_window_statistics?: Record<string, WindowStatistics>;

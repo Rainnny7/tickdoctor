@@ -10,12 +10,14 @@
  * @author Braydon (Rainnny)
  */
 import { parseThreadLabel } from '../classify/threads.ts';
+import { plainValue, worldName } from '../findings/settings/files.ts';
 import type { Decoded } from '../format/decode.ts';
-import type { PlatformMetadata, PlatformStatistics, ReportMetadata, SamplerMetadata, SystemStatistics } from '../format/types.ts';
+import type { PlatformMetadata, PlatformStatistics, ReportMetadata, SamplerMetadata, SystemStatistics, WindowStatistics, WorldStatistics } from '../format/types.ts';
 
 const MAX_CLASS = 300;
 const MAX_METHOD = 300;
 const MAX_NAME = 100;
+const MAX_ENTITY_TYPE = 80;
 
 const TERMINAL_SEQUENCE = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]?|(?:\u001b[\]PX^_]|[\u009d\u0090\u0098\u009e\u009f])[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?|\u001b[ -/]*[0-~]?/g;
 /** Characters without a shape of their own: controls, direction marks, zero-width and filler characters, private use. */
@@ -108,16 +110,16 @@ export function maskThreadName(label: string, person: string | null = null): str
 /** The memory and collector flags the advice reads. */
 const FLAGS = new Set([
     'Xmx', 'Xms', 'Xmn', 'Xss',
-    'UseG1GC', 'UseZGC', 'UseShenandoahGC', 'UseParallelGC', 'UseConcMarkSweepGC', 'UseSerialGC', 'ZGenerational',
+    'UseG1GC', 'UseZGC', 'UseShenandoahGC', 'UseParallelGC', 'UseConcMarkSweepGC', 'UseSerialGC', 'UseParallelOldGC', 'ZGenerational',
     'G1NewSizePercent', 'G1MaxNewSizePercent', 'G1HeapRegionSize', 'G1UsePreventiveGC', 'MaxGCPauseMillis',
-    'AlwaysPreTouch', 'DisableExplicitGC', 'ParallelRefProcEnabled', 'PerfDisableSharedMem', 'HeapDumpOnOutOfMemoryError',
+    'MaxRAMPercentage', 'AlwaysPreTouch', 'DisableExplicitGC', 'ExplicitGCInvokesConcurrent', 'ParallelRefProcEnabled', 'PerfDisableSharedMem', 'HeapDumpOnOutOfMemoryError',
     'UnlockExperimentalVMOptions', 'IgnoreUnrecognizedVMOptions', 'UseBiasedLocking',
 ]);
 
-/** The startup arguments that are known flags with a plain size, number or switch. */
+/** The startup arguments that are known flags with a plain size, number, decimal or switch. */
 export function memoryFlags(startupArguments: string): string[] {
     return startupArguments.split(/\s+/).filter((argument) => {
-        const match = /^-(?:XX:(?:[+-](\w+)|(\w+)=\d{1,15}[kmgt]?)|(X(?:mx|ms|mn|ss))\d{1,15}[kmgt]?)$/i.exec(argument);
+        const match = /^-(?:XX:(?:[+-](\w+)|(\w+)=(?:\d{1,15}[kmgt]?|\d{1,3}\.\d{1,6}))|(X(?:mx|ms|mn|ss))\d{1,15}[kmgt]?)$/i.exec(argument);
         return match !== null && FLAGS.has((match[1] ?? match[2] ?? match[3])!);
     });
 }
@@ -149,11 +151,12 @@ const cleanPlatform = (from: PlatformMetadata): PlatformMetadata => ({
 });
 
 function cleanSystem(from: SystemStatistics, everything: boolean): SystemStatistics {
-    const { cpu, memory, gc, os, java, uptime } = from;
+    const { cpu, memory, gc, disk, os, java, uptime } = from;
     const startupArguments = java?.vm_args;
     return {
         ...(cpu ? { cpu: { ...cpu, model_name: cleanText(cpu.model_name ?? '') } } : {}),
         ...(memory ? { memory } : {}),
+        ...(disk ? { disk: { used: disk.used ?? 0, total: disk.total ?? 0 } } : {}),
         gc: byName(gc, ({ total = 0, avg_time = 0, avg_frequency = 0 }) => ({ total, avg_time, avg_frequency })),
         ...(os ? { os: texts(os, ['arch', 'name', 'version']) } : {}),
         ...(java ? {
@@ -166,12 +169,62 @@ function cleanSystem(from: SystemStatistics, everything: boolean): SystemStatist
     };
 }
 
+/**
+ * Entities per place, and the game rules. Descriptions of data packs and rules whose
+ * value is text are left out. A server lists thousands of chunks with the same few
+ * types, so each name is cleaned once and a list without a changed name is kept.
+ */
+function cleanWorlds({ total_entities, entity_counts, worlds = [], game_rules = [] }: WorldStatistics): WorldStatistics {
+    const names = new Map<string, string>();
+    const typeName = (name: string): string => {
+        let cleaned = names.get(name);
+        if (cleaned === undefined) {
+            cleaned = cleanIdentifier(name.replace(RANDOM_ID, '(id)'), MAX_ENTITY_TYPE, false);
+            names.set(name, cleaned);
+        }
+        return cleaned;
+    };
+    const cleanCounts = (counts: Record<string, number> = {}): Record<string, number> => {
+        if (Object.keys(counts).every((name) => typeName(name) === name)) {
+            return counts;
+        }
+        const out = Object.create(null) as Record<string, number>;
+        for (const [name, count] of Object.entries(counts)) {
+            out[typeName(name)] = (out[typeName(name)] ?? 0) + count;
+        }
+        return out;
+    };
+    return {
+        ...(total_entities !== undefined ? { total_entities } : {}),
+        entity_counts: cleanCounts(entity_counts),
+        worlds: worlds.map((world) => ({
+            name: worldName(cleanText(world.name ?? '')),
+            total_entities: world.total_entities ?? 0,
+            regions: (world.regions ?? []).map((region) => ({
+                total_entities: region.total_entities ?? 0,
+                chunks: (region.chunks ?? []).map(({ x = 0, z = 0, total_entities: total = 0, entity_counts: counts }) => ({ x, z, total_entities: total, entity_counts: cleanCounts(counts) })),
+            })),
+        })),
+        game_rules: game_rules.map(({ name = '', default_value = '', world_values = {} }) => {
+            const values = Object.create(null) as Record<string, string>;
+            for (const [world, value] of Object.entries(world_values)) {
+                values[worldName(cleanText(world))] = plainRule(value);
+            }
+            return { name: cleanIdentifier(name, MAX_ENTITY_TYPE, false), default_value: plainRule(default_value), world_values: values };
+        }),
+    };
+}
+
+/** The value of a game rule when it is a number or a switch, and otherwise nothing. */
+const plainRule = (value: string): string => (/^(?:true|false)$/.test(value) || typeof plainValue(value, 0) === 'number' ? value : '');
+
 function cleanStatistics(from: PlatformStatistics): PlatformStatistics {
-    const { memory, gc, uptime, tps, mspt, ping, player_count } = from;
+    const { memory, gc, uptime, tps, mspt, ping, player_count, world } = from;
     return {
         ...(memory ? {
             memory: {
                 ...(memory.heap ? { heap: memory.heap } : {}),
+                ...(memory.alloc_bps_last15m ? { alloc_bps_last15m: memory.alloc_bps_last15m } : {}),
                 pools: (memory.pools ?? []).map((pool) => ({ ...pool, name: cleanText(pool.name ?? '') })),
             },
         } : {}),
@@ -181,7 +234,19 @@ function cleanStatistics(from: PlatformStatistics): PlatformStatistics {
         ...(mspt ? { mspt } : {}),
         ...(ping ? { ping } : {}),
         ...(player_count !== undefined ? { player_count } : {}),
+        ...(world ? { world: cleanWorlds(world) } : {}),
     };
+}
+
+/**
+ * The figures of each minute. A proxy has no ticks and no worlds, and spark writes 0
+ * for them and for its players, so there those are left out as not measured.
+ */
+function cleanWindows(windows: Record<string, WindowStatistics>, platform: PlatformMetadata | undefined): Record<string, WindowStatistics> {
+    if (platform?.type !== 'PROXY') {
+        return windows;
+    }
+    return Object.fromEntries(Object.entries(windows).map(([id, { ticks, tps, mspt_median, mspt_max, players, entities, tile_entities, chunks, ...measured }]) => [id, measured]));
 }
 
 /** The fields every kind of report shares. */
@@ -192,7 +257,12 @@ function cleanMetadata(from: ReportMetadata, everything: boolean): ReportMetadat
         ...(statistics ? { platform_statistics: cleanStatistics(statistics) } : {}),
         ...(system ? { system_statistics: cleanSystem(system, everything) } : {}),
         sources: byName(from.sources, (source) => ({ ...texts(source, ['name', 'version']), builtin: source.builtin ?? false })),
-        ...(metrics?.memory_usage_heap ? { metrics: { memory_usage_heap: metrics.memory_usage_heap } } : {}),
+        ...(metrics ? {
+            metrics: {
+                ...(metrics.memory_usage_heap ? { memory_usage_heap: metrics.memory_usage_heap } : {}),
+                ...(metrics.memory_allocation ? { memory_allocation: metrics.memory_allocation } : {}),
+            },
+        } : {}),
     };
 }
 
@@ -250,6 +320,18 @@ export function safeReport(decoded: Decoded, { includePrivate = false }: SafeOpt
         };
     }
 
+    if (decoded.type === 'health') {
+        const { metadata, time_window_statistics } = decoded.data;
+        const { generated_time } = metadata ?? {};
+        return {
+            type: 'health',
+            data: {
+                metadata: { ...cleanMetadata(metadata ?? {}, includePrivate), ...(generated_time !== undefined ? { generated_time } : {}) },
+                ...(time_window_statistics ? { time_window_statistics: cleanWindows(time_window_statistics, metadata?.platform_metadata) } : {}),
+            },
+        };
+    }
+
     const { metadata, threads, class_sources, time_windows, time_window_statistics } = decoded.data;
     for (const names of new Set((threads ?? []).map((thread) => thread.names))) {
         for (let i = 0; i < names.classNames.length; i++) {
@@ -274,7 +356,7 @@ export function safeReport(decoded: Decoded, { includePrivate = false }: SafeOpt
             }),
             class_sources: classSources,
             ...(time_windows ? { time_windows } : {}),
-            ...(time_window_statistics ? { time_window_statistics } : {}),
+            ...(time_window_statistics ? { time_window_statistics: cleanWindows(time_window_statistics, metadata?.platform_metadata) } : {}),
         },
     };
 }

@@ -23,6 +23,11 @@ export interface FrameFacts {
     /** Plumbing nobody would name as a cost: the JDK, native code, shaded libraries, lambdas. */
     library: boolean;
     place: FramePlace;
+    /**
+     * Code of the game, the server or its loader. Nobody knows whose a class is that spark
+     * names no source for: on a fork it counts as the fork's own, elsewhere as a library.
+     */
+    server: boolean;
     /** Code of a server fork's own, which is neither Minecraft's nor Bukkit's or Paper's. */
     feature: boolean;
     /** Index into FrameTable.plugins, or -1 for server and library code. */
@@ -52,6 +57,11 @@ export interface FrameTable {
     idOf(className: string, methodName: string): number;
 }
 
+export interface FrameTableOptions {
+    fork?: boolean;
+    placeOf?: (className: string, methodName: string) => FramePlace;
+}
+
 /** Loaders report themselves and the game as mods. */
 const NOT_A_PLUGIN = /^(minecraft|java|fabricloader|fabric(-.+|_api.*)?|forge|neoforge|fml|mcp|mixinextras|quilt_?loader|quilted_fabric_api|bukkit|craftbukkit|paper|spigot|folia|velocity|bungeecord|unknown)$/i;
 
@@ -65,10 +75,16 @@ const INJECTED_NAME = /^(?:handler|redirect|modify\w*|wrap\w*|localvar|constant|
 const NEXT_HANDLER = /^io\.netty\.channel\.AbstractChannelHandlerContext#(fire|invoke)/;
 
 /** Passed-through work that a plugin can really have asked for, unlike the tick itself. */
-const TRIGGERED: ReadonlySet<ContextId | null> = new Set<ContextId | null>(['events', 'tasks', 'saving']);
+const TRIGGERED: ReadonlySet<ContextId | null> = new Set<ContextId | null>(['events', 'tasks', 'saving', 'proxy-events', 'proxy-packets']);
 
 /** The game, and the layers every Bukkit server shares. */
 const COMMON_SERVER = /^(net\.minecraft|com\.mojang|org\.bukkit|org\.spigotmc|io\.papermc|com\.destroystokyo|ca\.spottedleaf|co\.aikar|alternate\.current)\./;
+
+/** Owners from the classifier that are the game or what runs it, and no library. */
+const SERVER_OWNERS: ReadonlySet<string> = new Set(['minecraft', 'fabric', 'neoforge', 'forge', 'velocity', 'bungeecord']);
+
+/** Whether a plugin is spark, which works because it records. */
+export const isSpark = (name: string): boolean => name.toLowerCase() === 'spark';
 
 /** The class without its package, keeping the nested part. */
 export const shortClass = (className: string): string => className.slice(className.lastIndexOf('.') + 1);
@@ -85,8 +101,9 @@ export const outerClass = (className: string): string => {
 /**
  * Builds the lookup for one report. `knownMods` are the mod ids the report lists.
  * On a `fork`, server code that no other server has is marked as its own feature.
+ * A proxy has parts of its own, which `placeOf` names.
  */
-export function createFrameTable(classifier: Classifier, knownMods: ReadonlySet<string>, fork = false): FrameTable {
+export function createFrameTable(classifier: Classifier, knownMods: ReadonlySet<string>, { fork = false, placeOf = framePlace }: FrameTableOptions = {}): FrameTable {
     const frames: FrameFacts[] = [];
     const plugins: PluginRef[] = [];
     const pluginIds = new Map<string, number>();
@@ -134,12 +151,13 @@ export function createFrameTable(classifier: Classifier, knownMods: ReadonlySet<
         const named = (/^lambda\$(.+?)\$\d+$/.exec(methodName)?.[1] ?? methodName)
             .replace(/^mixinextras\$bridge\$/, '').replace(INJECTED_NAME, '').replace(/\$mixinextras\$wrapped.*$|(?<=_)\$\d+$/, '');
         const plugin = traits.native || lambda ? -1 : pluginOf(className, methodName);
-        const place = traits.native || lambda || plugin >= 0 ? null : framePlace(className, named);
+        const place = traits.native || lambda || plugin >= 0 ? null : placeOf(className, named);
         const key = `${className}#${named}`;
         const owner = plugin >= 0 ? '' : classifier.ownerOf(className, methodName);
         const library = plugin < 0 && place === null
             && (traits.native || traits.library || lambda || owner === 'jdk' || owner === 'groovy' || owner === 'netty' || owner === 'mixin'
                 || isGlue(className) || isShadedLibrary(className) || className.startsWith('org.lwjgl.'));
+        const feature = fork && plugin < 0 && !library && place === null && className.includes('.') && !COMMON_SERVER.test(className);
         return {
             id: frames.length,
             className,
@@ -148,7 +166,9 @@ export function createFrameTable(classifier: Classifier, knownMods: ReadonlySet<
             keyId: keyIdOf(key, frames.length),
             library,
             place,
-            feature: fork && plugin < 0 && !library && place === null && className.includes('.') && !COMMON_SERVER.test(className),
+            // old game versions have classes without a package
+            server: plugin < 0 && !library && (place !== null || feature || SERVER_OWNERS.has(owner) || !className.includes('.')),
+            feature,
             plugin,
             endsPlugin: (place?.type === 'pass' && !TRIGGERED.has(place.context)) || NEXT_HANDLER.test(key),
             pacing: FRAME_PACING.test(key),

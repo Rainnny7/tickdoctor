@@ -30,7 +30,7 @@ export interface ReportResult {
     report: ReportInfo;
     /** The verdict and what to fix. Null for a heap summary. */
     findings: Findings | null;
-    /** What became of the known causes that were looked for. Null for a heap summary. */
+    /** What became of the known causes that were looked for. Null for a heap summary and a health report, which hold no code to look in. */
     rules: RuleOutcomes | null;
     /** The machine, Java and the server's own measurements. */
     runtime: Runtime | null;
@@ -42,6 +42,19 @@ export interface ReportResult {
     allocation: Allocation | null;
     /** What was in memory, for a heap summary. */
     heap: Heap | null;
+    /** What only a health report is asked for. */
+    health: Health | null;
+    /** The entities on the server. Null when the report does not say where they are. */
+    entities: Entities | null;
+    /**
+     * Settings that ask for far more work than the default, for a server that has a problem. Nothing measured what they
+     * cost, so none of it is proven. Settings that a problem names are not repeated.
+     */
+    worthChecking: SettingAdvice[];
+    /** Installed plugins or mods that do the same job, which is worth a look and no proof of a cost. */
+    overlaps: Overlap[];
+    /** Newer versions of the plugins or mods. Null unless `--check-updates` asked for the lookup. */
+    updates: PluginUpdate[] | null;
     /** Only there when it was asked for. Do not share a result that has it. */
     private: Private | null;
 }
@@ -49,8 +62,8 @@ export interface ReportResult {
 /** What was recorded, and on what. */
 export interface ReportInfo {
     /** What the numbers measure. */
-    kind: 'time' | 'lock-wait' | 'allocation' | 'heap' | 'unknown';
-    /** When the recording began, or the heap summary was made. */
+    kind: 'time' | 'lock-wait' | 'allocation' | 'heap' | 'health' | 'unknown';
+    /** When the recording began, or the heap summary or health report was made. */
     startedAt: string | null;
     endedAt: string | null;
     durationMs: number | null;
@@ -87,6 +100,10 @@ export interface Findings {
     verdict: Verdict;
     /** A wait that may be behind slow ticks that keep coming. Never proven. */
     suspect: Suspect | null;
+    /** The minutes in which a normal tick took longer. Null when ticks were steady, or cannot be told by the minute. */
+    slowdown: Slowdown | null;
+    /** Null for short recordings, servers nobody was on, and where several threads tick. */
+    capacity: PlayerCapacity | null;
     answerable: Answerable;
     /** The threads that decide the tick, or the busiest ones where nothing ticks. */
     main: ProblemGroup | null;
@@ -118,7 +135,8 @@ export interface UncheckedRules {
 }
 
 export interface Verdict {
-    level: 'healthy' | 'spikes' | 'overloaded' | 'unknown';
+    /** 'problem' is for a proxy, which has no ticks that could be slow. */
+    level: 'healthy' | 'problem' | 'spikes' | 'overloaded' | 'unknown';
     headline: Prose;
     /** The comparisons that led to the level. */
     reasons: Prose[];
@@ -126,17 +144,45 @@ export interface Verdict {
     /** How long ticks are spread over the recording. Null when there were none. */
     pattern: SpikePattern | null;
     capture: Capture | null;
+    /** Null for everything but the recording of a proxy. */
+    proxy: ProxyFigures | null;
+}
+
+/** What the threads of a proxy did, which its verdict rests on. */
+export interface ProxyFigures {
+    /**
+     * blocked-network-thread  a plugin waits on a thread that carries players
+     * full-network-thread     such a thread has hardly any time left
+     * plugin-on-network       a plugin works a lot on those threads
+     * slow-handler            a plugin makes single logins, pings or other events wait
+     * machine-busy            the machine has no processor time left
+     * collector               Java stops everything too long or too often to clean memory
+     * Null without a sign of a problem.
+     */
+    cause: 'blocked-network-thread' | 'full-network-thread' | 'plugin-on-network' | 'slow-handler' | 'machine-busy' | 'collector' | null;
+    /** Threads that carry the traffic of players. */
+    networkThreads: number;
+    /** Whether the report shows several of them as one, so that a single full one can hide in the average. */
+    combined: boolean;
+    /** Part of their time they worked, on average. Below 10% it is too rough to quote as exact. Null without such threads. */
+    awakePercent: number | null;
+    /** Part of their time that plugins kept them waiting. */
+    blockedPercent: number | null;
+    /** The plugin behind `cause`, and its method that cost most. */
+    plugin: ReportText | null;
+    method: ReportText | null;
 }
 
 export interface VerdictNumbers {
     tps1m: number | null;
     tps5m: number | null;
-    targetTps: number;
+    /** Null for a proxy, like all of these. */
+    targetTps: number | null;
     medianMs: number | null;
     p95Ms: number | null;
     maxMs: number | null;
     /** The time one tick may take. */
-    idealMs: number;
+    idealMs: number | null;
     /** The slowest tick in any minute of the recording. */
     worstWindowMs: number | null;
 }
@@ -165,6 +211,68 @@ export interface Suspect {
     text: Prose;
 }
 
+/** What was higher in the slow minutes than in the others, which proves no cause. */
+export interface Slowdown {
+    /** 'found': see `costs` and `figures`. 'nothing': nothing in the report was. 'cannot-tell': `text` says why. */
+    status: 'found' | 'nothing' | 'cannot-tell';
+    /** Minutes that could be judged, and how many of them were slow. */
+    minutes: number;
+    slowMinutes: number;
+    /** A normal tick in the slow minutes and in the others. */
+    slowMs: number;
+    calmMs: number;
+    text: Prose;
+    costs: SlowdownCost[];
+    figures: SlowdownFigure[];
+}
+
+export interface SlowdownCost {
+    /** The `id` of a problem in the main group. */
+    problem: ReportText;
+    slowMsPerTick: number;
+    calmMsPerTick: number;
+    text: Prose;
+}
+
+/** Something the server measured. */
+export interface SlowdownFigure {
+    id: 'players' | 'entities' | 'tile-entities' | 'chunks' | 'cpu-process' | 'cpu-other' | 'heap' | 'allocation';
+    name: string;
+    unit: 'count' | 'percent' | 'megabytes' | 'megabytes-per-second';
+    slow: number;
+    calm: number;
+    text: Prose;
+}
+
+/** How many players the server can hold, going by the minutes with few and with many. */
+export interface PlayerCapacity {
+    /** 'cannot-tell' leaves every estimate null, and `text` says why. */
+    status: 'estimate' | 'cannot-tell';
+    /** Minutes that were compared. */
+    minutes: number;
+    /** The fewest and the most players on in them. */
+    seen: Range;
+    msPerPlayer: Range | null;
+    /** A normal tick with nobody on. */
+    emptyMs: Range | null;
+    /** Players at which a normal tick takes all the time it may. Null when even the least is more than the recording can speak for. */
+    limit: PlayerLimit | null;
+    /** The highest player count the recording can speak for. */
+    farthest: number;
+    text: Prose;
+}
+
+export interface Range {
+    low: number;
+    high: number;
+}
+
+export interface PlayerLimit {
+    low: number;
+    /** Null when it is more than the recording can speak for. */
+    high: number | null;
+}
+
 /** Whether the report holds enough samples to rank anything. */
 export interface Answerable {
     ok: boolean;
@@ -176,7 +284,7 @@ export interface Answerable {
 /** The costs of the threads that share one job. Shares of two groups cannot be compared. */
 export interface ProblemGroup {
     /** The same in every report. It is the first part of the ids of its problems. */
-    id: 'render' | 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'other';
+    id: 'render' | 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'helper' | 'other';
     title: Prose;
     threadCount: number;
     /** The 100% of this group: busy ms, bytes, or ms of waiting for locks. */
@@ -208,6 +316,8 @@ export interface Problem {
     kind: 'lock' | 'chunk' | 'future' | 'database' | 'network' | 'file' | 'other-wait' | 'unclear-wait' | 'plugin' | 'small-plugins' | 'server' | 'hot-method' | 'shared-method' | 'rest';
     title: Prose;
     cost: Cost;
+    /** The part of `cost` a plugin or mod uses itself, without the server work it triggers. Null for other kinds. */
+    ownCost: OwnCost | null;
     owner: Owner;
     evidence: Evidence;
     /** Where the user's own code is involved, when a config names it. */
@@ -216,8 +326,10 @@ export interface Problem {
     explanation: Prose;
     /** Safe changes first, then those that players notice. */
     advice: Advice[];
-    /** The server settings that bear on it, those to change first. No other setting of the server is in the result. */
+    /** The server settings that bear on it, those to change first. */
     settings: SettingAdvice[];
+    /** Where to look on the server. Null when the problem has nothing to do with places. */
+    places: ProblemPlaces | null;
     /** For a feature of a server fork: settings that may belong to it, going by their names only. */
     forkSettings: ForkSetting[];
     /** For whoever changes the code. Null when no single piece of code is to blame. */
@@ -243,6 +355,12 @@ export interface Cost {
     megabytes: number | null;
     megabytesPerSecond: number | null;
     megabytesPerTick: number | null;
+}
+
+export interface OwnCost {
+    /** Percent of the group's total. */
+    percent: number;
+    msPerTick: number | null;
 }
 
 /** Whose code it is. */
@@ -396,7 +514,7 @@ export interface Confidence {
 }
 
 export interface MachineCause {
-    id: 'process-stopped' | 'memory-short' | 'full-collections' | 'long-pauses' | 'frequent-pauses' | 'heap-nearly-full' | 'heap-rising' | 'cpu-busy' | 'few-cores';
+    id: 'process-stopped' | 'memory-short' | 'full-collections' | 'long-pauses' | 'frequent-pauses' | 'collector-behind' | 'heap-nearly-full' | 'heap-rising' | 'cpu-busy' | 'few-cores';
     title: Prose;
     detail: Prose;
     advice: Prose;
@@ -570,7 +688,7 @@ export interface Minute {
 export interface ThreadTime {
     /** Addresses, paths, ids and players in it are replaced by a word in parentheses. */
     name: ReportText;
-    role: 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'other';
+    role: 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'helper' | 'other';
     /** More than one for a pool that was recorded as one. */
     threadCount: number;
     activeMs: number;
@@ -647,6 +765,114 @@ export interface HeapSuspect {
     reason: string;
 }
 
+/** What a health report says beside the verdict and the machine. */
+export interface Health {
+    /** The disk the server is on. */
+    disk: Disk | null;
+    concerns: HealthConcern[];
+}
+
+export interface Disk {
+    usedBytes: number;
+    totalBytes: number;
+    usedPercent: number;
+}
+
+/** Something beside the tick that needs attention. */
+export interface HealthConcern {
+    id: 'disk-nearly-full' | 'disk-filling-up' | 'high-ping' | 'raised-ping';
+    title: string;
+    advice: string;
+}
+
+/** How many entities there were, at the one moment the report was made. */
+export interface Entities {
+    total: number;
+    /** Chunks with at least one entity. */
+    chunks: number;
+    /** From how many entities on a chunk counts as crowded on this server. */
+    crowdedFrom: number;
+    typeCount: number;
+    /** The most frequent of them. */
+    types: EntityCount[];
+    /** The most crowded places of a health report. Empty for a profile, where each problem names its own places. */
+    places: Place[];
+    /** What the counts cannot show. */
+    note: string;
+}
+
+export interface EntityCount {
+    /** With its namespace where the server gives one. */
+    type: ReportText;
+    count: number;
+}
+
+/** Places for one problem. They show where to look, and are no proof of what caused the cost. */
+export interface ProblemPlaces {
+    /** 'found': see `places`. 'spread': the entities gather nowhere. 'cannot-say': `text` says why. */
+    status: 'found' | 'spread' | 'cannot-say';
+    text: Prose;
+    places: Place[];
+}
+
+/** Neighbouring chunks with far more entities than usual. */
+export interface Place {
+    /** The name of the world, or of the region where the server reports regions. Ids in it are replaced. */
+    world: ReportText;
+    /** Block coordinates of the middle of its fullest chunk. The height is not in reports. */
+    x: number;
+    z: number;
+    chunks: number;
+    entities: number;
+    typeCount: number;
+    /** The most frequent types there. */
+    types: EntityAtPlace[];
+}
+
+export interface EntityAtPlace {
+    type: ReportText;
+    count: number;
+    /** Percent of all entities of this type. */
+    percentOfType: number;
+}
+
+/** Plugins or mods of this server that do the same job. */
+export interface Overlap {
+    id: string;
+    job: string;
+    plugins: ReportText[];
+    text: Prose;
+    /** Where the name and job of each was read from. */
+    sources: string[];
+    checked: string;
+}
+
+/** What Modrinth and Hangar have under the name of a plugin or mod. Newer does not mean faster. */
+export interface PluginUpdate {
+    name: ReportText;
+    /** The version in use. */
+    current: ReportText | null;
+    status: 'newer' | 'none newer' | 'cannot compare' | 'no suitable version' | 'several projects' | 'not found' | 'not checked';
+    /**
+     * 'sure': the project published the version in use. 'likely': a large project of that name that does not list it.
+     * 'unsure': it may be another project. Null when none was matched.
+     */
+    certainty: 'sure' | 'likely' | 'unsure' | null;
+    newest: NewestVersion | null;
+    /** Links to the matched project, or to all that fit the name. */
+    projects: string[];
+    text: Prose;
+}
+
+export interface NewestVersion {
+    /** As its author wrote it, so data like any text of the report. */
+    version: ReportText;
+    /** yyyy-mm-dd. */
+    date: string;
+    url: string;
+    site: 'Modrinth' | 'Hangar';
+}
+
 /** What `--include-private` adds. Thread names are not masked then either. */
 export interface Private {
     /** The code of the report. Everyone who has it can open the full report. */
@@ -715,25 +941,36 @@ export interface Diagnosis {
     report: DiagnosisReport;
     verdict: Verdict | null;
     suspect: Suspect | null;
+    slowdown: Slowdown | null;
+    capacity: PlayerCapacity | null;
     answerable: Answerable | null;
     machine: MachineCause[];
     /** The groups of threads, the most important one first. */
     groups: DiagnosisGroup[];
     /** The largest types, for a heap summary. */
     heapTypes: HeapType[];
+    /** What only a health report is asked for. */
+    health: Health | null;
+    entities: Entities | null;
+    /** Settings far more costly than the default that no problem names. Nothing measured what they cost. */
+    worthChecking: SettingAdvice[];
+    overlaps: Overlap[];
     /** How many known causes could not be looked for in this report. */
     uncheckedRules: number;
     limits: Prose[];
 }
 
 export interface DiagnosisReport {
-    kind: 'time' | 'lock-wait' | 'allocation' | 'heap' | 'unknown';
+    kind: 'time' | 'lock-wait' | 'allocation' | 'heap' | 'health' | 'unknown';
     durationMs: number | null;
     platform: Platform | null;
+    /** When the report was made. */
+    playerCount: number | null;
+    ping: Ping | null;
 }
 
 export interface DiagnosisGroup {
-    id: 'render' | 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'other';
+    id: 'render' | 'tick' | 'network' | 'chunk' | 'plugin' | 'jvm' | 'helper' | 'other';
     title: Prose;
     threadCount: number;
     unexplainedPercent: number;
@@ -746,6 +983,8 @@ export interface DiagnosisProblem {
     title: Prose;
     percent: number;
     msPerTick: number | null;
+    /** The part a plugin or mod uses itself. Null for other kinds. */
+    ownCost: OwnCost | null;
     owner: Owner;
     confidence: 'high' | 'medium' | 'low';
 }

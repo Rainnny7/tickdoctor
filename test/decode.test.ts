@@ -12,7 +12,6 @@ import { encode, treesOf } from './support/raw.ts';
 import { loadProtos } from './support/schema.ts';
 
 const UNREADABLE = /damaged, truncated or not a spark report/;
-const HEALTH = /health reports are not supported yet/;
 
 test('decodes without a content-type hint', async () => {
     const buf = await samplerFixture();
@@ -47,15 +46,20 @@ test('tells the old numeric spark version from the new version string', () => {
     assert.equal(decoded.data.metadata?.platform_metadata?.spark_version, '');
 });
 
-test('names a health report without a content type, with or without windows', () => {
+test('recognises a health report without a content type, with or without windows', () => {
     const metadata = { generated_time: 1_700_000_000_000, platform_metadata: { name: 'Paper' } };
     const withWindows = encode('spark.HealthData', {
         metadata,
         time_window_statistics: { 28_000_000: { ticks: 1200, tps: 20 } },
     });
-    assert.throws(() => decode(withWindows, null), HEALTH);
-    assert.throws(() => decode(encode('spark.HealthData', { metadata }), null), HEALTH);
-    assert.throws(() => decode(withWindows, 'health'), HEALTH);
+    for (const [bytes, type] of [[withWindows, null], [encode('spark.HealthData', { metadata }), null], [withWindows, 'health']] as const) {
+        const decoded = decode(bytes, type);
+        assert.equal(decoded.type, 'health');
+        assert.equal(decoded.data.metadata?.platform_metadata?.name, 'Paper');
+    }
+    const decoded = decode(withWindows, null);
+    assert.ok(decoded.type === 'health');
+    assert.equal(decoded.data.time_window_statistics?.[28_000_000]?.tps, 20);
 });
 
 test('damaged, truncated and random input all fail with the one message', async () => {
@@ -149,4 +153,13 @@ test('a report cut or changed anywhere still decodes or fails with the one messa
             attempt(changed);
         }
     }
+});
+
+test('a report with more minutes than anyone records is refused by name', () => {
+    const minutes = (count: number): Uint8Array => encode('spark.SamplerData', {
+        time_windows: Array.from({ length: count }, (_, i) => i + 1),
+        threads: [{ name: 'a', times: [1] }],
+    });
+    assert.throws(() => decode(minutes(10_001), null), /holds 10001 minutes/);
+    assert.equal(decode(minutes(10_000), null).type, 'sampler');
 });

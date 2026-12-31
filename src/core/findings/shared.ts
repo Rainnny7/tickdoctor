@@ -8,6 +8,7 @@
  *
  * @author Braydon (Rainnny)
  */
+import { highest } from './extremes.ts';
 import type { Forest } from './forest.ts';
 import type { FrameFacts, FrameTable } from './frames.ts';
 
@@ -85,7 +86,7 @@ export function findShared(forest: Forest, table: FrameTable, free: (at: number)
     let best = -1;
     let most = 0;
     for (const [key, candidate] of candidates) {
-        const spread = (shares: Iterable<number>): boolean => Math.max(...shares) < candidate.cost * NEARLY_ALL;
+        const spread = (shares: Iterable<number>): boolean => highest(shares) < candidate.cost * NEARLY_ALL;
         const passedOn = (candidate.callers.get(-1) ?? 0) >= candidate.cost * (1 - NEARLY_ALL);
         if (candidate.cost > most && !passedOn && spread(candidate.callers.values()) && spread(candidate.rows.values())) {
             best = key;

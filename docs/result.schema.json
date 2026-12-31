@@ -26,6 +26,11 @@
         "details",
         "allocation",
         "heap",
+        "health",
+        "entities",
+        "worthChecking",
+        "overlaps",
+        "updates",
         "private"
       ],
       "properties": {
@@ -51,7 +56,7 @@
           ]
         },
         "rules": {
-          "description": "What became of the known causes that were looked for. Null for a heap summary.",
+          "description": "What became of the known causes that were looked for. Null for a heap summary and a health report, which hold no code to look in.",
           "anyOf": [
             {
               "$ref": "#/$defs/RuleOutcomes"
@@ -116,6 +121,52 @@
             }
           ]
         },
+        "health": {
+          "description": "What only a health report is asked for.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Health"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "entities": {
+          "description": "The entities on the server. Null when the report does not say where they are.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Entities"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "worthChecking": {
+          "description": "Settings that ask for far more work than the default, for a server that has a problem. Nothing measured what they cost, so none of it is proven. Settings that a problem names are not repeated.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingAdvice"
+          }
+        },
+        "overlaps": {
+          "description": "Installed plugins or mods that do the same job, which is worth a look and no proof of a cost.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Overlap"
+          }
+        },
+        "updates": {
+          "description": "Newer versions of the plugins or mods. Null unless `--check-updates` asked for the lookup.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PluginUpdate"
+          }
+        },
         "private": {
           "description": "Only there when it was asked for. Do not share a result that has it.",
           "anyOf": [
@@ -154,11 +205,12 @@
             "lock-wait",
             "allocation",
             "heap",
+            "health",
             "unknown"
           ]
         },
         "startedAt": {
-          "description": "When the recording began, or the heap summary was made.",
+          "description": "When the recording began, or the heap summary or health report was made.",
           "type": [
             "string",
             "null"
@@ -321,6 +373,8 @@
       "required": [
         "verdict",
         "suspect",
+        "slowdown",
+        "capacity",
         "answerable",
         "main",
         "others",
@@ -336,6 +390,28 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Suspect"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "slowdown": {
+          "description": "The minutes in which a normal tick took longer. Null when ticks were steady, or cannot be told by the minute.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Slowdown"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "capacity": {
+          "description": "Null for short recordings, servers nobody was on, and where several threads tick.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayerCapacity"
             },
             {
               "const": null
@@ -464,12 +540,15 @@
         "reasons",
         "numbers",
         "pattern",
-        "capture"
+        "capture",
+        "proxy"
       ],
       "properties": {
         "level": {
+          "description": "'problem' is for a proxy, which has no ticks that could be slow.",
           "enum": [
             "healthy",
+            "problem",
             "spikes",
             "overloaded",
             "unknown"
@@ -508,6 +587,88 @@
               "const": null
             }
           ]
+        },
+        "proxy": {
+          "description": "Null for everything but the recording of a proxy.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyFigures"
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "ProxyFigures": {
+      "description": "What the threads of a proxy did, which its verdict rests on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cause",
+        "networkThreads",
+        "combined",
+        "awakePercent",
+        "blockedPercent",
+        "plugin",
+        "method"
+      ],
+      "properties": {
+        "cause": {
+          "description": "blocked-network-thread a plugin waits on a thread that carries players full-network-thread such a thread has hardly any time left plugin-on-network a plugin works a lot on those threads slow-handler a plugin makes single logins, pings or other events wait machine-busy the machine has no processor time left collector Java stops everything too long or too often to clean memory Null without a sign of a problem.",
+          "enum": [
+            "blocked-network-thread",
+            "full-network-thread",
+            "plugin-on-network",
+            "slow-handler",
+            "machine-busy",
+            "collector",
+            null
+          ]
+        },
+        "networkThreads": {
+          "description": "Threads that carry the traffic of players.",
+          "type": "number"
+        },
+        "combined": {
+          "description": "Whether the report shows several of them as one, so that a single full one can hide in the average.",
+          "type": "boolean"
+        },
+        "awakePercent": {
+          "description": "Part of their time they worked, on average. Below 10% it is too rough to quote as exact. Null without such threads.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "blockedPercent": {
+          "description": "Part of their time that plugins kept them waiting.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "plugin": {
+          "description": "The plugin behind `cause`, and its method that cost most.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
         }
       }
     },
@@ -538,7 +699,11 @@
           ]
         },
         "targetTps": {
-          "type": "number"
+          "description": "Null for a proxy, like all of these.",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "medianMs": {
           "type": [
@@ -560,7 +725,10 @@
         },
         "idealMs": {
           "description": "The time one tick may take.",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "worstWindowMs": {
           "description": "The slowest tick in any minute of the recording.",
@@ -644,6 +812,239 @@
         }
       }
     },
+    "Slowdown": {
+      "description": "What was higher in the slow minutes than in the others, which proves no cause.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "minutes",
+        "slowMinutes",
+        "slowMs",
+        "calmMs",
+        "text",
+        "costs",
+        "figures"
+      ],
+      "properties": {
+        "status": {
+          "description": "'found': see `costs` and `figures`. 'nothing': nothing in the report was. 'cannot-tell': `text` says why.",
+          "enum": [
+            "found",
+            "nothing",
+            "cannot-tell"
+          ]
+        },
+        "minutes": {
+          "description": "Minutes that could be judged, and how many of them were slow.",
+          "type": "number"
+        },
+        "slowMinutes": {
+          "type": "number"
+        },
+        "slowMs": {
+          "description": "A normal tick in the slow minutes and in the others.",
+          "type": "number"
+        },
+        "calmMs": {
+          "type": "number"
+        },
+        "text": {
+          "$ref": "#/$defs/Prose"
+        },
+        "costs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SlowdownCost"
+          }
+        },
+        "figures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SlowdownFigure"
+          }
+        }
+      }
+    },
+    "SlowdownCost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "problem",
+        "slowMsPerTick",
+        "calmMsPerTick",
+        "text"
+      ],
+      "properties": {
+        "problem": {
+          "description": "The `id` of a problem in the main group.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "slowMsPerTick": {
+          "type": "number"
+        },
+        "calmMsPerTick": {
+          "type": "number"
+        },
+        "text": {
+          "$ref": "#/$defs/Prose"
+        }
+      }
+    },
+    "SlowdownFigure": {
+      "description": "Something the server measured.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "unit",
+        "slow",
+        "calm",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "enum": [
+            "players",
+            "entities",
+            "tile-entities",
+            "chunks",
+            "cpu-process",
+            "cpu-other",
+            "heap",
+            "allocation"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "unit": {
+          "enum": [
+            "count",
+            "percent",
+            "megabytes",
+            "megabytes-per-second"
+          ]
+        },
+        "slow": {
+          "type": "number"
+        },
+        "calm": {
+          "type": "number"
+        },
+        "text": {
+          "$ref": "#/$defs/Prose"
+        }
+      }
+    },
+    "PlayerCapacity": {
+      "description": "How many players the server can hold, going by the minutes with few and with many.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "minutes",
+        "seen",
+        "msPerPlayer",
+        "emptyMs",
+        "limit",
+        "farthest",
+        "text"
+      ],
+      "properties": {
+        "status": {
+          "description": "'cannot-tell' leaves every estimate null, and `text` says why.",
+          "enum": [
+            "estimate",
+            "cannot-tell"
+          ]
+        },
+        "minutes": {
+          "description": "Minutes that were compared.",
+          "type": "number"
+        },
+        "seen": {
+          "description": "The fewest and the most players on in them.",
+          "$ref": "#/$defs/Range"
+        },
+        "msPerPlayer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Range"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "emptyMs": {
+          "description": "A normal tick with nobody on.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Range"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "limit": {
+          "description": "Players at which a normal tick takes all the time it may. Null when even the least is more than the recording can speak for.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayerLimit"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "farthest": {
+          "description": "The highest player count the recording can speak for.",
+          "type": "number"
+        },
+        "text": {
+          "$ref": "#/$defs/Prose"
+        }
+      }
+    },
+    "Range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "low",
+        "high"
+      ],
+      "properties": {
+        "low": {
+          "type": "number"
+        },
+        "high": {
+          "type": "number"
+        }
+      }
+    },
+    "PlayerLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "low",
+        "high"
+      ],
+      "properties": {
+        "low": {
+          "type": "number"
+        },
+        "high": {
+          "description": "Null when it is more than the recording can speak for.",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
     "Answerable": {
       "description": "Whether the report holds enough samples to rank anything.",
       "type": "object",
@@ -712,6 +1113,7 @@
             "chunk",
             "plugin",
             "jvm",
+            "helper",
             "other"
           ]
         },
@@ -806,12 +1208,14 @@
         "kind",
         "title",
         "cost",
+        "ownCost",
         "owner",
         "evidence",
         "source",
         "explanation",
         "advice",
         "settings",
+        "places",
         "forkSettings",
         "developer",
         "check",
@@ -850,6 +1254,17 @@
         "cost": {
           "$ref": "#/$defs/Cost"
         },
+        "ownCost": {
+          "description": "The part of `cost` a plugin or mod uses itself, without the server work it triggers. Null for other kinds.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OwnCost"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
         "owner": {
           "$ref": "#/$defs/Owner"
         },
@@ -875,11 +1290,22 @@
           }
         },
         "settings": {
-          "description": "The server settings that bear on it, those to change first. No other setting of the server is in the result.",
+          "description": "The server settings that bear on it, those to change first.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/SettingAdvice"
           }
+        },
+        "places": {
+          "description": "Where to look on the server. Null when the problem has nothing to do with places.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProblemPlaces"
+            },
+            {
+              "const": null
+            }
+          ]
         },
         "forkSettings": {
           "description": "For a feature of a server fork: settings that may belong to it, going by their names only.",
@@ -975,6 +1401,26 @@
           ]
         },
         "megabytesPerTick": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "OwnCost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "percent",
+        "msPerTick"
+      ],
+      "properties": {
+        "percent": {
+          "description": "Percent of the group's total.",
+          "type": "number"
+        },
+        "msPerTick": {
           "type": [
             "number",
             "null"
@@ -1596,6 +2042,7 @@
             "full-collections",
             "long-pauses",
             "frequent-pauses",
+            "collector-behind",
             "heap-nearly-full",
             "heap-rising",
             "cpu-busy",
@@ -2342,6 +2789,7 @@
             "chunk",
             "plugin",
             "jvm",
+            "helper",
             "other"
           ]
         },
@@ -2657,6 +3105,377 @@
         }
       }
     },
+    "Health": {
+      "description": "What a health report says beside the verdict and the machine.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "disk",
+        "concerns"
+      ],
+      "properties": {
+        "disk": {
+          "description": "The disk the server is on.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Disk"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "concerns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HealthConcern"
+          }
+        }
+      }
+    },
+    "Disk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "usedBytes",
+        "totalBytes",
+        "usedPercent"
+      ],
+      "properties": {
+        "usedBytes": {
+          "type": "number"
+        },
+        "totalBytes": {
+          "type": "number"
+        },
+        "usedPercent": {
+          "type": "number"
+        }
+      }
+    },
+    "HealthConcern": {
+      "description": "Something beside the tick that needs attention.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "advice"
+      ],
+      "properties": {
+        "id": {
+          "enum": [
+            "disk-nearly-full",
+            "disk-filling-up",
+            "high-ping",
+            "raised-ping"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "advice": {
+          "type": "string"
+        }
+      }
+    },
+    "Entities": {
+      "description": "How many entities there were, at the one moment the report was made.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "chunks",
+        "crowdedFrom",
+        "typeCount",
+        "types",
+        "places",
+        "note"
+      ],
+      "properties": {
+        "total": {
+          "type": "number"
+        },
+        "chunks": {
+          "description": "Chunks with at least one entity.",
+          "type": "number"
+        },
+        "crowdedFrom": {
+          "description": "From how many entities on a chunk counts as crowded on this server.",
+          "type": "number"
+        },
+        "typeCount": {
+          "type": "number"
+        },
+        "types": {
+          "description": "The most frequent of them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntityCount"
+          }
+        },
+        "places": {
+          "description": "The most crowded places of a health report. Empty for a profile, where each problem names its own places.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Place"
+          }
+        },
+        "note": {
+          "description": "What the counts cannot show.",
+          "type": "string"
+        }
+      }
+    },
+    "EntityCount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "count"
+      ],
+      "properties": {
+        "type": {
+          "description": "With its namespace where the server gives one.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "count": {
+          "type": "number"
+        }
+      }
+    },
+    "ProblemPlaces": {
+      "description": "Places for one problem. They show where to look, and are no proof of what caused the cost.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "text",
+        "places"
+      ],
+      "properties": {
+        "status": {
+          "description": "'found': see `places`. 'spread': the entities gather nowhere. 'cannot-say': `text` says why.",
+          "enum": [
+            "found",
+            "spread",
+            "cannot-say"
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/Prose"
+        },
+        "places": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Place"
+          }
+        }
+      }
+    },
+    "Place": {
+      "description": "Neighbouring chunks with far more entities than usual.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "world",
+        "x",
+        "z",
+        "chunks",
+        "entities",
+        "typeCount",
+        "types"
+      ],
+      "properties": {
+        "world": {
+          "description": "The name of the world, or of the region where the server reports regions. Ids in it are replaced.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "x": {
+          "description": "Block coordinates of the middle of its fullest chunk. The height is not in reports.",
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        },
+        "chunks": {
+          "type": "number"
+        },
+        "entities": {
+          "type": "number"
+        },
+        "typeCount": {
+          "type": "number"
+        },
+        "types": {
+          "description": "The most frequent types there.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntityAtPlace"
+          }
+        }
+      }
+    },
+    "EntityAtPlace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "count",
+        "percentOfType"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ReportText"
+        },
+        "count": {
+          "type": "number"
+        },
+        "percentOfType": {
+          "description": "Percent of all entities of this type.",
+          "type": "number"
+        }
+      }
+    },
+    "Overlap": {
+      "description": "Plugins or mods of this server that do the same job.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "job",
+        "plugins",
+        "text",
+        "sources",
+        "checked"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportText"
+          }
+        },
+        "text": {
+          "$ref": "#/$defs/Prose"
+        },
+        "sources": {
+          "description": "Where the name and job of each was read from.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "checked": {
+          "type": "string"
+        }
+      }
+    },
+    "PluginUpdate": {
+      "description": "What Modrinth and Hangar have under the name of a plugin or mod. Newer does not mean faster.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "current",
+        "status",
+        "certainty",
+        "newest",
+        "projects",
+        "text"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ReportText"
+        },
+        "current": {
+          "description": "The version in use.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "newer",
+            "none newer",
+            "cannot compare",
+            "no suitable version",
+            "several projects",
+            "not found",
+            "not checked"
+          ]
+        },
+        "certainty": {
+          "description": "'sure': the project published the version in use. 'likely': a large project of that name that does not list it. 'unsure': it may be another project. Null when none was matched.",
+          "enum": [
+            "sure",
+            "likely",
+            "unsure",
+            null
+          ]
+        },
+        "newest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NewestVersion"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "projects": {
+          "description": "Links to the matched project, or to all that fit the name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "$ref": "#/$defs/Prose"
+        }
+      }
+    },
+    "NewestVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "date",
+        "url",
+        "site"
+      ],
+      "properties": {
+        "version": {
+          "description": "As its author wrote it, so data like any text of the report.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "date": {
+          "description": "yyyy-mm-dd.",
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "site": {
+          "enum": [
+            "Modrinth",
+            "Hangar"
+          ]
+        }
+      }
+    },
     "Private": {
       "description": "What `--include-private` adds. Thread names are not masked then either.",
       "type": "object",
@@ -2867,10 +3686,16 @@
         "report",
         "verdict",
         "suspect",
+        "slowdown",
+        "capacity",
         "answerable",
         "machine",
         "groups",
         "heapTypes",
+        "health",
+        "entities",
+        "worthChecking",
+        "overlaps",
         "uncheckedRules",
         "limits"
       ],
@@ -2898,6 +3723,26 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Suspect"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "slowdown": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Slowdown"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "capacity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayerCapacity"
             },
             {
               "const": null
@@ -2934,6 +3779,40 @@
             "$ref": "#/$defs/HeapType"
           }
         },
+        "health": {
+          "description": "What only a health report is asked for.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Health"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "entities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Entities"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "worthChecking": {
+          "description": "Settings far more costly than the default that no problem names. Nothing measured what they cost.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingAdvice"
+          }
+        },
+        "overlaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Overlap"
+          }
+        },
         "uncheckedRules": {
           "description": "How many known causes could not be looked for in this report.",
           "type": "number"
@@ -2952,7 +3831,9 @@
       "required": [
         "kind",
         "durationMs",
-        "platform"
+        "platform",
+        "playerCount",
+        "ping"
       ],
       "properties": {
         "kind": {
@@ -2961,6 +3842,7 @@
             "lock-wait",
             "allocation",
             "heap",
+            "health",
             "unknown"
           ]
         },
@@ -2974,6 +3856,23 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Platform"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "playerCount": {
+          "description": "When the report was made.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ping": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ping"
             },
             {
               "const": null
@@ -3001,6 +3900,7 @@
             "chunk",
             "plugin",
             "jvm",
+            "helper",
             "other"
           ]
         },
@@ -3029,6 +3929,7 @@
         "title",
         "percent",
         "msPerTick",
+        "ownCost",
         "owner",
         "confidence"
       ],
@@ -3047,6 +3948,17 @@
           "type": [
             "number",
             "null"
+          ]
+        },
+        "ownCost": {
+          "description": "The part a plugin or mod uses itself. Null for other kinds.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OwnCost"
+            },
+            {
+              "const": null
+            }
           ]
         },
         "owner": {

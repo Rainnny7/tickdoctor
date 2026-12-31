@@ -14,11 +14,13 @@ import { analyseAllocations } from '../src/core/details/alloc.ts';
 import { analyse } from '../src/core/details/analyze.ts';
 import { analyseHeap } from '../src/core/details/heap.ts';
 import { findProblems, type FindingsInput } from '../src/core/findings/index.ts';
+import { stateOf } from '../src/core/health/index.ts';
 import { decode } from '../src/core/format/decode.ts';
 import { callPaths, heapResult, problemIds, profileResult, safeReport, type CallPaths, type ReportResult } from '../src/core/result/index.ts';
 import { selectRules, targetOf } from '../src/core/rules/index.ts';
 import { modelEnvironment } from '../src/core/runtime/environment.ts';
 import { buildModel } from '../src/core/tree/tree.ts';
+import { readOverlapGroups } from '../src/plugins/overlaps.ts';
 import { PACKS, readSettings, resolveRules } from '../src/rules/index.ts';
 import { sourceLookup } from '../src/source/source.ts';
 import { madeUpReport, PARK, SHOP, TICK, ZOMBIE, type MadeUp, type Stack } from './support/madeup.ts';
@@ -32,7 +34,7 @@ const CONFIG = { codebases: [] };
 /** From the bytes of a report to its result, the way the command line does it. */
 async function open(report: RawReport): Promise<{ result: ReportResult; pathsOf: (id: string) => Promise<CallPaths | null> }> {
     const raw = decode(encode('spark.SamplerData', report), 'sampler');
-    const settings = { catalogue: readSettings(), files: raw.data.metadata?.server_configurations };
+    const settings = { catalogue: readSettings(), files: raw.data.metadata?.server_configurations, overlapGroups: readOverlapGroups() };
     const decoded = safeReport(raw);
     assert.ok(decoded.type === 'sampler');
     const model = buildModel(decoded.data);
@@ -40,9 +42,10 @@ async function open(report: RawReport): Promise<{ result: ReportResult; pathsOf:
     const rules = selectRules(resolveRules(Object.keys(PACKS)), targetOf(model));
     const input: FindingsInput = { model, environment: modelEnvironment(model), classifier, rules: rules.rules, settings };
     const lookup = sourceLookup(CONFIG, new Map());
+    const findings = await findProblems(input);
     const result = profileResult({
-        model, rules,
-        findings: await findProblems(input),
+        model, rules, findings,
+        state: stateOf(model, findings, settings),
         ...(model.mode === 'ALLOCATION' ? { allocation: await analyseAllocations(model, lookup, classifier) } : { analysis: await analyse(model, CONFIG, lookup) }),
     });
     return {
@@ -96,6 +99,33 @@ test('the result of every kind of report follows the schema', async () => {
     const result = heapResult(heap.data, analyseHeap(heap.data, buildClassifier(CONFIG)));
     assert.ok(validate(result), JSON.stringify(validate.errors));
     assert.deepEqual([result.report.kind, result.heap!.types[0]!.bytes], ['heap', 2000]);
+});
+
+test('what was different in the slow minutes and how many players fit follow the schema, with their limits', async () => {
+    const slow = [...'......ssss........sssss......ssss..........sss....ssssss.....'].map((letter) => letter === 's');
+    const report = madeUpReport({ minutes: slow.length, stacks: [
+        [ZOMBIE, slow.map((_, i) => 9000 + (i % 7) * 200)], [SHOP, slow.map((value, i) => (value ? 26_000 : 2400) + (i % 5) * 100)],
+    ] });
+    Object.values(report.time_window_statistics!).forEach((window, i) => {
+        Object.assign(window, { mspt_median: (slow[i] ? 40 : 18) + (i % 3), players: (slow[i] ? 60 : 20) + (i % 4) });
+    });
+    const { result } = await open(report);
+    assert.ok(validate(result), JSON.stringify(validate.errors));
+    const { slowdown, capacity } = result.findings!;
+    assert.equal(slowdown!.status, 'found');
+    assert.deepEqual(slowdown!.costs.map(({ problem }) => problem), ['tick/plugin:Shop'], 'the id is the one of the problem in this result');
+    assert.match(slowdown!.text, /does not prove/);
+    assert.ok(capacity !== null && capacity.text.length > 0 && capacity.seen.high >= 60);
+});
+
+test('what spark does not measure on a proxy is left out and not given as 0', async () => {
+    const report = madeUpReport({ type: 'PROXY', platform: 'Velocity', players: 40, minutes: 2, threads: { 'Netty epoll Worker #1': [[['java.lang.Thread#run', 'com.velocitypowered.proxy.Handler#read'], 60_000]] } });
+    for (const window of Object.values(report.time_window_statistics!)) {
+        Object.assign(window, { players: 0, tps: 0, ticks: 0, mspt_median: 0, mspt_max: 0, cpu_process: 0.25 });
+    }
+    const { result } = await open(report);
+    assert.equal(result.runtime!.playerCount, 40);
+    assert.deepEqual(result.details!.minutes.map(({ players, tps, medianTickMs }) => [players, tps, medianTickMs]), [[null, null, null], [null, null, null]]);
 });
 
 test('damaged numbers become valid ones', async () => {

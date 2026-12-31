@@ -13,6 +13,11 @@
 # `world-settings.default` can be replaced by the name of one world. From Paper
 # 26.4 the same is done in the paper-world.yml file in the folder of that world.
 #
+# Game rules are not in a file. They have `the game rules` as their file and the name
+# of the rule as their path. Minecraft 1.21.11 renamed all of them. The default that
+# a report names goes before the one here. Names and defaults were read from the code
+# of the game (GameRules, 1.16.5, 1.21.6, 1.21.11 and 26.4.1).
+#
 # @author Braydon (Rainnny)
 settings:
   # ---- how far the world is sent and kept running ----
@@ -1318,4 +1323,62 @@ settings:
         path: chunks.delay-chunk-unloads-by
         default: 10s
         source: https://github.com/PaperMC/Paper/blob/ver/26.3/paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+        checked: 2026-12-30
+
+  # ---- game rules ----
+  - id: random-tick-speed
+    name: Random tick speed
+    does: "How many random blocks of each chunk section are updated per tick, for crops, leaves, ice and grass."
+    effect: "Crops, trees and other plants grow slower."
+    undo: Set the old value again with /gamerule. It works at once, without a restart.
+    places:
+      - applies: { platform: [paper, folia, spigot, fabric, forge, neoforge], minecraft: ">=1.21.11" }
+        file: the game rules
+        path: random_tick_speed
+        default: 3
+        source: https://minecraft.wiki/w/Game_rule
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia, spigot, fabric, forge, neoforge], minecraft: ">=1.8 <1.21.11" }
+        file: the game rules
+        path: randomTickSpeed
+        default: 3
+        source: https://minecraft.wiki/w/Game_rule
+        checked: 2026-12-30
+
+  - id: max-entity-cramming
+    name: Entity cramming limit
+    does: "How many mobs may stand in one spot before the game hurts them. 0 removes the limit."
+    effect: "Mobs that stand packed into one block die, which can empty dense farms."
+    undo: Set the old value again with /gamerule. It works at once, without a restart.
+    places:
+      - applies: { platform: [paper, folia, spigot, fabric, forge, neoforge], minecraft: ">=1.21.11" }
+        file: the game rules
+        path: max_entity_cramming
+        default: 24
+        source: https://minecraft.wiki/w/Game_rule
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia, spigot, fabric, forge, neoforge], minecraft: ">=1.11 <1.21.11" }
+        file: the game rules
+        path: maxEntityCramming
+        default: 24
+        source: https://minecraft.wiki/w/Game_rule
+        checked: 2026-12-30
+
+  - id: spawn-mobs
+    name: Natural mob spawning
+    does: "Whether mobs appear on their own. Spawners and eggs still work without it."
+    effect: "No new animals or monsters appear by themselves in that world."
+    undo: Set the old value again with /gamerule. It works at once, without a restart.
+    places:
+      - applies: { platform: [paper, folia, spigot, fabric, forge, neoforge], minecraft: ">=1.21.11" }
+        file: the game rules
+        path: spawn_mobs
+        default: true
+        source: https://minecraft.wiki/w/Game_rule
+        checked: 2026-12-30
+      - applies: { platform: [paper, folia, spigot, fabric, forge, neoforge], minecraft: ">=1.8 <1.21.11" }
+        file: the game rules
+        path: doMobSpawning
+        default: true
+        source: https://minecraft.wiki/w/Game_rule
         checked: 2026-12-30

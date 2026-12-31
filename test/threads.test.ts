@@ -87,6 +87,16 @@ test('gives each thread a role', async () => {
         ['helper-scheduler', 'plugin'],
         ['C2 CompilerThread0', 'jvm'],
         ['G1 Conc (x4)', 'jvm'],
+        // names as Linux cuts them
+        ['java', 'jvm'],
+        ['Monitor Deflati', 'jvm'],
+        ['Velocity DNS Resolver', 'network'],
+        ['Netty Worker IO Thread #0', 'network'],
+        ['HttpClient-1-SelectorManager', 'network'],
+        ['Shop - Task Executor #3', 'plugin'],
+        ['Shop Pool Thread #1', 'plugin'],
+        ['spark-worker-pool-1-thread (x3)', 'plugin'],
+        ['main', 'helper'],
         ['Server console handler', 'other'],
         ['All (x120)', 'other'],
     ];

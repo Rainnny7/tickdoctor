@@ -282,7 +282,10 @@ test('spinning, non-blocking sockets and memory copies are running', () => {
         read(['io.netty.channel.nio.NioEventLoop#run', 'io.netty.channel.socket.nio.NioSocketChannel#doWrite', 'sun.nio.ch.SocketChannelImpl#write', 'sun.nio.ch.SocketDispatcher#write0', 'libc.so.6#__write']),
         'running',
     );
-    assert.equal(read([...TICK, 'java.lang.System#arraycopy', 'native#/usr/lib/libc.so.6']), 'running');
+    for (const libc of ['native#/usr/lib/libc.so.6', 'native#libc.so.6']) {
+        assert.equal(read([...TICK, 'java.lang.System#arraycopy', libc]), 'running');
+        assert.equal(read([...TICK, 'com.example.shop.Price#<init>', libc]), 'running', 'room for a new object is cleared in the C library');
+    }
     assert.equal(read([...TICK, 'java.util.HashMap#getNode']), 'running');
     assert.equal(read([...TICK, 'com.example.shop.Prices#get', 'libjvm.so#ObjectMonitor::exit']), 'running', 'leaving a lock is not waiting for it');
 });

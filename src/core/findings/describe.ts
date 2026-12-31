@@ -14,10 +14,13 @@ import { stepsTo } from './steps.ts';
 import { writeBrief, type BriefContext } from './brief/brief.ts';
 import { checkFor, targetText, type CheckContext } from './brief/check.ts';
 import { developerTask } from './brief/developer.ts';
+import { placesFor, type Crowds } from './places/index.ts';
 import { adviseSettings, show, type SettingsContext } from './settings/advice.ts';
 import { settingsFor } from './settings/dials.ts';
 import { forkSettingsFor } from './settings/fork.ts';
 import type { Pick } from './pick.ts';
+import { proxyTitle } from './proxy/texts.ts';
+import type { ProxyThreads } from './proxy/types.ts';
 import type { Advice, Cost, Evidence, ForkSetting, Measure, Part, Problem, ProblemOwner, SettingAdvice } from './types.ts';
 
 /** Facts about the report that every problem of a group shares. */
@@ -37,6 +40,8 @@ export interface GroupContext {
     /** Whether this is the game itself rather than a server. */
     client: boolean;
     bukkit: boolean;
+    /** For a proxy: which of its threads these are, and whether it is Velocity. */
+    proxy: { threads: ProxyThreads; velocity: boolean } | null;
     /** Name of the server fork, or null on the common servers. */
     fork: string | null;
     versions: ReadonlyMap<string, string>;
@@ -45,6 +50,7 @@ export interface GroupContext {
     source: SourceLookup;
     /** Null when nobody handed in the settings, or this is the game itself. */
     settings: SettingsContext | null;
+    crowds: Crowds | null;
     /** Whether several threads tick at once, each for a part of the world. */
     regions: boolean;
     check: CheckContext;
@@ -68,7 +74,31 @@ function costOf(pick: Pick, context: GroupContext): Cost {
     };
 }
 
-function ownerOf(pick: Pick, { table, client }: GroupContext): ProblemOwner {
+/**
+ * What a plugin uses itself, apart from the server work it triggers.
+ *
+ * The line is drawn at each sample, by the nearest frame above it that is neither
+ * Java, native code nor a library. Is that the plugin's, the sample is its own, with
+ * everything its libraries did. Is it the server's, the plugin only asked for it: a
+ * call to `getNearbyEntities` is server work. Where the server calls the plugin back
+ * from there, the plugin's part counts as its own again. Its waits follow the same line.
+ */
+function ownCostOf(pick: Pick, { forest, table, measure, ticks }: GroupContext): Problem['ownCost'] {
+    if (pick.kind !== 'plugin') {
+        return null;
+    }
+    let own = 0;
+    for (const sample of pick.samples) {
+        let up = sample;
+        while (up >= 0 && table.frames[forest.frame[up]!]!.plugin !== pick.plugin && !table.frames[forest.frame[up]!]!.server) {
+            up = forest.parent[up]!;
+        }
+        own += up >= 0 && table.frames[forest.frame[up]!]!.plugin === pick.plugin ? forest.cost[sample]! : 0;
+    }
+    return { percent: (own / forest.total) * 100, msPerTick: measure !== 'allocation' && ticks ? own / ticks : null };
+}
+
+function ownerOf(pick: Pick, { table, client, proxy }: GroupContext): ProblemOwner {
     if (pick.plugin >= 0) {
         const plugin = table.plugins[pick.plugin]!;
         return { type: plugin.yours ? 'yours' : 'plugin', name: plugin.name };
@@ -76,7 +106,7 @@ function ownerOf(pick: Pick, { table, client }: GroupContext): ProblemOwner {
     if (pick.kind === 'small-plugins') {
         return { type: 'plugin', name: 'several' };
     }
-    return { type: 'server', name: client ? 'the game itself' : 'server software' };
+    return { type: 'server', name: client ? 'the game itself' : proxy ? 'proxy software' : 'server software' };
 }
 
 /** `EntityZombie` and `Zombie` both read "Zombie". */
@@ -88,7 +118,11 @@ const HOLDER = /^(World|WorldServer|Level|ServerLevel|LevelChunk|Chunk)$/;
 
 function titleOf(pick: Pick, owner: ProblemOwner, context: GroupContext, deepest: string | null): string {
     const { onTick, measure } = context;
-    const host = context.client ? 'game' : 'server';
+    const host = context.client ? 'game' : context.proxy ? 'proxy' : 'server';
+    const special = context.proxy && proxyTitle({ kind: pick.kind, owner, ...context.proxy });
+    if (special) {
+        return special;
+    }
     const who = owner.type === 'server' ? `The ${host}` : owner.name;
     const during = onTick ? ' during the tick' : '';
     switch (pick.kind) {
@@ -377,7 +411,7 @@ function settingStep({ status, key, file, world, now, suggested, effect, undo }:
 const ABOUT_A_PLUGIN = /\bplugin named here\b|\bin the plugin\./;
 
 /** What to do, for whoever runs the server. Changes that players feel come last. */
-function adviceOf(kind: Pick['kind'], rule: Rule | null, guide: Advice[], owner: ProblemOwner, settings: SettingAdvice[], bukkit: boolean): Advice[] {
+function adviceOf(kind: Pick['kind'], rule: Rule | null, guide: Advice[], owner: ProblemOwner, settings: SettingAdvice[], ownFiles: boolean): Advice[] {
     const from = rule && !rule.origin.builtIn ? rule.origin.name : null;
     const step = (text: string | null | undefined): Advice[] => (text ? [{ text, gameplay: null, from }] : []);
     const { owner: forOwner, developer: forDeveloper } = rule?.fixes ?? {};
@@ -389,8 +423,8 @@ function adviceOf(kind: Pick['kind'], rule: Rule | null, guide: Advice[], owner:
         : forDeveloper || forOwner ? [...step(forDeveloper), ...step(forOwner)] : guide;
 
     const felt = settings.filter(({ suggested }) => suggested !== null).map(settingStep);
-    // a rule can only speak of settings in general. Its files are those of Bukkit servers
-    if (rule?.gameplay && settings.length === 0 && (bukkit || from)) {
+    // a rule can only speak of settings in general. Its files are those of Bukkit servers and proxies
+    if (rule?.gameplay && settings.length === 0 && (ownFiles || from)) {
         const { change, effect, undo } = rule.gameplay;
         felt.push({ text: change, gameplay: { effect: fragment(effect), undo: fragment(undo) }, from });
     }
@@ -410,6 +444,7 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
             pick, owner,
             fork: context.fork,
             client: context.client,
+            proxy: context.proxy,
             addon: context.addon,
             version: context.versions.get(owner.name) ?? null,
             measure: context.measure,
@@ -428,20 +463,25 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
             code: pick.kind !== 'server' || (!pick.area && !pick.context),
             measure: context.measure,
             bukkit: context.bukkit,
+            proxy: context.proxy,
             regions: context.regions,
             onTick: context.onTick,
         });
         const check = checkFor({ kind: pick.kind, cost, samples: evidence.samples, unevenness: inspector.unevenness(pick), settings, developer }, context.check);
+        // only a time profile measures what entities cost, and a player of the game sees them
+        const placed = context.measure === 'time' && context.onTick && !context.client;
         const problem: Problem = {
             id: pick.key,
             kind: pick.kind,
             title,
             cost,
+            ownCost: ownCostOf(pick, context),
             owner,
             evidence,
+            places: placed ? placesFor({ id: pick.key, rule: rule?.id ?? null, owner, cost }, context.crowds) : null,
             source,
             explanation: rule && owner.type === 'yours' ? rule.why : guide.explanation,
-            advice: adviceOf(pick.kind, rule, guide.advice, owner, settings, context.bukkit),
+            advice: adviceOf(pick.kind, rule, guide.advice, owner, settings, context.bukkit || context.proxy !== null),
             settings,
             forkSettings: forkSettingsOf(pick, evidence, context),
             developer,

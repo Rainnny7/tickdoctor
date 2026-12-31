@@ -1,0 +1,71 @@
+# Plugins and mods that do the same job, so that running two is worth a look.
+# A name is the one in plugin.yml or the mod id, and only matches in full, ignoring case.
+# Left out: pairs made to work together, and libraries or addons of one another.
+groups:
+  - id: block-loggers
+    job: log block changes and player actions to a database
+    platforms: [paper, folia, spigot]
+    plugins:
+      - { name: CoreProtect, source: "https://github.com/PlayPro/CoreProtect" }
+      - { name: LogBlock, source: "https://github.com/LogBlock/LogBlock" }
+      - { name: prism, source: "https://github.com/prism/prism" }
+    why: Each one records the same changes and writes them to its own database.
+    action: Keep two only if you need both histories, for example while moving from one to the other.
+    checked: 2026-12-30
+
+  - id: web-maps
+    job: render the worlds into a web map
+    platforms: [paper, folia, spigot, fabric, forge, neoforge]
+    plugins:
+      - { name: dynmap, source: "https://github.com/webbukkit/dynmap" }
+      - { name: BlueMap, source: "https://github.com/BlueMap-Minecraft/BlueMap" }
+      - { name: squaremap, source: "https://github.com/jpenilla/squaremap" }
+      - { name: Pl3xMap, source: "https://github.com/granny/Pl3xMap" }
+    why: Each one reads the worlds and renders its own map tiles, which takes processor time and disk space twice.
+    action: Check whether players use both maps.
+    checked: 2026-12-30
+
+  - id: mob-stackers
+    job: merge mobs and items into stacks
+    platforms: [paper, folia, spigot]
+    plugins:
+      - { name: RoseStacker, source: "https://github.com/Rosewood-Development/RoseStacker" }
+      - { name: WildStacker, source: "https://github.com/BG-Software-LLC/WildStacker" }
+      - { name: StackMob, source: "https://github.com/Nathat23/StackMob-5" }
+      - { name: UltimateStacker, source: "https://github.com/craftaro/UltimateStacker" }
+    why: Each one watches the same mobs and items and merges them by its own rules, so they can undo or miscount each other's stacks.
+    action: Check which one handles which kind of entity, and switch that part off in the other.
+    checked: 2026-12-30
+
+  - id: entity-clearers
+    job: remove dropped items and entities on a timer or above a limit
+    platforms: [paper, folia, spigot]
+    plugins:
+      # ClearLag++ also calls itself ClearLag in its plugin.yml
+      - { name: ClearLag, source: "https://modrinth.com/plugin/clearlag-plus-plus" }
+      - { name: ClearLaggEnhanced, source: "https://modrinth.com/plugin/clearlaggenhanced" }
+    why: Each one scans the entities of every world on its own timer, with its own rules for what goes.
+    action: Put the rules you need into one of them.
+    checked: 2026-12-30
+
+  - id: anti-cheats
+    job: check what players do to catch cheating
+    platforms: [paper, folia, spigot]
+    plugins:
+      - { name: GrimAC, source: "https://github.com/GrimAnticheat/Grim" }
+      - { name: LightAntiCheat, source: "https://modrinth.com/plugin/lightanticheat" }
+      - { name: Themis, source: "https://modrinth.com/plugin/themis-anti-cheat" }
+    why: Each one checks the same movement and actions, which is work done twice, and both can correct or punish the same player.
+    action: Check which checks each one has switched on.
+    checked: 2026-12-30
+
+  - id: permission-providers
+    job: decide what every player is allowed to do
+    platforms: [paper, folia, spigot]
+    plugins:
+      - { name: LuckPerms, source: "https://luckperms.net/wiki/FAQ" }
+      - { name: PermissionsEx, source: "https://github.com/PEXPlugins/PermissionsEx" }
+      - { name: GroupManager, source: "https://github.com/ElgarL/GroupManager" }
+    why: Only one can answer permission checks, and the LuckPerms FAQ says it is not used while another permission plugin is there.
+    action: If you are moving from one to the other, finish the move.
+    checked: 2026-12-30

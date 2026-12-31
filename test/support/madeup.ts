@@ -8,7 +8,7 @@ import { buildClassifier } from '../../src/core/classify/attribute.ts';
 import { describeEnvironment } from '../../src/core/runtime/environment.ts';
 import { findProblems, type FindingsResult } from '../../src/core/findings/index.ts';
 import { PACKS, readSettings, resolveRules } from '../../src/rules/index.ts';
-import type { Model } from '../../src/core/format/types.ts';
+import type { HealthData, Model, PluginOrMod, WorldStatistics } from '../../src/core/format/types.ts';
 import type { Rule } from '../../src/core/rules/index.ts';
 import { modelOf, type RawReport, type RawThread } from './raw.ts';
 
@@ -36,6 +36,8 @@ export interface MadeUp {
     files?: Record<string, unknown>;
     threadDumper?: { type: 'ALL' | 'SPECIFIC' | 'REGEX'; patterns?: string[] };
     players?: number;
+    /** Part of the processor in use by this process and by everything, 0 to 1. */
+    cpu?: { process: number; system: number };
     engine?: 'ASYNC' | 'JAVA';
     mode?: 'EXECUTION' | 'ALLOCATION' | 'LOCK';
     interval?: number;
@@ -48,6 +50,10 @@ export interface MadeUp {
     maxMs?: number;
     /** Keep only ticks over this, and how many there were. */
     ticksOver?: { ms: number; included: number };
+    /** Entities per chunk, and game rules. */
+    world?: WorldStatistics;
+    /** Installed plugins or mods beside Shop. */
+    sources?: Record<string, PluginOrMod>;
     /** Collectors as spark reports them for the whole run of the process. */
     gc?: Record<string, { total: number; avg_time: number; avg_frequency: number }>;
     /** The same collectors while the profile was recorded. */
@@ -101,10 +107,15 @@ export function madeUpReport(options: MadeUp): RawReport {
             platform_statistics: {
                 gc: options.recentGc ?? {},
                 player_count: options.players ?? 0,
+                ...(options.world ? { world: options.world } : {}),
                 ...(proxy ? {} : { tps: { last1m: tps, last5m: tps, game_target_tps: 20 }, mspt: { last1m: spread, last5m: spread, game_max_ideal_mspt: 50 } }),
             },
-            system_statistics: { uptime: 3_600_000, gc: options.gc ?? {} },
-            sources: { shop: { name: 'Shop', version: '2.0' } },
+            system_statistics: {
+                uptime: 3_600_000,
+                gc: options.gc ?? {},
+                ...(options.cpu ? { cpu: { threads: 8, process_usage: { last1m: options.cpu.process }, system_usage: { last1m: options.cpu.system } } } : {}),
+            },
+            sources: { shop: { name: 'Shop', version: '2.0' }, ...options.sources },
         },
         class_sources: { 'com.shop.PriceTask': 'Shop', 'com.shop.MoveListener': 'Shop', 'com.tiny.One': 'TinyOne', 'com.tiny.Two': 'TinyTwo' },
         time_windows: windows,
@@ -113,6 +124,32 @@ export function madeUpReport(options: MadeUp): RawReport {
             : { ticks, tps, mspt_median: medianMs, mspt_max: maxMs, duration: 60_000 }])),
         threads: Object.entries(options.threads ?? { 'Server thread': options.stacks ?? [] }).map(([name, stacks]) => rawThread(name, stacks, minutes)),
     } as RawReport;
+}
+
+/** The same server as a health report, as spark would send it. */
+export function madeUpHealth(options: MadeUp): HealthData {
+    const { metadata, time_window_statistics } = madeUpReport(options);
+    const { platform_metadata, platform_statistics, system_statistics, server_configurations, sources } = metadata!;
+    return {
+        metadata: { platform_metadata, platform_statistics, system_statistics, server_configurations, sources, generated_time: 1_700_000_000_000 },
+        time_window_statistics,
+    } as HealthData;
+}
+
+/** A world of chunks, each as `[x, z, counts by type]` in chunk coordinates. */
+export function madeUpWorld(chunks: Record<string, Array<[x: number, z: number, counts: Record<string, number>]>>, game_rules: NonNullable<WorldStatistics['game_rules']> = []): WorldStatistics {
+    const entity_counts: Record<string, number> = {};
+    const worlds = Object.entries(chunks).map(([name, list]) => {
+        const described = list.map(([x, z, counts]) => {
+            for (const [type, count] of Object.entries(counts)) {
+                entity_counts[type] = (entity_counts[type] ?? 0) + count;
+            }
+            return { x, z, total_entities: Object.values(counts).reduce((sum, count) => sum + count, 0), entity_counts: counts };
+        });
+        const total_entities = described.reduce((sum, chunk) => sum + chunk.total_entities, 0);
+        return { name, total_entities, regions: [{ total_entities, chunks: described }] };
+    });
+    return { total_entities: worlds.reduce((sum, world) => sum + world.total_entities, 0), entity_counts, worlds, game_rules };
 }
 
 /** The profile as the rest of the program sees it. */

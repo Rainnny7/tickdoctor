@@ -12,6 +12,7 @@
  *
  * @author Braydon (Rainnny)
  */
+import { NESTED_PROXY_AREAS, PROXY_AREAS, PROXY_CONTEXTS } from './proxy/areas.ts';
 import type { Advice } from './types.ts';
 
 /** What a server owner should know about one area. Its settings are in settings/dials.ts. */
@@ -24,6 +25,7 @@ export interface AreaGuide {
 const safe = (text: string): Advice => ({ text, gameplay: null, from: null });
 
 export const AREAS = {
+    ...PROXY_AREAS,
     'mob-spawning': {
         title: 'Mob spawning',
         explanation: 'The server looks for places to spawn mobs around every player, and counts the mobs that already exist to respect the limits.',
@@ -112,10 +114,11 @@ export type AreaId = keyof typeof AREAS;
  * row over all its callers when it is large enough, the most specific one first,
  * and stays part of its callers otherwise.
  */
-export const NESTED_AREAS = ['item-comparison', 'advancements'] as const satisfies readonly AreaId[];
+export const NESTED_AREAS = ['item-comparison', 'advancements', ...NESTED_PROXY_AREAS] as const satisfies readonly AreaId[];
 
 /** What passed-through frames say about the work beneath them. */
 export const CONTEXTS = {
+    ...PROXY_CONTEXTS,
     entities: {
         title: 'Entities',
         rest: 'Entities, spread over many types',

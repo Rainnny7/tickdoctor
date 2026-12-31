@@ -7,8 +7,11 @@
 import type { AllocReport } from '../details/alloc.ts';
 import type { Analysis, Hotspot } from '../details/analyze.ts';
 import type { HeapReport, HeapRow } from '../details/heap.ts';
+import { ONE_MOMENT, type Crowds, type Place } from '../findings/places/index.ts';
 import type * as Found from '../findings/types.ts';
 import type { HeapData, Model, SamplerMetadata } from '../format/types.ts';
+import type { PluginUpdate } from '../plugins/updates.ts';
+import type { HealthReport, ServerState } from '../health/index.ts';
 import { outcomesOf, type Selection } from '../rules/index.ts';
 import { modelEnvironment, type Environment, type TickTimes as MeasuredTicks } from '../runtime/environment.ts';
 import { recommendFlags } from '../runtime/flags.ts';
@@ -21,6 +24,9 @@ const MAX_PLUGINS = 500;
 const MAX_THREADS = 50;
 const MAX_HEAP_TYPES = 200;
 const MAX_THREAD_NAMES = 5;
+const MAX_ENTITY_TYPES = 10;
+const MAX_TYPES_AT_PLACE = 5;
+const MAX_PLACES = 5;
 
 type Mark = (text: string) => Result.Prose;
 
@@ -136,8 +142,13 @@ const describeCheck = ({ command, conditions, now, clearlyBelowPercent, expected
     optional,
 });
 
+const describePlaces = (places: Place[]): Result.Place[] => places.slice(0, MAX_PLACES).map(({ world, x, z, chunks, entities, types }) => ({
+    world: reportText(world), x, z, chunks, entities, typeCount: types.length,
+    types: types.slice(0, MAX_TYPES_AT_PLACE).map(({ type, count, percentOfType }) => ({ type: reportText(type), count, percentOfType: round(percentOfType) })),
+}));
+
 function describeProblem(problem: Found.Problem, id: Result.ReportText, mark: Mark): Result.Problem {
-    const { cost, evidence } = problem;
+    const { cost, evidence, places } = problem;
     return {
         id,
         kind: problem.kind,
@@ -150,6 +161,7 @@ function describeProblem(problem: Found.Problem, id: Result.ReportText, mark: Ma
             megabytesPerSecond: roundOrNull(cost.megabytesPerSecond),
             megabytesPerTick: roundOrNull(cost.megabytesPerTick),
         },
+        ownCost: problem.ownCost && { percent: round(problem.ownCost.percent), msPerTick: roundOrNull(problem.ownCost.msPerTick) },
         owner: { type: problem.owner.type, name: reportText(problem.owner.name) },
         evidence: {
             samples: roundOrNull(evidence.samples),
@@ -168,6 +180,7 @@ function describeProblem(problem: Found.Problem, id: Result.ReportText, mark: Ma
         explanation: mark(problem.explanation),
         advice: problem.advice.map(({ text, gameplay, from }) => ({ text: mark(text), gameplay: gameplay && { effect: gameplay.effect, undo: gameplay.undo }, addedFrom: from })),
         settings: problem.settings.map((setting) => describeSetting(setting, mark)),
+        places: places ? { status: places.status, text: mark(places.text), places: describePlaces(places.places) } : null,
         forkSettings: problem.forkSettings.map(({ file, key, now }) => ({ file: reportText(file), key: reportText(key), now: now === null || typeof now === 'boolean' ? now : round(now) })),
         developer: problem.developer && describeTask(problem.developer, mark),
         check: describeCheck(problem.check, mark),
@@ -198,7 +211,37 @@ function describeGroup(group: Found.ProblemGroup, mark: Mark): Result.ProblemGro
     };
 }
 
-function describeFindings({ verdict, suspect, answerable, main, others, machine, limits }: Found.FindingsResult, mark: Mark): Result.Findings {
+const describeRange = (range: Found.Range | null): Result.Range | null => range && { low: round(range.low), high: round(range.high) };
+
+function describeSlowdown({ costs, figures, ...slowdown }: Found.Slowdown, main: Found.ProblemGroup | null, mark: Mark): Result.Slowdown {
+    const ids = main ? problemIds(main) : [];
+    return {
+        status: slowdown.status,
+        minutes: slowdown.minutes,
+        slowMinutes: slowdown.slowMinutes,
+        slowMs: round(slowdown.slowMs),
+        calmMs: round(slowdown.calmMs),
+        text: mark(slowdown.text),
+        costs: costs.flatMap(({ problem, slowMsPerTick, calmMsPerTick, text }) => {
+            const id = ids[main?.problems.findIndex((each) => each.id === problem) ?? -1];
+            return id === undefined ? [] : [{ problem: id, slowMsPerTick: round(slowMsPerTick), calmMsPerTick: round(calmMsPerTick), text: mark(text) }];
+        }),
+        figures: figures.map(({ id, name, unit, slow, calm, text }) => ({ id, name, unit, slow: round(slow), calm: round(calm), text: mark(text) })),
+    };
+}
+
+const describeCapacity = (capacity: Found.PlayerCapacity, mark: Mark): Result.PlayerCapacity => ({
+    status: capacity.status,
+    minutes: capacity.minutes,
+    seen: describeRange(capacity.seen)!,
+    msPerPlayer: describeRange(capacity.msPerPlayer),
+    emptyMs: describeRange(capacity.emptyMs),
+    limit: capacity.limit && { low: round(capacity.limit.low), high: roundOrNull(capacity.limit.high) },
+    farthest: round(capacity.farthest),
+    text: mark(capacity.text),
+});
+
+function describeFindings({ verdict, suspect, slowdown, capacity, answerable, main, others, machine, limits }: Found.FindingsResult, mark: Mark): Result.Findings {
     const { numbers, pattern } = verdict;
     const suspected = main && suspect ? main.problems.findIndex((problem) => problem.id === suspect.problem) : -1;
     return {
@@ -209,11 +252,11 @@ function describeFindings({ verdict, suspect, answerable, main, others, machine,
             numbers: {
                 tps1m: roundOrNull(numbers.tps1m),
                 tps5m: roundOrNull(numbers.tps5m),
-                targetTps: round(numbers.targetTps),
+                targetTps: roundOrNull(numbers.targetTps),
                 medianMs: roundOrNull(numbers.medianMs),
                 p95Ms: roundOrNull(numbers.p95Ms),
                 maxMs: roundOrNull(numbers.maxMs),
-                idealMs: round(numbers.idealMs),
+                idealMs: roundOrNull(numbers.idealMs),
                 worstWindowMs: roundOrNull(numbers.worstWindowMs),
             },
             pattern: pattern && {
@@ -225,8 +268,19 @@ function describeFindings({ verdict, suspect, answerable, main, others, machine,
                 worstMs: round(pattern.worstMs),
             },
             capture: describeCapture(verdict.capture, mark),
+            proxy: verdict.proxy && {
+                cause: verdict.proxy.cause,
+                networkThreads: verdict.proxy.networkThreads,
+                combined: verdict.proxy.combined,
+                awakePercent: roundOrNull(verdict.proxy.awakePercent),
+                blockedPercent: roundOrNull(verdict.proxy.blockedPercent),
+                plugin: reportTextOrNull(verdict.proxy.plugin),
+                method: reportTextOrNull(verdict.proxy.method),
+            },
         },
         suspect: main && suspect && suspected >= 0 ? { problem: problemIds(main)[suspected]!, text: mark(suspect.text) } : null,
+        slowdown: slowdown && describeSlowdown(slowdown, main, mark),
+        capacity: capacity && describeCapacity(capacity, mark),
         answerable: {
             ok: answerable.ok,
             samples: roundOrNull(answerable.samples),
@@ -308,13 +362,50 @@ function describeFlags(environment: Environment): Result.FlagAdvice | null {
         return null;
     }
     const flags = Object.fromEntries(Object.entries(environment.flags).filter(([name]) => checked.some((flag) => flag.includes(name))));
-    const advice = recommendFlags({ env: { ...environment, vmArgs: checked.join(' '), flags }, gcShareOfActive: null });
+    const advice = recommendFlags({ env: { ...environment, vmArgs: checked.join(' '), flags } });
     return {
         javaMajor: advice.jdkMajor,
         heapBytes: roundOrNull(advice.heapBytes),
         changes: advice.changes.map(({ id, level, title, edit, why, cost }) => ({ id, level, title, edit, why, cost })),
         kept: advice.kept.map(({ flag, why }) => ({ flag, why })),
     };
+}
+
+// ---- the state of the server ----
+
+const describeEntities = (crowds: Crowds | null, places: Place[]): Result.Entities | null => crowds && {
+    total: crowds.total,
+    chunks: crowds.chunks,
+    crowdedFrom: crowds.crowdedFrom,
+    typeCount: crowds.types.length,
+    types: crowds.types.slice(0, MAX_ENTITY_TYPES).map(({ type, count }) => ({ type: reportText(type), count })),
+    places: describePlaces(places),
+    note: ONE_MOMENT,
+};
+
+const describeState = ({ worthChecking, overlaps }: ServerState, mark: Mark): Pick<Result.ReportResult, 'worthChecking' | 'overlaps'> => ({
+    worthChecking: worthChecking.map((setting) => describeSetting(setting, mark)),
+    overlaps: overlaps.map(({ id, job, plugins, text, sources, checked }) => ({ id, job, plugins: plugins.map(reportText), text: mark(text), sources, checked })),
+});
+
+function describeUpdates(updates: PluginUpdate[] | undefined, mark: Mark): Result.PluginUpdate[] | null {
+    return updates?.map(({ name, current, status, certainty, newest, projects, text }) => ({
+        name: reportText(name),
+        current: reportTextOrNull(current),
+        status, certainty,
+        newest: newest && { version: reportText(newest.version), date: newest.date, url: newest.url, site: newest.site },
+        projects,
+        text: mark(text),
+    })) ?? null;
+}
+
+const versionsIn = (updates: PluginUpdate[] = []): string[] => updates.flatMap(({ newest }) => newest?.version ?? []);
+
+/** Names of worlds and entities that can stand in a sentence. */
+function namesIn(findings: Found.FindingsResult, { worthChecking }: ServerState): string[] {
+    const settings = [findings.main, ...findings.others].flatMap((group) => group?.problems ?? []).flatMap((problem) => problem.settings);
+    const { types = [], places = [] } = findings.crowds ?? {};
+    return [...[...settings, ...worthChecking].flatMap(({ world }) => world ?? []), ...types.map(({ type }) => type), ...places.map(({ world }) => world)];
 }
 
 // ---- details ----
@@ -409,6 +500,10 @@ export interface ProfileInput {
     model: Model;
     findings: Found.FindingsResult;
     rules: Selection;
+    /** What `stateOf` worked out for the same model and findings. */
+    state: ServerState;
+    /** What the lookup of newer versions found, when it was asked for. */
+    updates?: PluginUpdate[] | undefined;
     analysis?: Analysis;
     allocation?: AllocReport;
     /** Given only when private data was asked for. */
@@ -416,10 +511,9 @@ export interface ProfileInput {
 }
 
 /** The result of a profile. */
-export function profileResult({ model, findings, rules, analysis, allocation, private: owner }: ProfileInput): Result.ReportResult {
+export function profileResult({ model, findings, rules, state, updates, analysis, allocation, private: owner }: ProfileInput): Result.ReportResult {
     const { metadata, classSources } = model;
-    const worlds = [findings.main, ...findings.others].flatMap((group) => group?.problems ?? []).flatMap(({ settings }) => settings.flatMap(({ world }) => world ?? []));
-    const mark = proseFor(metadata, classSources, worlds);
+    const mark = proseFor(metadata, classSources, [...namesIn(findings, state), ...versionsIn(updates)]);
     const environment = modelEnvironment(model);
     return {
         format: 'spark-reader',
@@ -432,6 +526,10 @@ export function profileResult({ model, findings, rules, analysis, allocation, pr
         details: analysis ? describeDetails(analysis) : null,
         allocation: allocation ? describeAllocation(allocation) : null,
         heap: null,
+        health: null,
+        entities: describeEntities(findings.crowds, []),
+        ...describeState(state, mark),
+        updates: describeUpdates(updates, mark),
         private: owner ? {
             code: reportText(owner.code),
             comment: reportTextOrNull(metadata.comment),
@@ -440,26 +538,65 @@ export function profileResult({ model, findings, rules, analysis, allocation, pr
     };
 }
 
+/** The parts of a report that recorded nothing. */
+const describeMoment = (kind: 'heap' | 'health', metadata: SamplerMetadata, made: number | undefined): Result.ReportInfo => ({
+    kind,
+    startedAt: moment(made),
+    endedAt: null,
+    durationMs: null,
+    intervalMs: null,
+    engine: null,
+    ticks: null,
+    slowTicksOverMs: null,
+    platform: describePlatform(metadata),
+    ...describePlugins(metadata),
+});
+
+/** What a user can ask for beside a heap summary or health report. */
+export interface Extra {
+    updates?: PluginUpdate[] | undefined;
+    /** Adds the private parts. Pass it only for the owner's own eyes. */
+    private?: { code: string } | undefined;
+}
+
+/** The result of a health report. `generated` is when it was made. */
+export function healthResult({ model, environment, findings, disk, concerns, state }: HealthReport, generated: number | undefined, { updates, private: owner }: Extra = {}): Result.ReportResult {
+    const mark = proseFor(model.metadata, {}, [...namesIn(findings, state), ...versionsIn(updates)]);
+    return {
+        format: 'spark-reader',
+        version: 1,
+        report: describeMoment('health', model.metadata, generated),
+        findings: describeFindings(findings, mark),
+        rules: null,
+        runtime: environment && describeRuntime(environment, mark),
+        flags: environment && describeFlags(environment),
+        details: null,
+        allocation: null,
+        heap: null,
+        health: {
+            disk: disk && { usedBytes: round(disk.used), totalBytes: round(disk.total), usedPercent: percent(disk.used / disk.total) },
+            concerns: concerns.map(({ id, title, advice }) => ({ id, title, advice })),
+        },
+        entities: describeEntities(findings.crowds, findings.crowds?.places ?? []),
+        ...describeState(state, mark),
+        updates: describeUpdates(updates, mark),
+        private: owner ? {
+            code: reportText(owner.code),
+            comment: null,
+            startupArguments: reportTextOrNull(environment?.vmArgs),
+        } : null,
+    };
+}
+
 /** The result of a heap summary. */
-export function heapResult(data: HeapData, report: HeapReport, owner?: { code: string }): Result.ReportResult {
+export function heapResult(data: HeapData, report: HeapReport, { updates, private: owner }: Extra = {}): Result.ReportResult {
     const metadata: SamplerMetadata = data.metadata ?? {};
     const row = ({ type, owner: whose, instances, size, share }: HeapRow): Result.HeapType =>
         ({ type: reportText(type), owner: reportText(whose), instances: round(instances), bytes: round(size), percent: percent(share) });
     return {
         format: 'spark-reader',
         version: 1,
-        report: {
-            kind: 'heap',
-            startedAt: moment(data.metadata?.generated_time),
-            endedAt: null,
-            durationMs: null,
-            intervalMs: null,
-            engine: null,
-            ticks: null,
-            slowTicksOverMs: null,
-            platform: describePlatform(metadata),
-            ...describePlugins(metadata),
-        },
+        report: describeMoment('heap', metadata, data.metadata?.generated_time),
         findings: null,
         rules: null,
         runtime: null,
@@ -474,6 +611,11 @@ export function heapResult(data: HeapData, report: HeapReport, owner?: { code: s
             yourTypes: report.ours.slice(0, MAX_HEAP_TYPES).map(row),
             suspects: report.suspects.map(({ row: { type }, reason }) => ({ type: reportText(type), reason })),
         },
+        health: null,
+        entities: null,
+        worthChecking: [],
+        overlaps: [],
+        updates: describeUpdates(updates, proseFor(metadata, {}, versionsIn(updates))),
         private: owner ? {
             code: reportText(owner.code),
             comment: null,

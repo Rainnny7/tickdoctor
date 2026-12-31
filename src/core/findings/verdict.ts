@@ -10,6 +10,9 @@ import { isGameClient } from '../classify/threads.ts';
 import type { Model } from '../format/types.ts';
 import { aggregationMode } from '../tree/windows.ts';
 import { profilerCommand } from './capture.ts';
+import { highest } from './extremes.ts';
+import type { ProxyLoad } from './proxy/load.ts';
+import { judgeProxy } from './proxy/verdict.ts';
 import { spikePattern } from './spikes.ts';
 import type { SpikePattern, Verdict, VerdictNumbers } from './types.ts';
 
@@ -31,7 +34,10 @@ function median(values: number[]): number | null {
     return values.length ? [...values].sort((a, b) => a - b)[values.length >> 1]! : null;
 }
 
-function readNumbers(model: Model, environment: Environment | null): VerdictNumbers {
+/** A server that ticks has these two, by default those of Minecraft. */
+type TickNumbers = VerdictNumbers & { targetTps: number; idealMs: number };
+
+function readNumbers(model: Model, environment: Environment | null): TickNumbers {
     const windows = Object.values(model.windowStats);
     const windowValues = (pick: (window: (typeof windows)[number]) => number | undefined): number[] =>
         windows.map((window) => known(pick(window))).filter((value) => value !== null);
@@ -44,15 +50,20 @@ function readNumbers(model: Model, environment: Environment | null): VerdictNumb
         targetTps,
         medianMs: known(mspt?.median) ?? median(windowValues((window) => window.mspt_median)),
         p95Ms: known(mspt?.p95),
-        maxMs: known(mspt?.max) ?? (slowest.length ? Math.max(...slowest) : null),
+        maxMs: known(mspt?.max) ?? (slowest.length ? highest(slowest) : null),
         idealMs: known(mspt?.ideal) ?? 1000 / targetTps,
-        worstWindowMs: slowest.length ? Math.max(...slowest) : null,
+        worstWindowMs: slowest.length ? highest(slowest) : null,
     };
 }
 
-/** Judges the server. `severalTickThreads` changes what an average over all of them can say. */
-export function judge(model: Model, environment: Environment | null, severalTickThreads: boolean): Verdict {
-    const type = model.metadata.platform_metadata?.type;
+/**
+ * Judges the server. `severalTickThreads` changes what an average over all of them
+ * can say, and `load` is what the threads of a proxy did.
+ */
+export function judge(model: Model, environment: Environment | null, severalTickThreads: boolean, load: ProxyLoad | null = null): Verdict {
+    if (model.metadata.platform_metadata?.type === 'PROXY') {
+        return judgeProxy(model, environment, load);
+    }
     const client = isGameClient(model);
     const host = client ? "the game's built-in server" : 'the server';
     const numbers = readNumbers(model, environment);
@@ -64,19 +75,9 @@ export function judge(model: Model, environment: Environment | null, severalTick
         numbers,
         pattern,
         capture,
+        proxy: null,
     });
 
-    if (type === 'PROXY') {
-        const none: VerdictNumbers = { ...numbers, tps1m: null, tps5m: null, medianMs: null, p95Ms: null, maxMs: null, worstWindowMs: null };
-        return {
-            level: 'unknown',
-            headline: 'A proxy has no ticks, so there is no tick rate to judge. Below is only what it spent its time on.',
-            reasons: [],
-            numbers: none,
-            pattern: null,
-            capture: null,
-        };
-    }
     const lowestTps = tps1m !== null && tps5m !== null ? Math.min(tps1m, tps5m) : tps1m ?? tps5m;
     if (lowestTps === null && medianMs === null) {
         return verdict('unknown', 'The report has no tick rate or tick times, so it cannot say whether ticks are on time.', []);
@@ -146,7 +147,7 @@ function howOften(pattern: SpikePattern | null): string[] {
 }
 
 /** A normal recording averages spikes away. Null when this one already kept only slow ticks. */
-function spikeCapture(model: Model, numbers: VerdictNumbers, severalTickThreads: boolean, once: boolean): Verdict['capture'] {
+function spikeCapture(model: Model, numbers: TickNumbers, severalTickThreads: boolean, once: boolean): Verdict['capture'] {
     if (aggregationMode(model.metadata).kind === 'ticks-over') {
         return null;
     }

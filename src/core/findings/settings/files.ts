@@ -52,8 +52,8 @@ const isTree = (value: unknown): value is Tree => typeof value === 'object' && v
 const own = (tree: unknown, key: string): unknown => (isTree(tree) && Object.hasOwn(tree, key) ? tree[key] : undefined);
 
 const PLAYER_ID = /[\da-f]{8}-?(?:[\da-f]{4}-?){3}[\da-f]{12}/gi;
-/** World names are free text, so only what a folder is usually called stays, and never the id of a player it belongs to. */
-const worldName = (name: string): string => name.replace(/[^\p{L}\p{N} _.:-]/gu, '?').replace(PLAYER_ID, '(id)').slice(0, 40);
+/** World names are free text, so only visible characters of a usual folder name stay, and never the id of a player it belongs to. */
+export const worldName = (name: string): string => name.replace(/[^\p{L}\p{N} _.,:/-]|\p{Default_Ignorable_Code_Point}/gu, '?').replace(PLAYER_ID, '(id)').slice(0, 40);
 
 /**
  * A value that is safe to show: a number, a switch, or one short word such as

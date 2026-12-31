@@ -278,7 +278,7 @@ rules:
     when: { wait: lock }
     why: >-
       Only one thread at a time can hold a lock, and this one is waiting for its turn. While it
-      waits it does nothing. On a tick thread, that time delays the tick.
+      waits it does nothing, and whatever its thread should do next waits as well.
     fix:
       owner: If the lock is in the server or a plugin, look for a newer build, or report it to its developers with this profile.
       developer: >-
