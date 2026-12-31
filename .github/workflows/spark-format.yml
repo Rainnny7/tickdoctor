@@ -1,0 +1,31 @@
+# Fails when spark changed the format of its reports, so that proto/ is updated
+# before people notice. GitHub mails the owner about a failed scheduled run.
+name: spark format
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: lucko/spark
+          path: upstream
+          persist-credentials: false
+      - name: Compare with spark's own files
+        run: |
+          for file in proto/spark/*.proto; do
+            diff --strip-trailing-cr -u "$file" "upstream/spark-common/src/main/$file" || changed=1
+          done
+          if [ -n "$changed" ]; then
+            echo "::error::spark changed its report format. Copy the files to proto/spark and run npm run schema"
+            exit 1
+          fi

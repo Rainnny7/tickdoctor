@@ -85,58 +85,7 @@ known problem planted in them. Real reports are never committed.
 
 ## Rules
 
-A rule explains a problem that was already measured. It never creates a row.
-
-Rules are YAML files in `rules/`, one per pack. To add your own, write a file like
-this and pass it with `--rules-file my-rules.yaml`, or list it under `rulesFiles`
-in config.json. A rule with the id of a built-in one replaces it.
-
-```yaml
-pack: my-rules
-about: Costs of our own plugins.
-applies: { platform: any, minecraft: any }
-rules:
-  - id: shop-price-lookup
-    title: Shop prices read again and again
-    tags: [paper]
-    applies: { platform: [paper, folia], minecraft: ">=1.21.1 <26.4" }
-    when:
-      frame: { class: com.example.shop.Prices, method: [load, parse] }
-      under: tick
-    why: The price list is read from disk for each lookup.
-    fix:
-      owner: Set `cache-prices` to true in the settings of the shop plugin.
-      developer: Read the prices once and keep them.
-    source: https://example.com/shop/performance
-    checked: 2026-12-30
-    examples:
-      match: [[com.example.shop.Prices#load, net.minecraft.server.MinecraftServer#tickServer]]
-      miss: [[com.example.shop.Prices#load, java.lang.Thread#run]]
-```
-
-| Field | Meaning |
-|---|---|
-| `applies` | Server software and Minecraft versions. A rule may override either part of the pack's |
-| `when.frame` | A `class`, a `package`, or either with a `method` list or `methodPrefix`. Combine with `any`, `all` and `not` |
-| `when.under` | A caller further out must match this too. `tick` stands for the tick loop |
-| `when.maxDepth` | How far from the running method the frame may be; 1 is the running method itself |
-| `when.wait` | A kind of wait instead of a frame: `lock`, `chunk`, `future`, `database`, `network`, `file`, `other` |
-| `fix` | `owner` for people who run the server, `developer` for people who write the code. At least one |
-| `gameplay` | A change players feel: `change`, `effect` and `undo` |
-| `scan` | Code for `scan` to find: `match`, `except` and `examples`. Written as code, where `*Map` is a name ending in Map, `_` any name, `...` anything, and `"*x*"` text holding x |
-| `source`, `checked` | An https link that backs the rule up, and the day it was last checked |
-| `examples` | Stacks, running method first, that must and must not match. A rule that fails its own examples is an error |
-
-Files are checked strictly: an unknown field or bad value is an error naming the
-file, rule and field. Rules hold no regular expressions, and size and depth are
-limited, so a file from a stranger is safe to load. Its text is shown as it is and
-its links are never opened.
-
-A frame must name a class and method that really appear in stacks. Check them
-against server mappings, library source or a real report. A frame that runs on
-every call, such as a safety check, is not evidence that the check failed. Methods
-the JIT always inlines are never frames: give those rules only `scan`. Tag a rule
-`minecraft` when it uses Minecraft's own class names, which not every report holds.
+[How to write a rule](rules.md) describes the files. In the code:
 
 `selectRules` leaves out rules that cannot be judged for a report, and `outcomesOf`
 says for each rule whether it was found, not found, or could not be checked and why.
@@ -158,6 +107,8 @@ a report names goes before the one in the catalogue.
 - Give each plugin a `source`, an https link where its name and job can be checked.
 - Leave out plugins made to work together, and libraries or addons of one another.
 - Say in `why` what is done twice, and never that it costs time. A report has to show that.
+
+## spark's threads and symbols
 
 - Native `libjvm.so` symbols only resolve on JDK builds that ship them.
 - Folia thread names differ between versions: `Region Scheduler Thread #N` and

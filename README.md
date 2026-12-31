@@ -1,28 +1,32 @@
 # TickDoctor
 
-Reads a [spark](https://spark.lucko.me/) report from a Minecraft server or proxy
+Reads a [spark](https://spark.lucko.me/) report from any Minecraft server or proxy
 and tells you whether there is a problem and what to fix first: what is slow, how
 much it costs, which plugin or part of the server it belongs to, and what to try.
 
-## Install
+**[Open it in your browser](https://rainnny7.github.io/tickdoctor/)**: paste a spark
+link or drop a file. The report is worked out on your computer and sent nowhere.
 
-You need [Node.js](https://nodejs.org/) 23.6 or newer.
+No report yet? Lag right now: run `/spark profiler start --timeout 600` and open the
+link it gives you. For spikes, proxies and memory see
+[how to record a good report](docs/reports.md).
+
+## Run it as a command
+
+You need [Node.js](https://nodejs.org/) 22.1 or newer. Nothing else has to be installed:
 
 ```bash
-git clone https://github.com/Rainnny7/tickdoctor.git
-cd tickdoctor
-npm install
+npx tickdoctor https://spark.lucko.me/YOUR_CODE
 ```
 
-## Run
+A link, the code on its own, or a downloaded file all work, and no config is needed.
+`npm install -g tickdoctor` keeps the command `tickdoctor`, which the examples below use.
 
-```bash
-tickdoctor https://spark.lucko.me/YOUR_CODE
-```
+Without npm, download `tickdoctor.mjs` from the
+[latest release](https://github.com/Rainnny7/tickdoctor/releases/latest). It is the whole
+program in one file: `node tickdoctor.mjs YOUR_CODE`.
 
-A link, the code on its own, or a downloaded file all work. No config file is
-needed. A code or link is downloaded from spark's server; the report is analysed
-on your computer.
+## What you get
 
 The output starts with a verdict (healthy, lag spikes, overloaded, a problem outside the
 tick, or unknown) and a short ranked list. The rows never count the same time twice,
@@ -64,26 +68,6 @@ This is less certain than for game servers. It was checked on Velocity under tes
 a busy proxy with real players, and for BungeeCord and Waterfall only against their source.
 Lag that comes from a server behind the proxy never shows here: record that server too.
 
-## Capturing a good report
-
-Run these in game or in the console. Capture while the problem is happening.
-
-| Problem | Commands |
-|---|---|
-| Lag right now | `/spark profiler start --timeout 600` then `/spark health upload` |
-| Lag that already happened | `/spark profiler stop` while spark's background profiler is running |
-| Lag spikes | `/spark tickmonitor --threshold-tick 100` to confirm them, then `/spark profiler start --only-ticks-over 100 --timeout 900` |
-| Memory or garbage collection | `/spark profiler start --alloc --thread * --timeout 600` |
-| Suspected memory leak | `/spark profiler start --alloc --alloc-live-only --thread * --timeout 600`, then `/spark heapsummary` (pauses the server) |
-| Proxy (Velocity) | `/sparkv profiler start --timeout 600 --not-combined` |
-
-- On a proxy, `--not-combined` shows each network thread. Without it one full thread can
-  hide in the average of all.
-- Pick a tick threshold just above your normal tick time.
-- Add `--thread *` when you suspect plugin background work or networking.
-- Ten minutes or more gives the per-minute timeline something to show.
-- A health report alone shows whether there is a problem, and a profile shows why.
-
 ## Useful options
 
 | Option | What it does |
@@ -99,8 +83,8 @@ Run these in game or in the console. Capture while the problem is happening.
 | `--json` | One JSON result without private data, but with world names and coordinates ([what is in it](docs/result.md)) |
 | `--save <server>` | Also keep the result on this computer, under a name you choose ([see below](#how-a-server-developed)) |
 | `--include-private` | For yourself: adds the comment, all startup arguments and unmasked thread names |
-| `--rules <packs>` | Choose rule packs: `jvm`, `kotlin`, `groovy`, `paper`, `folia` (chosen automatically by default) |
-| `--rules-file <path>` | Add your own rules from a YAML file ([how to write one](docs/development.md#rules)) |
+| `--rules <packs>` | Choose rule packs: `jvm`, `kotlin`, `groovy`, `paper`, `folia`, `velocity`, `bungeecord` (chosen automatically by default) |
+| `--rules-file <path>` | Add your own rules from a YAML file ([how to write one](docs/rules.md)) |
 
 `tickdoctor --help` lists the rest.
 
@@ -180,10 +164,13 @@ agent's MCP settings:
 ```json
 {
   "mcpServers": {
-    "tickdoctor": { "command": "node", "args": ["/path/to/tickdoctor/src/cli/cli.ts", "mcp"] }
+    "tickdoctor": { "command": "npx", "args": ["-y", "tickdoctor", "mcp"] }
   }
 }
 ```
+
+On Windows some agents cannot start `npx` directly: use `"command": "cmd"` with
+`["/c", "npx", "-y", "tickdoctor", "mcp"]`.
 
 Then ask it about a spark link or a downloaded report. More in
 [docs/result.md](docs/result.md#for-ai-agents).
@@ -206,9 +193,12 @@ Then ask it about a spark link or a downloaded report. More in
   it cannot prove a leak.
 - Mapping to your source matches text patterns and can miss.
 
-## Credits
+## Credits and licence
 
-Built on spark-reader by [tricrotism](https://github.com/tricrotism/spark-reader).
-The reports come from [spark](https://github.com/lucko/spark) by lucko.
+TickDoctor began as a fork of [spark-reader](https://github.com/tricrotism/spark-reader) by
+tricrotism. The reports and their format come from [spark](https://github.com/lucko/spark) by
+lucko. It is not an official part of spark.
 
-Development notes are in [docs/development.md](docs/development.md).
+[GPL-3.0](LICENSE) or later. [NOTICE](NOTICE) lists what comes from others.
+
+To work on it, start with [docs/development.md](docs/development.md).

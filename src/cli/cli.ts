@@ -75,7 +75,7 @@ Options:
   --bad <n>         how many minutes the timeline marks as worst
   --rules <packs>   comma-separated: ${PACKS.join(',')}  (default: auto-detect)
   --rules-file <path>  add rules from a YAML file; repeat for more. One with the id of a
-                    built-in rule replaces it. See docs/development.md
+                    built-in rule replaces it. See docs/rules.md
   --scan            skip the profile entirely and STATICALLY scan source for every
                     catalogued anti-pattern (source patterns). ○-confidence:
                     locations, not proof of hotness; cross-check against a profile.
@@ -107,6 +107,8 @@ Options:
   --refresh-index   rebuild the class-to-file index from disk
   --version         print the version
   --help
+
+Everything about it: https://github.com/Rainnny7/tickdoctor
 
 Examples:
   tickdoctor YOUR_CODE --tick-threads --thread 'Server thread'
