@@ -8,14 +8,14 @@
 import type { Environment, TickTimes } from '../runtime/environment.ts';
 import { isGameClient } from '../classify/threads.ts';
 import type { Model } from '../format/types.ts';
-import { aggregationMode } from '../tree/windows.ts';
-import { LOW_TPS, minutesBehind, slowTicksExplain, type MinutesBehind } from './behind.ts';
+import { aggregationMode, averagePlayers, profileDurationMs } from '../tree/windows.ts';
+import { fasterMinutes, judgeMinutes, LOW_TPS, minutesBehind, slowTicksExplain, type JudgedMinute, type MinutesBehind } from './behind.ts';
 import { profilerCommand } from './capture.ts';
-import { highest } from './extremes.ts';
+import { highest, lowest } from './extremes.ts';
 import { standardError } from './inspect.ts';
 import type { ProxyLoad } from './proxy/load.ts';
 import { judgeProxy } from './proxy/verdict.ts';
-import { spikePattern } from './spikes.ts';
+import { minutePeaks, spikePattern } from './spikes.ts';
 import type { SpikePattern, Verdict, VerdictNumbers } from './types.ts';
 
 const DEFAULT_TPS = 20;
@@ -31,6 +31,11 @@ const MIN_MINUTES = 5;
 const BEHIND_MINUTES = 0.2;
 /** Long ticks are normal while a server starts and its first chunks load. A recording that ends later than this holds normal minutes too. */
 const STARTING_MS = 10 * 60_000;
+/** A shorter recording, or one with fewer ticks, shows too little to call a server healthy. A problem it holds is still one. */
+const LEAST_MS = 30_000;
+const LEAST_TICKS = 300;
+/** Starts the headline for a server that falls behind for another reason than slow ticks. */
+export const TOO_FEW_TICKS = 'Too few ticks';
 /** Work between ticks is worth a word from this part of all work. */
 export const MUCH_BETWEEN = 0.25;
 
@@ -53,16 +58,19 @@ function readNumbers(model: Model, environment: Environment | null): TickNumbers
     const mspt = environment?.mspt ?? null;
     const slowest = windowValues((window) => window.mspt_max);
     const medians = windowValues((window) => window.mspt_median);
+    const recent = known(mspt?.median);
+    const deviation = standardError(medians);
     return {
         tps1m: known(environment?.tps?.last1m),
         tps5m: known(environment?.tps?.last5m) ?? median(windowValues((window) => window.tps)),
         targetTps,
-        medianMs: known(mspt?.median) ?? median(medians),
+        medianMs: recent ?? median(medians),
         p95Ms: known(mspt?.p95),
         maxMs: known(mspt?.max) ?? (slowest.length ? highest(slowest) : null),
         idealMs: known(mspt?.ideal) ?? 1000 / targetTps,
         worstWindowMs: slowest.length ? highest(slowest) : null,
-        medianDeviationMs: standardError(medians),
+        // the median of spark covers five minutes, so it is as uncertain as a mean of five and not of all
+        medianDeviationMs: deviation !== null && recent !== null ? deviation * Math.sqrt(medians.length / Math.min(medians.length, MIN_MINUTES)) : deviation,
     };
 }
 
@@ -74,8 +82,34 @@ export interface BetweenTicks {
     ofTime: number;
 }
 
+/** The tick rate over the last minute and the last five, without the time in which the server had no reason to tick at its target. */
+interface Rates {
+    tps1m: number | null;
+    tps5m: number | null;
+}
+
+/** Reads those rates. Null where nothing is left of a period. */
+function judgedRates(model: Model, { tps1m, tps5m, targetTps }: TickNumbers, judged: JudgedMinute[]): Rates {
+    const partial = Number(judged.at(-1)?.partial ?? false);
+    const since = (minutes: number): JudgedMinute[] => judged.slice(-(minutes + partial));
+    // the averages are only updated by ticks, so both can lag behind a pause
+    const usable = !since(MIN_MINUTES).some(({ state }) => state === 'paused' || state === 'other-rate');
+    const rateOf = (measured: number | null, minutes: number): number | null => {
+        if (usable) {
+            return measured;
+        }
+        const left = since(minutes).filter(({ state, tps }) => (state === 'fine' || state === 'behind') && tps > 0);
+        return left.length ? left.reduce((sum, { tps }) => sum + tps, 0) / left.length : null;
+    };
+    const rates = { tps1m: rateOf(tps1m, 1), tps5m: rateOf(tps5m, MIN_MINUTES) };
+    // a short recording that was fine throughout says that what lowered the average came before it
+    const before = judged.length > 0 && judged.length < MIN_MINUTES && judged.every(({ state, tps }) => state === 'fine' && tps > 0)
+        && (profileDurationMs(model) ?? Infinity) < MIN_MINUTES * 60_000;
+    return before && rates.tps1m !== null && rates.tps1m >= targetTps * LOW_TPS ? { ...rates, tps5m: rates.tps1m } : rates;
+}
+
 /** The tick rate that is low, with the tick times of the same period. Null when none is low or there are no such times. */
-function lowPeriod(model: Model, { tps1m, tps5m, targetTps }: TickNumbers): { tps: number; times: TickTimes } | null {
+function lowPeriod(model: Model, { tps1m, tps5m }: Rates, targetTps: number): { tps: number; times: TickTimes } | null {
     const { last1m, last5m } = model.metadata.platform_statistics?.mspt ?? {};
     const low = (tps: number | null): tps is number => tps !== null && tps < targetTps * LOW_TPS;
     const [tps, times] = low(tps5m) && last5m ? [tps5m, last5m] : low(tps1m) && last1m ? [tps1m, last1m] : [null, null];
@@ -83,8 +117,16 @@ function lowPeriod(model: Model, { tps1m, tps5m, targetTps }: TickNumbers): { tp
         ? { tps, times: { mean: times.mean ?? 0, median: times.median ?? 0, p95: times.percentile95 ?? 0, max: times.max ?? 0 } } : null;
 }
 
+/** When the slowest tick of the recording came, or an empty text when the report does not say. */
+function slowestAt(model: Model): string {
+    const { peaks } = minutePeaks(model);
+    const worst = peaks.reduce((longest, peak) => (peak.ms > longest.ms ? peak : longest), { window: -1, ms: 0 });
+    const startedAt = model.windowStats[String(model.windows[worst.window])]?.start_time;
+    return startedAt ? `in the minute from ${new Date(startedAt).toISOString().slice(11, 16)} UTC` : '';
+}
+
 /** The tick rate and tick times, each with the period it covers: none of them speaks for a longer recording. */
-function figuresText(model: Model, { tps1m, tps5m, targetTps, medianMs, p95Ms, maxMs, idealMs }: TickNumbers): string[] {
+function figuresText(model: Model, { tps1m, tps5m, targetTps, medianMs, p95Ms, maxMs, idealMs, worstWindowMs }: TickNumbers): string[] {
     const { tps, mspt } = model.metadata.platform_statistics ?? {};
     const reasons: string[] = [];
     const rate = tps5m ?? tps1m;
@@ -95,15 +137,34 @@ function figuresText(model: Model, { tps1m, tps5m, targetTps, medianMs, p95Ms, m
     }
     if (medianMs !== null) {
         const period = known(mspt?.last5m?.median) !== null ? ', in the last 5 minutes' : known(mspt?.last1m?.median) !== null ? ', in the last minute' : '';
-        const rest = [p95Ms !== null ? `1 in 20 takes over ${ms(p95Ms)}` : null, maxMs !== null ? `the slowest took ${ms(maxMs)}` : null].filter((part) => part !== null);
+        // the slowest tick of the recording is told with its time
+        const told = maxMs !== null && worstWindowMs !== null && ms(maxMs) === ms(worstWindowMs) && slowestAt(model) !== '';
+        const rest = [p95Ms !== null ? `1 in 20 takes over ${ms(p95Ms)}` : null, maxMs !== null && !told ? `the slowest took ${ms(maxMs)}` : null].filter((part) => part !== null);
         reasons.push(`a normal tick takes ${ms(medianMs)}${rest.length ? `, ${rest.join(', ')}` : ''}${period} (limit ${ms(idealMs)})`);
     }
     return reasons;
 }
 
+/** What is said of minutes in which the server had no reason to tick at its target. */
+function otherMinutes(judged: JudgedMinute[], targetTps: number): string[] {
+    const paused = judged.filter(({ state }) => state === 'paused');
+    const changed = judged.filter(({ state }) => state === 'other-rate');
+    const faster = fasterMinutes(judged, targetTps);
+    const counted = judged.some(({ stats }) => (stats.players ?? 0) > 0);
+    const why = counted && paused.every(({ stats }) => !stats.players)
+        ? 'Nobody was on then, and servers can pause while they are empty' : 'Servers that pause while nobody is on look like this';
+    const inMinutes = (count: number): string => `in ${count} of ${judged.length} minutes`;
+    return [
+        ...(paused.length ? [`${inMinutes(paused.length)} the server hardly ticked while its ticks were short. ${why}, so these minutes are not held against it`] : []),
+        ...(changed.length ? [`${inMinutes(changed.length)} it ran at a steady ${Number(changed[changed.length >> 1]!.tps.toFixed(1))} ticks per second with short ticks. That looks like a tick rate someone had set, so these minutes are not held against it`] : []),
+        ...(faster ? [`${inMinutes(faster)} it ran faster than its target, as it does when the tick rate was changed or in a sprint`] : []),
+    ];
+}
+
 /** What is known of a tick rate that slow ticks do not explain. */
-function unexplained(between: BetweenTicks | null, missing: number | null, onlySlowTicks: boolean): string {
-    const unproven = 'the report does not prove what held the server up: a busy processor, stops of the whole process and work outside of ticks all look like this';
+function unexplained(between: BetweenTicks | null, missing: number | null, onlySlowTicks: boolean, steady: boolean): string {
+    const unproven = `the report does not prove what held the server up: a busy processor, stops of the whole process and work outside of ticks all look like this${steady
+        ? '. The rate was the same in every minute, so someone may also have set it with /tick rate' : ''}`;
     if (onlySlowTicks) {
         return `${unproven}. Work between ticks is missing, because only slow ticks were recorded`;
     }
@@ -114,6 +175,12 @@ function unexplained(between: BetweenTicks | null, missing: number | null, onlyS
     return missing !== null && between.ofTime >= missing / 2
         ? `${share}. That is enough to hold the server up, so look at the rows that run between ticks first`
         : `${share}. That alone is too little to explain the low tick rate, and ${unproven}`;
+}
+
+/** Whether a low rate was the same in every minute, as one is that an admin set. */
+function sameRate(judged: JudgedMinute[]): boolean {
+    const rates = judged.filter(({ partial, tps }) => !partial && tps > 0).map(({ tps }) => tps);
+    return rates.length >= 3 && highest(rates) - lowest(rates) <= rates[0]! * 0.02;
 }
 
 const spanOf = (minutes: number): string => (minutes === 1 ? 'the last minute' : `the last ${minutes} minutes`);
@@ -152,12 +219,17 @@ export function judge(model: Model, environment: Environment | null, severalTick
         proxy: null,
     });
 
-    const lowestTps = tps1m !== null && tps5m !== null ? Math.min(tps1m, tps5m) : tps1m ?? tps5m;
-    if (lowestTps === null && medianMs === null) {
+    if (tps1m === null && tps5m === null && medianMs === null) {
         return verdict('unknown', 'The report has no tick rate or tick times, so it cannot say whether ticks are on time.', []);
     }
 
-    const reasons = figuresText(model, numbers);
+    const judged = judgeMinutes(model, targetTps, idealMs, between?.ofTime ?? 0);
+    const rates = judgedRates(model, numbers, judged);
+    const lowestTps = rates.tps1m !== null && rates.tps5m !== null ? Math.min(rates.tps1m, rates.tps5m) : rates.tps1m ?? rates.tps5m;
+    const reasons = [...figuresText(model, numbers), ...otherMinutes(judged, targetTps)];
+    const at = slowestAt(model);
+    const slowest = (): string[] => (worstWindowMs !== null && (at !== '' || ms(worstWindowMs) !== ms(maxMs ?? 0))
+        ? [`the slowest tick of the recording took ${ms(worstWindowMs)}${at && `, ${at}`}`] : []);
     if (severalTickThreads) {
         reasons.push('several threads tick at once here, so these figures mix all regions and one bad region can hide in them');
     }
@@ -168,13 +240,13 @@ export function judge(model: Model, environment: Environment | null, severalTick
     const freezes = windowPeaks.filter((value) => value >= idealMs * FREEZE).length;
     const slowOften = p95Ms !== null && p95Ms > idealMs;
     const freeze = (maxMs !== null && maxMs >= idealMs * FREEZE) || (windowPeaks.length > 0 && freezes / windowPeaks.length >= FREEZE_WINDOWS);
-    const history = minutesBehind(model, targetTps, idealMs);
+    const history = minutesBehind(judged);
     const often = history.minutes >= MIN_MINUTES && history.behind >= history.minutes * BEHIND_MINUTES;
     const inMinutes = `${history.behind} of ${history.minutes} minutes`;
     const counted = history.minutes >= MIN_MINUTES && history.behind > 0 ? [`it fell behind in ${inMinutes}`] : [];
 
     // regions cannot lend each other time, so a low rate means some of them are full
-    const steadyLoss = slowRate && (severalTickThreads ? (tps5m ?? lowestTps!) < targetTps * LOW_TPS : medianMs === null);
+    const steadyLoss = slowRate && (severalTickThreads ? (rates.tps5m ?? lowestTps!) < targetTps * LOW_TPS : medianMs === null);
     if (slowNormally || steadyLoss) {
         return verdict('overloaded', severalTickThreads && !slowNormally
             ? 'Overloaded: some regions take too long and fall behind.'
@@ -186,17 +258,17 @@ export function judge(model: Model, environment: Environment | null, severalTick
     const started = (normal: string): string[] => (uptimeMs !== null && uptimeMs < STARTING_MS
         ? [`the server had only just started, and ${normal} normal then. Record again once it has run for 10 minutes`] : []);
     const pattern = spikePattern(model, idealMs);
-    const low = slowRate && !severalTickThreads ? lowPeriod(model, numbers) : null;
+    const low = slowRate && !severalTickThreads ? lowPeriod(model, rates, targetTps) : null;
     if (low && !slowTicksExplain(low.tps, targetTps, idealMs, low.times)) {
         const onlySlowTicks = aggregationMode(model.metadata).kind === 'ticks-over';
-        return verdict('overloaded', `Too few ticks: ${host} falls behind, but slow ticks are not the reason.`,
-            [...reasons, ...counted, unexplained(between, 1 - low.tps / targetTps, onlySlowTicks), ...howOften(pattern), ...started('falling behind is')], pattern,
+        return verdict('overloaded', `${TOO_FEW_TICKS}: ${host} falls behind, but slow ticks are not the reason.`,
+            [...reasons, ...counted, unexplained(between, 1 - low.tps / targetTps, onlySlowTicks, sameRate(judged)), ...howOften(pattern, at), ...started('falling behind is')], pattern,
             onlySlowTicks ? { why: 'Record everything, not only the slow ticks:', command: profilerCommand(model.metadata, 600, ['--thread *']) } : null);
     }
     // long ticks that account for the lost time are spikes, whatever the minutes look like
     if (often && !slowRate && history.longTick < history.behind / 2) {
         const told = earlier(host, history);
-        return verdict('overloaded', told.headline, [...reasons, ...told.reasons, ...howOften(pattern)], pattern);
+        return verdict('overloaded', told.headline, [...reasons, ...told.reasons, ...howOften(pattern, at)], pattern);
     }
     if (slowRate || slowOften || freeze || often) {
         const most = `most ticks${client ? ` of ${host}` : ''} are fine`;
@@ -209,29 +281,58 @@ export function judge(model: Model, environment: Environment | null, severalTick
             : single ? `At least one tick took ${ms(maxMs)}, and ${most}.`
                 : shown?.kind === 'repeating' ? `Lag spikes that keep coming: ${most}, but in ${shown.slowMinutes} of ${shown.minutes} minutes one takes far too long.`
                     : `Lag spikes: ${most}, but some take far too long.`;
-        return verdict('spikes', headline, [...reasons, ...counted, ...howOften(shown), ...(freeze ? started('long ticks are') : [])], shown, spikeCapture(model, numbers, severalTickThreads, once));
+        return verdict('spikes', headline, [...reasons, ...counted, ...(shown ? howOften(shown, at) : slowest()), ...(freeze ? started('long ticks are') : [])], shown, spikeCapture(model, numbers, severalTickThreads, once));
+    }
+
+    const nobody = !client && averagePlayers(model) === 0;
+    const short = tooShort(model, judged);
+    if (short !== null) {
+        return verdict('unknown', `Cannot tell yet: ${short}${nobody ? ', and nobody was on' : ''}.`,
+            [...reasons, ...slowest(), `a problem can only show in a longer recording. Record for at least 10 minutes while ${client ? 'the game runs badly' : 'players are on'}`], pattern);
     }
 
     if (worstWindowMs !== null && pattern && (worstWindowMs >= idealMs * FREEZE || pattern.kind === 'repeating')) {
-        reasons.push(...howOften(pattern).map((reason) => (pattern.kind === 'repeating' ? reason : `${reason}, too rare to call it a problem`)));
-    } else if (worstWindowMs !== null && maxMs !== null && worstWindowMs >= idealMs * FREEZE) {
-        reasons.push(`one tick in the recording took ${ms(worstWindowMs)}`);
+        reasons.push(...howOften(pattern, at, pattern.kind === 'repeating' ? '' : ', too rare to call it a problem'));
+    } else {
+        reasons.push(...slowest());
+    }
+    if (nobody) {
+        reasons.push('nobody was on, so this does not show how the server does with players');
     }
     const tight = (medianMs !== null && medianMs >= idealMs * TIGHT) || (p95Ms !== null && p95Ms >= idealMs * TIGHT);
-    return verdict('healthy', `No problem found: ${host} keeps up${counted.length ? `, except in ${inMinutes}` : ''}${tight ? `${counted.length ? ', and' : ', but'} with little room left` : ''}.`, reasons, pattern);
+    const but = [...(tight ? ['with little room left'] : []), ...(nobody ? ['nobody was on'] : [])].join(', and ');
+    return verdict('healthy', `No problem found: ${host} keeps up${counted.length ? `, except in ${inMinutes}` : ''}${but && `${counted.length ? ', and' : ', but'} ${but}`}.`, reasons, pattern);
+}
+
+/** Why a recording shows too little to call a server healthy, or null. Time in which it was paused does not count. */
+function tooShort(model: Model, judged: JudgedMinute[]): string | null {
+    const recordedMs = profileDurationMs(model);
+    const paused = judged.filter(({ state }) => state === 'paused');
+    const running = judged.filter(({ state }) => state !== 'paused');
+    const pausedMs = paused.reduce((sum, { stats }) => sum + (stats.duration ?? 0), 0);
+    // what a recording of slow ticks kept says nothing about how many there were
+    const everyTick = aggregationMode(model.metadata).kind === 'all' && running.every(({ stats }) => (stats.ticks ?? 0) > 0);
+    const ticks = running.reduce((sum, { stats }) => sum + (stats.ticks ?? 0), 0);
+    if (recordedMs !== null && paused.length > 0 && recordedMs - pausedMs < LEAST_MS) {
+        return 'the server was paused for nearly all of this recording';
+    }
+    if (recordedMs !== null && recordedMs < LEAST_MS) {
+        return `this recording covers only ${Math.round(recordedMs / 1000)} seconds`;
+    }
+    return everyTick && running.length > 0 && ticks < LEAST_TICKS ? `this recording holds only ${ticks} ticks` : null;
 }
 
 /** Says how often a long tick comes, which tells a single event from something on a timer. */
-function howOften(pattern: SpikePattern | null): string[] {
+function howOften(pattern: SpikePattern | null, at: string, verdict = ''): string[] {
     if (!pattern) {
         return [];
     }
     const { kind, minutes, slowMinutes, overMs, usualMs, worstMs } = pattern;
     if (kind === 'once') {
-        return [`the freeze of ${ms(worstMs)} happened once in ${minutes} minutes`];
+        return [`the freeze of ${ms(worstMs)} happened once in ${minutes} minutes${at && `, ${at}`}${verdict}`];
     }
-    const often = `a tick took over ${ms(overMs)} in ${slowMinutes} of ${minutes} minutes`;
-    return [kind === 'repeating' ? `${often}, usually about ${ms(usualMs)}${worstMs >= usualMs * 2 ? ` and once ${ms(worstMs)}` : ''}` : `${often}, the longest ${ms(worstMs)}`];
+    const often = `a tick took over ${ms(overMs)} in ${slowMinutes} of ${minutes} minutes${verdict}`;
+    return [kind === 'repeating' ? `${often}, usually about ${ms(usualMs)}${worstMs >= usualMs * 2 || at ? `. The longest took ${ms(worstMs)}${at && `, ${at}`}` : ''}` : `${often}. The longest took ${ms(worstMs)}${at && `, ${at}`}`];
 }
 
 /** A normal recording averages spikes away. Null when this one already kept only slow ticks. */

@@ -9,6 +9,7 @@ import { sourceFrameAt } from '../tree/calltree.ts';
 import { AREAS, CONTEXTS, NESTED_AREAS, playerPart, type AreaId } from './areas.ts';
 import type { Forest } from './forest.ts';
 import { outerClass, shortClass, shortMethod, type FrameFacts, type FrameTable } from './frames.ts';
+import { ruleFacts, ruleHolds } from './facts.ts';
 import { guideFor, type GuideSubject } from './guides.ts';
 import { callerOf, RULE_COVERAGE, tally, type Inspector } from './inspect.ts';
 import { stepsTo } from './steps.ts';
@@ -19,10 +20,13 @@ import { placesFor, type Crowds } from './places/index.ts';
 import { adviseSettings, show, type SettingsContext } from './settings/advice.ts';
 import { settingsFor } from './settings/dials.ts';
 import { forkSettingsFor } from './settings/fork.ts';
-import type { Pick } from './pick.ts';
+import { createMobNamer, entityName } from './mobs.ts';
+import { isSpread, type Pick } from './pick.ts';
+import { workStarts } from './starts.ts';
+import { suspectsOf } from './suspects.ts';
 import { proxyTitle } from './proxy/texts.ts';
 import type { ProxyThreads } from './proxy/types.ts';
-import type { Advice, Cost, Evidence, ForkSetting, Measure, Part, PluginCost, Problem, ProblemOwner, SettingAdvice } from './types.ts';
+import type { Advice, Cost, Evidence, ForkSetting, Measure, Part, PluginCost, Problem, ProblemOwner, SettingAdvice, WorkStarts } from './types.ts';
 
 /** Facts about the report that every problem of a group shares. */
 export interface GroupContext {
@@ -113,10 +117,6 @@ function ownerOf(pick: Pick, { table, client, proxy }: GroupContext): ProblemOwn
     return { type: 'server', name: client ? 'the game itself' : proxy ? 'proxy software' : 'server software' };
 }
 
-/** `EntityZombie` and `Zombie` both read "Zombie". */
-const entityName = (name: string): string =>
-    /^(Mob|LivingEntity|EntityLiving(Base)?|Entity)$/.test(name) ? 'Mobs of a type the report does not name' : name.replace(/^Entity(?=[A-Z])/, '');
-
 /** Classes that hold entities and are none. */
 const HOLDER = /^(World|WorldServer|Level|ServerLevel|LevelChunk|Chunk)$/;
 
@@ -201,7 +201,24 @@ function ownMethod(forest: Forest, table: FrameTable, plugin: number, at: number
     return -1;
 }
 
-function evidenceOf(pick: Pick, context: GroupContext, inspector: Inspector, parts: Part[]): Evidence {
+/** One method this much of a plugin's largest start, and of the plugin, is a better place to look than the start. */
+const SPOT_OF_START = 0.9;
+const LEAST_SPOT = 20;
+
+/**
+ * Where the work of a plugin is: the methods it starts with. Where one method holds
+ * much of it, the methods nearest to the samples are more exact.
+ */
+function sitesOf(starts: WorkStarts | null, nearest: Part[]): Part[] {
+    const entries = starts?.entries ?? [];
+    const spot = nearest[0]?.percentOfProblem ?? 0;
+    if (!entries.length || (spot >= LEAST_SPOT && spot >= entries[0]!.percentOfProblem * SPOT_OF_START)) {
+        return nearest;
+    }
+    return entries.slice(0, 3).map(({ name, percentOfProblem }) => ({ name, percentOfProblem }));
+}
+
+function evidenceOf(pick: Pick, context: GroupContext, inspector: Inspector, parts: Part[], starts: WorkStarts | null): Evidence {
     const { forest, table, samplesPerCost } = context;
     const factsAt = (at: number) => table.frames[forest.frame[at]!]!;
     const calledBy = (_sample: number, anchor: number): string | null => {
@@ -214,10 +231,10 @@ function evidenceOf(pick: Pick, context: GroupContext, inspector: Inspector, par
     let callers: Part[] = [];
     let inside = parts;
     if (pick.kind === 'plugin') {
-        sites = tally(forest, pick, (sample) => {
+        sites = sitesOf(starts, tally(forest, pick, (sample) => {
             const id = ownMethod(forest, table, pick.plugin, sample);
             return id >= 0 ? shortMethod(table.frames[id]!) : null;
-        });
+        }));
         callers = stepsTo(forest, table, pick);
     } else if (pick.kind === 'small-plugins') {
         inside = tally(forest, pick, (sample) => {
@@ -230,12 +247,13 @@ function evidenceOf(pick: Pick, context: GroupContext, inspector: Inspector, par
         });
     } else if (pick.kind === 'rest') {
         const typed = pick.context === 'entities' || pick.context === 'block-entities';
-        inside = tally(forest, pick, (_sample, anchor) => {
+        const mobOf = createMobNamer(forest, table);
+        inside = tally(forest, pick, (sample, anchor) => {
             const name = shortClass(outerClass(factsAt(anchor).className));
             if (factsAt(anchor).library || (typed && HOLDER.test(name))) {
                 return null;
             }
-            return typed ? entityName(name) : shortMethod(factsAt(anchor));
+            return pick.context === 'entities' ? mobOf(sample, anchor) : typed ? entityName(name) : shortMethod(factsAt(anchor));
         });
     } else if (pick.kind === 'server' || pick.kind === 'shared-method') {
         const named = (pick.area && !NESTED.has(pick.area)) || pick.context;
@@ -321,6 +339,9 @@ function chooseRule(pick: Pick, context: GroupContext, inspector: Inspector, fra
     }
     let best: { rule: Rule; coverage: number } | null = null;
     for (const rule of context.rules) {
+        if (!ruleHolds(rule, context.check.metadata, context.onTick)) {
+            continue;
+        }
         const coverage = inspector.coverage(pick, rule, frames);
         if (coverage >= RULE_COVERAGE && coverage > (best?.coverage ?? 0)) {
             best = { rule, coverage };
@@ -386,7 +407,7 @@ function settingsOf(pick: Pick, rule: Rule | null, evidence: Evidence, percent: 
         className: single ? factsOfAnchor(pick, context).className : null,
         rule: rule?.origin.builtIn ? rule.id : null,
         parts: evidence.inside.map(({ name }) => name),
-    }), percent, context.settings);
+    }), percent, { ...context.settings, crowds: context.crowds });
 }
 
 /** Settings whose names fit a feature of the fork. */
@@ -404,7 +425,7 @@ const fragment = (text: string): string => `${text[0]?.toLowerCase() ?? ''}${tex
 
 /** A setting to change, as advice. */
 function settingStep({ status, key, file, world, now, suggested, effect, undo }: SettingAdvice): Advice {
-    const where = `${key} in ${file}${world === null ? '' : ` of the world ${world}`}`;
+    const where = `${key} in ${file}${world === null ? '' : ` for "${world}"`}`;
     return {
         text: status === 'change'
             ? `Set ${where} from ${show(now!)} to ${show(suggested!)}, the default.`
@@ -464,8 +485,11 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
     for (const { pick, breakdown: { parts, frames }, owner, title: shared } of named) {
         const title = shared + (alike(shared).length > 1 ? difference(pick, alike(shared), context) : '');
         const rule = chooseRule(pick, context, inspector, frames);
+        const starts = pick.kind === 'plugin' ? workStarts(context.forest, context.table, pick.plugin, pick.samples, context.measure === 'allocation' ? null : context.ticks) : null;
+        const evidence = evidenceOf(pick, context, inspector, parts.filter((part) => part.name !== title), starts);
         const subject: GuideSubject = {
             pick, owner,
+            start: evidence.sites[0]?.name ?? evidence.callers[0]?.name ?? null,
             fork: context.fork,
             client: context.client,
             proxy: context.proxy,
@@ -477,7 +501,7 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
             block: /^net\.minecraft\.world\.level\.block\./.test(factsOfAnchor(pick, context).className),
         };
         const guide = guideFor(subject);
-        const evidence = evidenceOf(pick, context, inspector, parts.filter((part) => part.name !== title));
+        const facts = ruleFacts(rule, context.check.metadata);
         const cost = costOf(pick, context);
         const settings = settingsOf(pick, rule, evidence, cost.percent, context);
         const source = await sourceOf(pick, context);
@@ -501,14 +525,14 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
             title,
             cost,
             ownCost: ownCostOf(pick, context),
-            starts: null,
-            suspects: null,
-            spread: false,
+            starts,
+            suspects: suspectsOf(pick, context.forest, context.table),
+            spread: isSpread(pick),
             owner,
             evidence,
-            places: placed ? placesFor({ id: pick.key, rule: rule?.id ?? null, owner, cost }, context.crowds) : null,
+            places: placed ? placesFor({ id: pick.key, rule: rule?.id ?? null, owner, cost, evidence }, context.crowds) : null,
             source,
-            explanation: rule && owner.type === 'yours' ? rule.why : guide.explanation,
+            explanation: facts ? `${rule!.why} ${facts.explanation}` : rule && owner.type === 'yours' ? rule.why : guide.explanation,
             advice: adviceOf(pick.kind, rule, guide.advice, owner, settings, context.bukkit || context.proxy !== null),
             settings,
             forkSettings: forkSettingsOf(pick, evidence, context),
@@ -518,7 +542,7 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
             rule: rule?.id ?? null,
             confidence: confidenceOf(pick, evidence, context),
             confirm: `Record again with "${check.command}". ${targetText(check, title)[1]}`,
-            limit: limitOf(pick, context),
+            limit: facts?.limit ?? limitOf(pick, context),
         };
         problem.brief = writeBrief(problem, { ...context.brief, version: subject.version, settingsChecked: context.settings !== null });
         problems.push(problem);

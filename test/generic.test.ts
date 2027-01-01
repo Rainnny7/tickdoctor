@@ -30,7 +30,7 @@ test('a report is analysed with no config file', () => {
 });
 
 test('the verdict comes before the details, and the JSON carries the same findings', () => {
-    const text = cli([PROFILE]).stdout;
+    const text = cli([PROFILE, '--details']).stdout;
     const verdict = text.search(/^\[(OK|SPIKES|OVERLOADED|UNKNOWN)\]/m);
     assert.ok(verdict >= 0 && verdict < text.indexOf('\nDetails\n'), text.slice(0, 800));
 

@@ -105,6 +105,11 @@ export const AREAS = {
         explanation: 'The whole command list is walked and permission-checked for each player it is sent to.',
         advice: [safe('Look for a plugin that refreshes commands or permissions on a timer. It should do so only for a player whose permissions changed.')],
     },
+    'data-pack-functions': {
+        title: 'Functions of data packs',
+        explanation: 'Data packs can run commands at the start of every tick.',
+        advice: [safe('Turn data packs off one at a time, and record again after each.')],
+    },
 } satisfies Record<string, AreaGuide>;
 
 export type AreaId = keyof typeof AREAS;
@@ -185,6 +190,7 @@ const AREA_FRAMES: Array<[AreaId, RegExp]> = [
     ['inventory-sync', /^net\.minecraft\.world\.inventory\.(AbstractContainerMenu|InventoryMenu)#(broadcastChanges|broadcastFullState|broadcastSlotChange|m_38946_)$|^net\.minecraft\.class_1703#method_7623$|^net\.minecraft\.inventory\.Container#func_75142_b$/],
     ['explosions', /^net\.minecraft\.world\.level\.(Explosion|ServerExplosion)#(explode|m_46061_|finalizeExplosion)$/],
     ['command-list', /^net\.minecraft\.commands\.Commands#(sendCommands|sendAsync|fillUsableCommands)$/],
+    ['data-pack-functions', /^net\.minecraft\.server\.ServerFunctionManager#(tick|executeTagFunctions|execute)$/],
 ];
 
 /** What the update of a player is made of, in words. */

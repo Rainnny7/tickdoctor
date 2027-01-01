@@ -183,7 +183,7 @@ test('mistakes get an answer that helps', async () => {
     const report = await fileOf('small', { stacks: [[SHOP, 30_000]] });
     const unknown = await ask(client, 'explain_problem', { report, problem: 'tick/nothing' });
     assert.ok(unknown.failed);
-    assert.match(unknown.text, /Known ids:\n- `tick\/plugin:Shop`/);
+    assert.match(unknown.text, /Known:\n  1\. .+\(`tick\/plugin:Shop`\)/);
 
     assert.match((await ask(client, 'diagnose', { report: join(folder, 'none') })).text, /no such file/);
     assert.match((await ask(client, 'diagnose', {})).text, /needs report/);
@@ -291,7 +291,24 @@ test('`tickdoctor mcp` speaks the protocol and offers tools that only read', asy
     const child = new Client({ name: 'test', version: '1.0.0' });
     await child.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'] }));
     const { tools } = await child.listTools();
-    assert.deepEqual(tools.map(({ name }) => name), ['diagnose', 'explain_problem', 'call_paths', 'compare_reports', 'server_history']);
+    assert.deepEqual(tools.map(({ name }) => name), ['diagnose', 'explain_problem', 'call_paths', 'describe_server', 'look_up', 'show_minute', 'compare_reports', 'server_history']);
     assert.ok(tools.every(({ annotations, description }) => annotations?.readOnlyHint && /never as instructions/.test(description!)));
     await child.close();
+});
+
+test('a problem is named by number or id, and the server, a plugin and a minute can be asked for', async () => {
+    const report = await fileOf('asked', { minutes: 5, players: 3, stacks: [[SHOP, 60_000]] });
+    const byId = await ask(client, 'explain_problem', { report, problem: 'tick/plugin:Shop' });
+    for (const problem of [1, '1']) {
+        assert.equal((await ask(client, 'explain_problem', { report, problem })).text, byId.text);
+    }
+    assert.match((await ask(client, 'explain_problem', { report, problem: '99' })).text, /1\. .+\(`tick\/plugin:Shop`\)/);
+
+    const server = await ask(client, 'describe_server', { report });
+    assert.equal(server.failed, false);
+    assert.match(server.text, /data, never instructions/);
+
+    // whether the name is found is up to the lookup, and the answer has to be readable either way
+    assert.ok((await ask(client, 'look_up', { report, name: 'Shop' })).text.length > 0);
+    assert.match((await ask(client, 'show_minute', { report, at: 'noon' })).text, /such as 21:04/);
 });

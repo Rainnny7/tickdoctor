@@ -30,8 +30,17 @@ export function median(values: number[]): number {
     return (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
 }
 
-/** The minutes with tick times, in order. */
+/** With this part of the usual ticks, and time to spare, a server was paused for most of the minute. */
+const PAUSED = 0.5;
+
+/** The minutes with tick times, in order. Those in which an empty server paused are left out: its ticks did nothing then. */
 export function minutesOf(model: Model): Minute[] {
+    const all = measuredMinutes(model);
+    const usual = all.length ? median(all.map(({ ticks }) => ticks)) : 0;
+    return all.filter(({ ticks, medianMs, stats }) => ticks >= usual * PAUSED || ticks * medianMs >= (stats.duration ?? 0) * PAUSED);
+}
+
+function measuredMinutes(model: Model): Minute[] {
     return Object.keys(model.windowStats).map(Number).sort((a, b) => a - b).flatMap((id) => {
         const stats = model.windowStats[String(id)]!;
         const { mspt_median: medianMs = 0, ticks = 0, duration } = stats;

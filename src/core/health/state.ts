@@ -57,10 +57,11 @@ export function stateOf(model: Model, findings: FindingsResult, settings: StateS
         gameRules: model.metadata.platform_statistics?.world?.game_rules ?? [],
         target,
         healthy: false,
+        crowds: findings.crowds,
     };
     return {
         worthChecking: slow && !isGameClient(model) ? worthChecking(context, named) : [],
         knownSettings: knownSettings(context),
-        overlaps: findOverlaps(settings.overlapGroups, model.metadata.sources, target.platform, measuredPlugins(findings)),
+        overlaps: findOverlaps(settings.overlapGroups, model.metadata.sources, target.platform, measuredPlugins(findings), model.classSources),
     };
 }

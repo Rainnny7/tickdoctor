@@ -24,11 +24,15 @@ const TEXTS: Record<FailureKind, { title: string; what: string; next: string }> 
 /** Where the message says no more than the text does. */
 const SAYS_ALL: ReadonlySet<FailureKind> = new Set<FailureKind>(['link', 'gone', 'too-large', 'empty', 'heap-dump']);
 
-/** The page for something that failed. */
-export function failureView({ kind, message, position }: Failure): HTMLElement {
+/** Where trying again can help, since the mistake lies on the way and not in the report. */
+const PASSES: ReadonlySet<FailureKind> = new Set<FailureKind>(['network', 'server', 'unexpected']);
+
+/** The page for something that failed. `retry` tries it once more. Null where that is not possible. */
+export function failureView({ kind, message, position }: Failure, retry: (() => void) | null): HTMLElement {
     const { title, what, next } = TEXTS[kind];
     return h('article', { class: 'failure' },
         headline('warning', title, what, position && h('p', {}, `Report ${position.number} of ${position.of} from ${position.side}.`)),
         h('p', {}, h('strong', {}, 'What to do: '), next),
-        !SAYS_ALL.has(kind) && h('p', { class: 'quiet' }, 'Message: ', message));
+        !SAYS_ALL.has(kind) && h('p', { class: 'quiet' }, 'Message: ', message),
+        retry && PASSES.has(kind) && h('button', { type: 'button', class: 'main', click: retry }, 'Try again'));
 }

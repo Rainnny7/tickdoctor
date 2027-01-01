@@ -57,7 +57,7 @@ export function stepsTo(forest: Forest, table: FrameTable, pick: Pick): Part[] {
         const keys: number[] = [];
         for (let up = forest.parent[entry]!; up >= 0 && !factsAt(up).endsPlugin; up = forest.parent[up]!) {
             const facts = factsAt(up);
-            if (!facts.library && facts.place?.type !== 'pass' && !MEANINGLESS.test(facts.key) && !keys.includes(facts.keyId)) {
+            if (!facts.library && !facts.dispatch && facts.place?.type !== 'pass' && !MEANINGLESS.test(facts.key) && !keys.includes(facts.keyId)) {
                 keys.push(facts.keyId);
             }
         }

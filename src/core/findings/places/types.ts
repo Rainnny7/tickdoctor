@@ -23,9 +23,20 @@ export interface Place {
     x: number;
     z: number;
     chunks: number;
+    /** Without displays and markers, which do nothing on their own. */
     entities: number;
     /** All types there, the most frequent first. */
     types: TypeAtPlace[];
+}
+
+/** What one chunk holds, without what is only there to be looked at. */
+export interface FilledChunk {
+    world: string;
+    /** Chunk coordinates. */
+    x: number;
+    z: number;
+    entities: number;
+    counts: Record<string, number>;
 }
 
 /** What the statistics of a report say about its entities. */
@@ -39,6 +50,8 @@ export interface Crowds {
     types: TypeCount[];
     /** The crowded places, the fullest first. */
     places: Place[];
+    /** Every chunk with at least one entity that costs more than being shown. */
+    filled: FilledChunk[];
 }
 
 /** The places that bear on one problem, or why none can be named. */

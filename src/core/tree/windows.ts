@@ -245,15 +245,19 @@ export function hottest(frames: Iterable<SelfSeries>, all: WindowInfo[], limit =
 }
 
 /**
- * Players on average over the minutes, or at the end where the minutes do not say.
- * Minutes that all say 0 beside players at the end come from a version of spark
- * that did not count them.
+ * Whether the minutes say how many players were on. Minutes that all say 0 beside
+ * players at the end come from a version of spark that did not count them.
  */
-export function averagePlayers({ metadata, windowStats }: Model): number | null {
+export function minutesCountPlayers({ metadata, windowStats }: Model): boolean {
     const counts = Object.values(windowStats).flatMap(({ players }) => players ?? []);
-    const atEnd = metadata.platform_statistics?.player_count ?? null;
-    return counts.some((count) => count > 0) || (counts.length > 0 && !atEnd)
-        ? counts.reduce((sum, count) => sum + count, 0) / counts.length : atEnd;
+    return counts.some((count) => count > 0) || (counts.length > 0 && !metadata.platform_statistics?.player_count);
+}
+
+/** Players on average over the minutes, or at the end where the minutes do not say. */
+export function averagePlayers(model: Model): number | null {
+    const counts = Object.values(model.windowStats).flatMap(({ players }) => players ?? []);
+    return minutesCountPlayers(model)
+        ? counts.reduce((sum, count) => sum + count, 0) / counts.length : model.metadata.platform_statistics?.player_count ?? null;
 }
 
 /** What a server counts every minute, on average over them. Null when none says. */

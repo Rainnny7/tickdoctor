@@ -13,7 +13,7 @@ import { decode, type Decoded } from '../core/format/decode.ts';
 import { NO_SOURCE } from '../core/format/source.ts';
 import type { Model, SparkType } from '../core/format/types.ts';
 import { judgeHealth, stateOf, type StateSettings } from '../core/health/index.ts';
-import { callPaths, healthResult, heapResult, problemIds, profileResult, safeReport, type CallPaths, type Lookup, type LookupName, type ReportResult } from '../core/result/index.ts';
+import { callPaths, healthResult, heapResult, lookUp, lookupNames, problemIds, profileResult, safeReport, type CallPaths, type Lookup, type LookupName, type ReportResult } from '../core/result/index.ts';
 import { selectRules, targetOf } from '../core/rules/index.ts';
 import { modelEnvironment } from '../core/runtime/environment.ts';
 import { buildModel } from '../core/tree/tree.ts';
@@ -109,8 +109,8 @@ export async function judgeReport(buffer: Uint8Array, type: SparkType | null, { 
             });
             return paths;
         },
-        find: async () => null,
-        names: async () => [],
+        find: (name) => lookUp(input, name),
+        names: () => lookupNames(input),
         savedFile: false,
         bytes: weigh(model),
     };

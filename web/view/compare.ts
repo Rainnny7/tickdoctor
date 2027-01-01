@@ -6,6 +6,7 @@
 import { MAX_REPORTS } from '../../src/core/compare/comparable.ts';
 import { answerParts, changeText } from '../../src/core/compare/text.ts';
 import type { ComparedReport, Comparison } from '../../src/core/result/types.ts';
+import { SAVED_FILE_NOTICE } from '../../src/report/saved.ts';
 import { codeIn } from '../address.ts';
 import type { Source } from '../worker/messages.ts';
 import { announce, command, copyButton } from './copy.ts';
@@ -30,9 +31,10 @@ function reportsTable({ before, after }: Comparison): Child {
     return table('The reports', ['Report', 'Recorded', 'Length', 'Players', 'TPS', 'Normal tick', '95% under'], [...before.map(row('Before')), ...after.map(row('After'))], [1, 2]);
 }
 
-/** The page of a comparison. `link` is null when a file is part of it. */
-export function comparisonView(comparison: Comparison, link: string | null): HTMLElement {
+/** The page of a comparison. `link` is null when a file is part of it, and `savedFile` is set when one of them was a saved result. */
+export function comparisonView(comparison: Comparison, link: string | null, savedFile: boolean): HTMLElement {
     const { refused, server, changes, limits, next, before, after } = comparison;
+    const notice = savedFile && h('p', { class: 'notice' }, SAVED_FILE_NOTICE);
     const share = [
         h('div', { class: 'actions' }, link !== null && copyButton('Copy link to share', () => link)),
         h('p', { class: 'quiet' }, link !== null
@@ -40,12 +42,12 @@ export function comparisonView(comparison: Comparison, link: string | null): HTM
             : 'There is a file in this comparison, so it has no link to share. The files never left your computer.'),
     ];
     if (refused.length || !server) {
-        return h('article', {}, h('div', { class: 'verdict' }, headline('unknown', 'These reports cannot be compared', 'Comparing them would only mislead:'), list(refused)));
+        return h('article', {}, notice, h('div', { class: 'verdict' }, headline('unknown', 'These reports cannot be compared', 'Comparing them would only mislead:'), list(refused)));
     }
     const { severity, word, text } = outcome(comparison, server);
     const told = changes.slice(0, CHANGES_SHOWN).map((change) => changeText(change, mark));
     return h('article', {},
-        h('div', { class: 'about' }, h('p', {}, `${plural(before.length, 'report')} from before against ${after.length} from after`), share),
+        h('div', { class: 'about' }, h('p', {}, `${plural(before.length, 'report')} from before against ${after.length} from after`), notice, share),
         h('div', { class: 'verdict' }, headline(severity, word, text)),
         answerParts(comparison, mark).map(({ heading, lines }) => section(heading === 'Result' ? 'In short' : heading,
             h('ul', { class: 'answers' }, lines.map(({ text, under }) => h('li', {}, prose(text), list(under)))))),

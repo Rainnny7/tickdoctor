@@ -49,7 +49,7 @@ rules:
           - { class: kotlinx.coroutines.AbstractCoroutine, method: start }
           - { class: kotlinx.coroutines.CoroutineStart, method: invoke }
       maxDepth: 5
-    why: Each launch, async or withContext creates several objects and hands the work to another thread. For very small jobs that costs more than the job itself.
+    why: Each launch, async or withContext creates several objects, and launch and async usually hand the work to another thread. withContext does so only when it changes the dispatcher. For very small jobs that costs more than the job itself.
     fix:
       developer: Start one coroutine for many small jobs instead of one for each entity or tick. Call plain functions directly when nothing has to wait.
     source: https://kotlinlang.org/docs/coroutines-basics.html

@@ -289,3 +289,26 @@ test('exposes TPS and tick times over both periods', async () => {
     assert.deepEqual(env.msptLast1m, { mean: 80, median: 70, p95: 120, max: 400 });
     assert.equal(env.collector, null);
 });
+
+test('traffic is summed over real interfaces, without loopback and virtual doubles', async () => {
+    const { describeEnvironment } = await import('../src/core/runtime/environment.ts');
+    const average = (mean: number) => ({ mean, median: mean, min: mean, max: mean, percentile95: mean });
+    const traffic = (bytes: number) => ({
+        rx_bytes_per_second: average(bytes), tx_bytes_per_second: average(bytes * 2), rx_packets_per_second: average(bytes / 100), tx_packets_per_second: average(bytes / 50),
+    });
+    const networkOf = (names: string[]) => describeEnvironment({
+        system_statistics: { net: Object.fromEntries(names.map((name) => [name, traffic(1000)])) },
+    }, { hasNativeSymbols: true, engine: 'ASYNC' })!.network;
+    assert.deepEqual(networkOf(['lo', 'eth0', 'enp3s0', 'docker0', 'br-1a2b', 'veth12ab', 'tun0', 'wg0', 'bond0', 'eth0.100']),
+        { receivedBytesPerSecond: 2000, sentBytesPerSecond: 4000, receivedPacketsPerSecond: 20, sentPacketsPerSecond: 40 });
+    assert.equal(networkOf(['lo', 'docker0']), null);
+    assert.equal(networkOf([]), null);
+});
+
+test('the traffic of a report survives its cleaning', async () => {
+    const { judgeReport } = await import('../src/report/judge.ts');
+    const { unpack } = await import('../src/report/unpack.ts');
+    const { exampleFile } = await import('./support/example.ts');
+    const { result } = await judgeReport(await unpack(new Uint8Array(await exampleFile())), null);
+    assert.ok(result.runtime!.network!.sentBytesPerSecond > 0);
+});

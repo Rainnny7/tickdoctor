@@ -14,13 +14,16 @@ server a report is from. A name is up to 40 letters, digits, `-` and `_`. Upper 
 lower case are the same server.
 
 The result is stored, never the report, and without the parts of `--include-private`.
-Saving the same report again replaces the earlier entry. A report that does not say
-when it was made cannot be saved.
+An entry is named by the time the recording ended (UTC) and by its kind, such as
+`20261205-025054-time`. Saving the same report again replaces the earlier entry. Two
+reports of a profiler that kept running end at different times, so both are kept. Entries
+of older versions, which were named by the start, get their new name with the next save. A
+report that does not say when it was made cannot be saved.
 
 The normal output stays as it is, and the note that it was saved goes to the error output,
 so `--json --save survival` still prints clean JSON. `--save` is refused together with
-`--thread`, `--tick-threads`, `--limit`, `--ours`, `--include-private`, `--explain`, `--flags`
-and `scan`: what they make is not the whole result, or not the safe one.
+`--thread`, `--tick-threads`, `--limit`, `--ours`, `--include-private`, `--explain`, `--find`,
+`--at`, `--flags` and `scan`: what they make is not the whole result, or not the safe one.
 
 ## Look
 
@@ -47,7 +50,8 @@ The table shows the newest 10 reports, newest last. An AI agent sees the same wi
 
 ## Compare
 
-`history survival` ends with a command that compares two saved results:
+`history survival` ends with a command that compares the newest two of the shown results
+that can be compared. When no two can, it says why:
 
 ```bash
 tickdoctor compare saved:survival/20261205-025054-time saved:survival/20261212-025054-time

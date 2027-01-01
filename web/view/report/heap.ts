@@ -3,10 +3,10 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { Heap } from '../../src/core/result/types.ts';
-import { fold, h, section, table, type Child } from './dom.ts';
-import { bytes, count, percent } from './format.ts';
-import { headline } from './headline.ts';
+import type { Heap } from '../../../src/core/result/types.ts';
+import { fold, h, section, table, type Child } from '../dom.ts';
+import { bytes, count, percent } from '../format.ts';
+import { headline } from '../headline.ts';
 
 /** Rows that are open at once. The rest is only of use when one looks for a certain type. */
 const OPEN_ROWS = 25;

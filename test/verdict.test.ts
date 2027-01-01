@@ -12,7 +12,7 @@ import { slowTicksExplain } from '../src/core/findings/behind.ts';
 import { findProblems, renderProblems, type FindingsResult } from '../src/core/findings/index.ts';
 import type { Model, WindowStatistics } from '../src/core/format/types.ts';
 import { describeEnvironment } from '../src/core/runtime/environment.ts';
-import { madeUp, SHOP, ZOMBIE, type MadeUp } from './support/madeup.ts';
+import { IDLE, madeUp, SHOP, ZOMBIE, type MadeUp } from './support/madeup.ts';
 
 /** Shop's task while the server waits for the next tick, so no tick time includes it. */
 const BETWEEN = ['java.lang.Thread#run', 'net.minecraft.server.MinecraftServer#runServer', 'net.minecraft.server.MinecraftServer#waitUntilNextTick',
@@ -20,7 +20,7 @@ const BETWEEN = ['java.lang.Thread#run', 'net.minecraft.server.MinecraftServer#r
 
 /** The findings on a server whose minutes differ as `minute` says. */
 function findingsOf(options: MadeUp, minute: (index: number) => WindowStatistics = () => ({}), change: (model: Model) => void = () => {}): Promise<FindingsResult> {
-    const model = madeUp({ stacks: [[ZOMBIE, 60_000]], ...options });
+    const model = madeUp({ stacks: [[ZOMBIE, 60_000]], players: 5, ...options });
     model.windows.forEach((id, index) => Object.assign(model.windowStats[String(id)]!, minute(index)));
     change(model);
     return findProblems({
@@ -128,4 +128,73 @@ test('the cost of a plugin in a recording of slow ticks is per slow tick', async
     const text = renderProblems(await findingsOf({ ticksOver: { ms: 100, included: 100 }, stacks: [[SHOP, 20_000], [[...SHOP, 'net.minecraft.world.level.Level#getEntities'], 20_000], [ZOMBIE, 20_000]] }));
     assert.match(text.replace(/\s+/g, ' '), /own code 33\.3% \(\d+ ms per recorded slow tick\)/);
     assert.doesNotMatch(text, /ms per tick/);
+});
+
+test('a recording of a few seconds cannot call a server healthy, and still shows a problem', async () => {
+    const seconds = (length: number, ticks: number) => (model: Model): void => {
+        Object.assign(model.metadata, { end_time: model.metadata.start_time! + length * 1000 });
+        Object.assign(model.windowStats['1']!, { duration: length * 1000, ticks });
+    };
+    const tiny = await findingsOf({ players: 0 }, undefined, seconds(4, 80));
+    assert.equal(tiny.verdict.level, 'unknown');
+    assert.equal(tiny.verdict.headline, 'Cannot tell yet: this recording covers only 4 seconds, and nobody was on.');
+    assert.match(reasons(tiny), /Record for at least 10 minutes while players are on/);
+    assert.equal(tiny.nextStep!.command, '/spark profiler start --timeout 600');
+
+    const fewTicks = await findingsOf({}, undefined, seconds(40, 290));
+    assert.match(fewTicks.verdict.headline, /^Cannot tell yet: this recording holds only 290 ticks\.$/);
+    const slow = await findingsOf({ medianMs: 90, tps: 11 }, undefined, seconds(10, 110));
+    assert.equal(slow.verdict.level, 'overloaded');
+});
+
+test('a quiet server with players is healthy, and an empty one is told that nobody was on', async () => {
+    const quiet = await findingsOf({ minutes: 10, players: 1, medianMs: 1, p95Ms: 2, maxMs: 5 });
+    assert.equal(quiet.verdict.headline, 'No problem found: the server keeps up.');
+    const empty = await findingsOf({ minutes: 10, players: 0 });
+    assert.equal(empty.verdict.level, 'healthy');
+    assert.match(empty.verdict.headline, /but nobody was on\.$/);
+});
+
+test('a server that pauses while it is empty is not overloaded', async () => {
+    const paused: WindowStatistics = { tps: 1, ticks: 60, mspt_median: 10, mspt_max: 20, players: 0 };
+    const earlierOn = await findingsOf({ platform: 'Fabric', minutes: 10 }, (index) => (index < 6 ? paused : { players: 4 }));
+    assert.equal(earlierOn.verdict.level, 'healthy');
+    assert.match(reasons(earlierOn), /in 6 of 10 minutes the server hardly ticked .* Nobody was on then/);
+
+    const atEnd = await findingsOf({ platform: 'Fabric', minutes: 10, tps: 3, medianMs: 10, p95Ms: 15, maxMs: 30 }, (index) => (index < 5 ? { tps: 20, players: 4 } : paused));
+    assert.equal(atEnd.verdict.level, 'healthy', 'the rate of the last 5 minutes is that of the pause');
+
+    const playing = await findingsOf({ minutes: 10, tps: 3, medianMs: 10, p95Ms: 15, maxMs: 30 }, () => ({ ...paused, tps: 3, ticks: 180, players: 8 }));
+    assert.equal(playing.verdict.level, 'overloaded', 'nobody pauses a server with players on');
+});
+
+test('a tick rate that someone changed is not held against the server', async () => {
+    const lowered = await findingsOf({ minutes: 10 }, (index) => (index < 5 ? { tps: 10, ticks: 600, mspt_median: 10, mspt_max: 20 } : {}));
+    assert.equal(lowered.verdict.level, 'healthy');
+    assert.match(reasons(lowered), /in 5 of 10 minutes it ran at a steady 10 ticks per second with short ticks/);
+    const sprint = await findingsOf({ minutes: 10 }, (index) => (index < 2 ? { tps: 60, ticks: 3600, mspt_median: 10, mspt_max: 20 } : {}));
+    assert.match(reasons(sprint), /in 2 of 10 minutes it ran faster than its target/);
+    const uneven = await findingsOf({ minutes: 10 }, (index) => (index < 5 ? { tps: 10 + index * 0.7, ticks: 600, mspt_median: 10, mspt_max: 20 } : {}));
+    assert.equal(uneven.verdict.level, 'overloaded', 'a rate that moves was not set');
+    const always = await findingsOf({ minutes: 10, tps: 10, medianMs: 10, p95Ms: 15, maxMs: 20 });
+    assert.match(reasons(always), /someone may also have set it with \/tick rate/, 'nothing shows that it was changed, so it is only named');
+});
+
+test('the slowest tick is given with its minute', async () => {
+    const result = await findingsOf({ minutes: 10 }, (index) => ({ start_time: Date.UTC(2026, 0, 1, 10, index), mspt_max: index === 3 ? 180 : 60 + index }));
+    assert.match(reasons(result), /180 ms, in the minute from 10:03 UTC/);
+    assert.equal(reasons(result).match(/180 ms/g)!.length, 1);
+});
+
+test('the Java sampler gives slow ticks no more than the slowest one took', async () => {
+    const options: MadeUp = { engine: 'JAVA', stacks: [[SHOP, 60_000]], ticksOver: { ms: 100, included: 100 }, maxMs: 200 };
+    const above = await findingsOf(options);
+    assert.equal(above.main!.msPerTick, null);
+    assert.match(above.main!.notes.join(' '), /more for each slow tick than the slowest one took/);
+    assert.equal((await findingsOf({ ...options, maxMs: 700 })).main!.msPerTick, 600);
+});
+
+test('the time a tick thread waited is named as spare', async () => {
+    const result = await findingsOf({ stacks: [[ZOMBIE, 15_000], [IDLE, 45_000]] });
+    assert.match(result.limits.join(' '), /For 75% of the recorded time, the tick thread only waited for the next tick\. That is spare time/);
 });

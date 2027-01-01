@@ -9,6 +9,7 @@
  */
 import { findSetting, type Setting, type SettingPlace, type Target } from '../../rules/index.ts';
 import type { KnownSetting, SettingAdvice, SettingValue } from '../types.ts';
+import { mostMobsInChunk, type Crowds } from '../places/index.ts';
 import { dialOf, type Dial, type SettingUse } from './dials.ts';
 import { plainValue, type SettingsFiles, type WorldValue } from './files.ts';
 import { GAME_RULES, readGameRule, type GameRules } from './rules.ts';
@@ -22,6 +23,8 @@ export interface SettingsContext {
     gameRules: GameRules;
     /** Whether the server keeps up, so that nothing has to change. */
     healthy: boolean;
+    /** Where the entities were, or null when the report does not say. Left out by who does not know. */
+    crowds?: Crowds | null;
 }
 
 /** A cost smaller than this percent is not worth giving players less for. */
@@ -67,10 +70,21 @@ export function adviseOne(id: string, percent: number, context: SettingsContext)
 }
 
 /** Every setting of the catalogue that the report has a value for, at the default or not. */
-export const knownSettings = (context: SettingsContext): KnownSetting[] => [...context.catalogue.keys()].flatMap((id) => {
-    const read = valuesOf(id, context);
-    return Array.isArray(read) ? [] : read.values.flatMap(({ world, key, value }) => (value === null ? [] : [{ id, world, key, now: value }]));
-});
+export function knownSettings(context: SettingsContext): KnownSetting[] {
+    // the setting that overrules another is in the catalogue too, and both read the same line of a file
+    const seen = new Set<string>();
+    return [...context.catalogue.keys()].flatMap((id) => {
+        const read = valuesOf(id, context);
+        return Array.isArray(read) ? [] : read.values.flatMap(({ world, file, key, value }) => {
+            const line = JSON.stringify([world, file, key]);
+            if (value === null || seen.has(line)) {
+                return [];
+            }
+            seen.add(line);
+            return [{ id, world, key, now: value }];
+        });
+    });
+}
 
 /** The values in force of one setting, or the advice that says why there are none. */
 function valuesOf(id: string, context: SettingsContext): Values | SettingAdvice[] {
@@ -123,7 +137,8 @@ function gameRuleValues(setting: Setting, place: SettingPlace, context: Settings
 }
 
 function judgeAll(setting: Setting, place: SettingPlace, dial: Dial | null, values: InForce[], percent: number, context: SettingsContext): SettingAdvice[] {
-    const judged = values.map((value) => judge(setting, place, dial, value, percent, context));
+    const own = new Set(values.flatMap(({ world }) => world ?? []));
+    const judged = values.map((value) => onlyWhereCrowded(judge(setting, place, dial, value, percent, context), own, context.crowds));
     // of many worlds, those with a change to make matter most
     const [first, ...others] = judged;
     const shown = others.sort((a, b) => Number(b.suggested !== null) - Number(a.suggested !== null)).slice(0, MAX_WORLDS);
@@ -131,6 +146,27 @@ function judgeAll(setting: Setting, place: SettingPlace, dial: Dial | null, valu
         first!.reason += ` ${others.length - shown.length} more worlds have a value of their own.`;
     }
     return [first!, ...shown];
+}
+
+/** Limits on how many mobs count in one spot. They do nothing where fewer stand together. */
+const PER_SPOT: ReadonlySet<string> = new Set(['max-entity-cramming', 'max-entity-collisions']);
+
+/**
+ * Takes back the advice to lower such a limit where no chunk holds that many mobs.
+ * `own` are the worlds with a value of their own, which the shared one is not for.
+ */
+function onlyWhereCrowded(advice: SettingAdvice, own: ReadonlySet<string>, crowds: Crowds | null | undefined): SettingAdvice {
+    const { id, world, suggested } = advice;
+    if (crowds === undefined || !PER_SPOT.has(id) || typeof suggested !== 'number') {
+        return advice;
+    }
+    const most = crowds && mostMobsInChunk(crowds, (name) => (world === null ? !own.has(name) : name === world));
+    if (most !== null && most > suggested) {
+        return advice;
+    }
+    const reason = most === null ? 'The report does not say how many mobs stand together, so nobody can tell whether a lower limit would change anything.'
+        : `No chunk ${world === null ? '' : 'there '}held more than ${most} mobs, so a limit of ${show(suggested)} would change nothing now.`;
+    return { ...advice, status: 'shown', suggested: null, reason };
 }
 
 /**

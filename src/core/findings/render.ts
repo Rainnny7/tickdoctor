@@ -1,17 +1,24 @@
 /**
- * The findings as text: about one screen, for a person who has a slow server and
- * has never opened a profiler.
+ * The findings as text, for a person who has a slow server and has never opened a
+ * profiler: short by default on the command line, and with every row in full.
  *
  * @author Braydon (Rainnny)
  */
 import { ONE_MOMENT, placeText } from './places/index.ts';
 import { show } from './settings/advice.ts';
-import type { Advice, FindingsResult, Measure, Part, Problem, ProblemGroup } from './types.ts';
-import { costText, ownCostText, SUMS_RANK_LOWER, sumsRankLower, unitText } from './wording.ts';
+import type { Advice, FindingsResult, Measure, Part, Problem, ProblemGroup, WorkStarts } from './types.ts';
+import { clockText, costText, listed, ownCostText, SUMS_HEADING, SUMS_RANK_LOWER, sumsRankLower, unitText } from './wording.ts';
 
 const WIDTH = 96;
 /** The first problems are worth the space. The rest get two lines. */
 const DETAILED = 3;
+/** Rows of each other group of threads in the short form. */
+const OTHER_ROWS = 3;
+/** Minutes with a long tick that the short form tells about. */
+const MINUTES_TOLD = 3;
+const ENTRIES_TOLD = 5;
+/** Lines of notes and side findings in the short form. */
+const NOTES_TOLD = 3;
 const INDENT = ' '.repeat(12);
 
 /** Report text is untrusted, so nothing in it may steer the terminal. */
@@ -85,12 +92,70 @@ function renderParts(parts: Part[], label: string, lines: number): string[] {
     return out;
 }
 
+const KIND_NAMES: Record<WorkStarts['kinds'][number]['kind'], string> = {
+    'task': 'tasks', 'event': 'events', 'command': 'commands', 'mob-goal': 'mob goals', 'packet': 'packets', 'other': 'not shown by the stack',
+};
+
+/**
+ * How the server comes to run a plugin: one line of kinds, then the methods it starts
+ * with. `name` quotes a name from the report.
+ */
+export function startsText(starts: Pick<WorkStarts, 'more'> & {
+    kinds: Array<{ kind: WorkStarts['kinds'][number]['kind']; percentOfProblem: number }>;
+    entries: Array<{ name: string; percentOfProblem: number }>;
+}, name: (text: string) => string = (text) => text): string[] {
+    const kinds = starts.kinds.filter(({ percentOfProblem }) => percentOfProblem >= 0.5).map(({ kind, percentOfProblem }) => `${KIND_NAMES[kind]} ${percentOfProblem.toFixed(0)}%`).join(', ');
+    const top = starts.entries.slice(0, ENTRIES_TOLD);
+    const more = starts.more + starts.entries.length - top.length;
+    return [
+        ...(kinds ? [kinds] : []),
+        ...(top.length ? [`${top.map((entry) => `${name(entry.name)} ${entry.percentOfProblem.toFixed(0)}%`).join(', ')}${more > 0 ? `, and ${more} more` : ''}`] : []),
+    ];
+}
+
+function startsLines(problem: Problem): string[] {
+    const [first, ...rest] = problem.starts ? startsText(problem.starts) : [];
+    return first === undefined ? [] : [...wrap(first, INDENT, 'starts:    '), ...rest.flatMap((line) => wrap(line, INDENT, 'top:       '))];
+}
+
+function suspectLines({ suspects }: Problem): string[] {
+    return suspects ? [
+        ...wrap(suspects.text, INDENT, 'suspects:  '),
+        ...suspects.found.flatMap(({ name, plugin, percent }) => wrap(`${name} (${plugin}) ${percent.toFixed(1)}%`, `${INDENT}           `, '- ')),
+    ] : [];
+}
+
+function titleLine(problem: Problem, group: ProblemGroup, rank: number, measure: Measure): string {
+    const cost = costText(problem.cost, group.slowTicksOverMs, measure);
+    const yours = problem.owner.type === 'yours' ? ' [your code]' : '';
+    return clean(` ${String(rank).padStart(2)}. ${problem.cost.percent.toFixed(1).padStart(4)}%  ${problem.title}${yours}${cost ? `  (${cost})` : ''}`);
+}
+
+/** What the short form says under one of the first problems: where, how it starts and what to do. */
+function shortRows(problem: Problem, group: ProblemGroup): string[] {
+    const { evidence, confidence } = problem;
+    const own = ownCostText(problem.cost, problem.ownCost, group.host, group.slowTicksOverMs);
+    const where = evidence.sites.length ? evidence.sites : evidence.inside;
+    const [first] = problem.advice;
+    const [source] = problem.source;
+    return [
+        ...(own ? wrap(own, INDENT, 'cost:      ') : []),
+        // the entry points of a plugin say where its work starts, so a second list of methods would only repeat them
+        ...(where.length && !problem.starts?.entries.length ? renderParts(where, evidence.sites.length ? 'where:     ' : 'mostly:    ', 1) : []),
+        ...startsLines(problem),
+        ...suspectLines(problem),
+        ...(problem.places?.status === 'found' ? problem.places.places.slice(0, 1).flatMap((place) => wrap(placeText(place), INDENT, 'look at:   ')) : []),
+        ...(source ? [clean(`${INDENT}source:    ${source.method} at ${source.file}:${source.line}`)] : []),
+        // an optional row is not an order: nothing is wrong on a server that keeps up
+        ...(first ? wrap(adviceText(first), INDENT, problem.check.optional ? 'could:     ' : 'do:        ') : []),
+        ...(confidence.level === 'low' ? wrap(`low: ${confidence.reason}`, INDENT, 'certainty: ') : []),
+    ];
+}
+
 function renderProblem(problem: Problem, group: ProblemGroup, rank: number, measure: Measure, detailed: boolean): string[] {
     const { evidence, confidence } = problem;
-    const cost = costText(problem.cost, group.slowTicksOverMs, measure);
     const own = ownCostText(problem.cost, problem.ownCost, group.host, group.slowTicksOverMs);
-    const yours = problem.owner.type === 'yours' ? ' [your code]' : '';
-    const out = [clean(` ${String(rank).padStart(2)}. ${problem.cost.percent.toFixed(1).padStart(4)}%  ${problem.title}${yours}${cost ? `  (${cost})` : ''}`)];
+    const out = [titleLine(problem, group, rank, measure)];
 
     if (own) {
         out.push(...wrap(own, INDENT, 'cost:      '));
@@ -105,6 +170,8 @@ function renderProblem(problem: Problem, group: ProblemGroup, rank: number, meas
     if (!detailed) {
         return out;
     }
+    out.push(...startsLines(problem));
+    out.push(...suspectLines(problem));
     if (evidence.callers.length && problem.kind === 'plugin') {
         const share = Math.min(...evidence.callers.map((step) => step.percentOfProblem));
         out.push(...wrap(`${evidence.callers.map((step) => step.name).join(' > ')} (${share.toFixed(0)}% of it came this way)`, INDENT, 'led to by: '));
@@ -124,7 +191,7 @@ function renderProblem(problem: Problem, group: ProblemGroup, rank: number, meas
     }
     const [first, second] = problem.advice;
     if (first) {
-        out.push(...wrap(adviceText(first), INDENT, 'do:        '));
+        out.push(...wrap(adviceText(first), INDENT, problem.check.optional ? 'could:     ' : 'do:        '));
     }
     if (second && !second.gameplay) {
         out.push(...wrap(adviceText(second), INDENT, 'then:      '));
@@ -143,17 +210,36 @@ function renderProblem(problem: Problem, group: ProblemGroup, rank: number, meas
     return out;
 }
 
-function renderGroup(group: ProblemGroup, measure: Measure, detailed: number): string[] {
+/** One group of threads. `detailed` rows are told in full, or in the short form with a few lines each. */
+function renderGroup(group: ProblemGroup, measure: Measure, detailed: number, brief: boolean): string[] {
     const busy = group.averageBusyThreads !== null && group.role !== 'tick' ? `, ${group.averageBusyThreads < 0.05 ? 'less than 0.1' : group.averageBusyThreads.toFixed(1)} busy on average` : '';
     const out = wrap(`${group.title}, in % ${unitText(group.role, group.threadCount, measure, group.host === 'proxy')}${busy}`, '');
-    group.problems.forEach((problem, i) => out.push(...renderProblem(problem, group, i + 1, measure, i < detailed)));
-    const largest = group.unexplained.largest.filter(({ percent }) => percent >= 0.5).map(({ name, percent }) => `${name} ${percent.toFixed(1)}%`);
+    const ordered = listed(group.problems);
+    const shown = brief && detailed === 0 ? ordered.slice(0, OTHER_ROWS) : ordered;
+    const sums = shown.findIndex(({ spread }) => spread);
+    shown.forEach((problem, i) => {
+        if (i === sums) {
+            out.push(`  ${SUMS_HEADING}`);
+        }
+        if (!brief) {
+            out.push(...renderProblem(problem, group, i + 1, measure, i < detailed));
+        } else {
+            out.push(titleLine(problem, group, i + 1, measure), ...(i < detailed ? shortRows(problem, group) : []));
+        }
+    });
+    if (shown.length < ordered.length) {
+        out.push(`     and ${ordered.length - shown.length} more`);
+    }
+    const largest = brief ? [] : group.unexplained.largest.filter(({ percent }) => percent >= 0.5).map(({ name, percent }) => `${name} ${percent.toFixed(1)}%`);
     out.push(...wrap(`not listed: many small costs${largest.length ? `, the largest ${largest.join(', ')}` : ''}`, ' '.repeat(12), '')
         .map((line, i) => (i === 0 ? `     ${group.unexplained.percent.toFixed(1).padStart(4)}%  ${line.trimStart()}` : line)));
+    if (brief) {
+        return out;
+    }
     if (sumsRankLower(group.problems)) {
         out.push(...wrap(SUMS_RANK_LOWER, '  '));
     }
-    if (group.problems.slice(0, detailed).some(({ places }) => places?.status === 'found')) {
+    if (ordered.slice(0, detailed).some(({ places }) => places?.status === 'found')) {
         out.push(...wrap(ONE_MOMENT, '  '));
     }
     for (const note of group.notes) {
@@ -162,11 +248,31 @@ function renderGroup(group: ProblemGroup, measure: Measure, detailed: number): s
     return out;
 }
 
+/** The slow minutes: what was higher in them, and what can be said of the longest ticks. */
+function slowMinutes({ slowdown, minutes }: FindingsResult, brief: boolean): string[] {
+    const out: string[] = [];
+    if (slowdown && (!brief || slowdown.status === 'found')) {
+        const { status, text, costs, figures } = slowdown;
+        const differences = [...costs, ...figures];
+        out.push(...(status === 'found' ? ['What was different in the slow minutes'] : []), ...wrap(text, status === 'found' ? '  ' : ''));
+        out.push(...differences.slice(0, brief ? NOTES_TOLD : differences.length).flatMap((difference) => wrap(difference.text, '  ', '- ')));
+    }
+    const told = minutes.filter(({ text }) => text !== null);
+    // a minute with work that may be its long tick says the most
+    told.sort((a, b) => Number(b.unusual.some(({ suspect }) => suspect)) - Number(a.unusual.some(({ suspect }) => suspect)));
+    if (told.length) {
+        const first = told.slice(0, MINUTES_TOLD).sort((a, b) => a.startedAt - b.startedAt);
+        out.push('Minutes with a long tick (UTC)', ...first.flatMap(({ startedAt, text }) => wrap(text!, '  ', `${clockText(startedAt)}  `)));
+        out.push(`  ${told.length > first.length ? `and ${told.length - first.length} more. ` : ''}For one of them add --at and its time, such as --at ${clockText(first[0]!.startedAt)}`);
+    }
+    return out;
+}
+
 const LEVEL_MARKS = { healthy: 'OK', problem: 'PROBLEM', spikes: 'SPIKES', overloaded: 'OVERLOADED', unknown: 'UNKNOWN' } as const;
 
-/** The result as plain text for the top of a report. */
-export function renderProblems(result: FindingsResult): string {
-    const { verdict, suspect, answerable, main, others, machine, measure } = result;
+/** The result as plain text for the top of a report. `brief` is the short form of the command line. */
+export function renderProblems(result: FindingsResult, { brief = false } = {}): string {
+    const { verdict, suspect, answerable, main, others, machine, measure, nextStep, rhythm } = result;
     const once = verdict.level === 'spikes' && verdict.pattern?.kind === 'once';
     const out: string[] = [...wrap(verdict.headline, '', `[${once ? 'ONE FREEZE' : LEVEL_MARKS[verdict.level]}] `)];
     for (const reason of verdict.reasons) {
@@ -175,14 +281,22 @@ export function renderProblems(result: FindingsResult): string {
     if (suspect) {
         out.push(...wrap(suspect.text, '  '));
     }
-    if (verdict.capture) {
+    if (rhythm) {
+        out.push(...wrap(rhythm.text, '  '));
+    }
+    // a next step takes the place of a recording to make when it says the same, and always in the short form
+    const captureShown = (command: string): boolean => !nextStep || (!brief && nextStep.command !== command);
+    if (verdict.capture && captureShown(verdict.capture.command)) {
         out.push(...wrap(verdict.capture.why, '  '), `    ${verdict.capture.command}`);
+    }
+    if (nextStep) {
+        out.push(...wrap(nextStep.text, '', 'Next: '), ...(nextStep.command ? [clean(`    ${nextStep.command}`)] : []));
     }
 
     const likely = machine.filter((cause) => cause.likelyCause);
     const machineText = (causes: typeof machine): string[] => causes.flatMap((cause) => [
         ...wrap(cause.title, '  ', '- '),
-        ...wrap(`${cause.detail} ${cause.advice}`, '    '),
+        ...wrap(brief ? cause.advice : `${cause.detail} ${cause.advice}`, '    '),
     ]);
     if (likely.length) {
         out.push('', 'More likely the cause than anything in the list below', ...machineText(likely));
@@ -190,34 +304,40 @@ export function renderProblems(result: FindingsResult): string {
 
     if (!answerable.ok) {
         out.push('', ...wrap(answerable.message ?? '', ''));
-        if (answerable.capture) {
+        if (answerable.capture && captureShown(answerable.capture.command)) {
             out.push(...wrap(answerable.capture.why, '  '), `    ${answerable.capture.command}`);
         }
     } else if (main) {
-        out.push('', ...renderGroup(main, measure, DETAILED));
-        for (const group of others) {
-            out.push('', ...renderGroup(group, measure, 0));
+        if (verdict.level === 'healthy') {
+            out.push('', 'No problem was found, so nothing below has to be done. This is where its time goes.');
         }
-        out.push('', ...wrap('For everything about one of these, with its settings, a part for the developer and how to check the fix, add --explain and its number.', ''));
+        out.push('', ...renderGroup(main, measure, DETAILED, brief));
+        for (const group of others) {
+            out.push('', ...renderGroup(group, measure, 0, brief));
+        }
+        if (!brief) {
+            out.push('', ...wrap('For everything about one of these, with its settings, a part for the developer and how to check the fix, add --explain and its number.', ''));
+        }
     }
 
-    if (result.slowdown) {
-        const { status, text, costs, figures } = result.slowdown;
-        out.push('', ...(status === 'found' ? ['What was different in the slow minutes'] : []), ...wrap(text, status === 'found' ? '  ' : ''));
-        out.push(...[...costs, ...figures].flatMap((difference) => wrap(difference.text, '  ', '- ')));
+    const minutes = slowMinutes(result, brief);
+    if (minutes.length) {
+        out.push('', ...minutes);
     }
 
-    if (result.capacity) {
-        const { status, text } = result.capacity;
+    const { capacity } = result;
+    if (capacity && (!brief || capacity.status === 'estimate')) {
+        const { status, text } = capacity;
         out.push('', ...(status === 'estimate' ? ['How many players it can hold, roughly'] : []), ...wrap(text, status === 'estimate' ? '  ' : ''));
     }
 
     const possible = machine.filter((cause) => !cause.likelyCause);
     if (possible.length) {
-        out.push('', 'Also worth knowing (not part of the percentages)', ...machineText(possible));
+        out.push('', 'Also worth knowing (not part of the percentages)', ...(brief ? possible.slice(0, NOTES_TOLD).flatMap((cause) => wrap(cause.title, '  ', '- ')) : machineText(possible)));
     }
-    if (result.limits.length) {
-        out.push('', ...result.limits.flatMap((limit) => wrap(limit, '', 'Note: ')));
+    const limits = brief ? result.limits.slice(0, NOTES_TOLD) : result.limits;
+    if (limits.length) {
+        out.push('', ...limits.flatMap((limit) => wrap(limit, '', 'Note: ')));
     }
     return out.join('\n');
 }

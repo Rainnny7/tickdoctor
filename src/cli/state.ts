@@ -33,6 +33,16 @@ export function renderUpdates(updates: PluginUpdate[]): string[] {
     ];
 }
 
+/** In one line what `renderState` tells in full, for the short output. */
+export function stateNote({ worthChecking, overlaps }: ServerState): string | null {
+    const counted = (count: number, one: string, several: string): string | null => (count ? `${count} ${count === 1 ? one : several}` : null);
+    const found = [
+        counted(worthChecking.length, 'setting worth checking', 'settings worth checking'),
+        counted(overlaps.length, 'group of plugins or mods that do the same job', 'groups of plugins or mods that do the same job'),
+    ].filter((part) => part !== null);
+    return found.length ? `Also found: ${found.join(' and ')}.` : null;
+}
+
 /** Each part with an empty line before it, or nothing. */
 export function renderState({ worthChecking, overlaps }: ServerState, updates: PluginUpdate[] | undefined): string[] {
     return [

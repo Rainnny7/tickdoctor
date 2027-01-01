@@ -18,8 +18,10 @@ import { buildPage, buildWorker } from '../build/web.ts';
 import type { Comparison, MethodChange, ProblemChange, ReportResult, ServerChange } from '../src/core/result/types.ts';
 import { SAVED_FILE_NOTICE } from '../src/report/saved.ts';
 import { codeIn, readAddress, writeAddress } from '../web/address.ts';
+import { clock } from '../web/view/format.ts';
 import { linePath } from '../web/view/line.ts';
 import { outcome } from '../web/view/outcome.ts';
+import { inLocalTime } from '../web/view/report/local.ts';
 import type { Answer, Request } from '../web/worker/messages.ts';
 import { IDLE, madeUpHealth, madeUpReport, SHOP, ZOMBIE, type MadeUp } from './support/madeup.ts';
 import { encode } from './support/raw.ts';
@@ -132,21 +134,70 @@ test('a comparison says which report failed, and a failure says why', async () =
 
 test('the built page may only reach spark\'s server, runs no text as code and names nothing of this computer', async () => {
     const files = await buildPage();
-    const policy = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(files['index.html']!)![1]!;
+    const policy = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(files['index.html'])![1]!;
+    assert.match(policy, /connect-src 'self' https:\/\/spark-usercontent\.lucko\.me(;|$)/);
     assert.deepEqual(policy.match(/https?:[^\s;]+/g), ['https://spark-usercontent.lucko.me']);
     assert.match(policy, /default-src 'none'/);
     assert.doesNotMatch(policy, /unsafe|\*|data:/);
-    assert.doesNotMatch(files['index.html']!, /<script(?![^>]*src="(page|theme)\.js\?v=)|<(?:script|link|img|iframe)[^>]*(?:src|href)="(?:https?:)?\/\//);
-    assert.doesNotMatch(files['style.css']!, /@import|url\(/);
-    for (const name of ['page.js', 'theme.js']) {
-        assert.doesNotMatch(files[name]!, /\beval\(|\bnew Function\b|\bFunction\(|\bFunction\.apply|importScripts|sendBeacon|XMLHttpRequest\(|innerHTML/, name);
+    assert.doesNotMatch(files['index.html'], /<script(?![^>]*src="(page|theme)\.js\?v=)|<(?:script|link|img|iframe)[^>]*(?:src|href)="(?:https?:)?\/\//);
+    assert.doesNotMatch(files['style.css'], /@import|url\(/);
+    for (const name of ['page.js', 'theme.js'] as const) {
+        assert.doesNotMatch(files[name], /\beval\(|\bnew Function\b|\bFunction\(|\bFunction\.apply|importScripts|sendBeacon|XMLHttpRequest\(|innerHTML/, name);
     }
-    for (const [name, text] of Object.entries(files)) {
+    for (const [name, content] of Object.entries(files)) {
+        const text = Buffer.from(content).toString();
         for (const local of [ROOT, ROOT.replaceAll('\\', '/'), ROOT.replaceAll('\\', '\\\\')]) {
             assert.ok(!text.includes(local.slice(0, -1)), name);
         }
         assert.doesNotMatch(text, /[A-Z]:[\\/]+Users|file:\/\/\/|\/home\/\w/, name);
     }
+});
+
+test('a link to the page shows a picture that exists and has the promised size', async () => {
+    const { 'index.html': html, 'preview.png': picture } = await buildPage();
+    const tag = (name: string): string => new RegExp(`<meta (?:property|name)="${name}" content="([^"]+)"`).exec(html)?.[1] ?? assert.fail(name);
+    assert.equal(tag('og:image'), `${tag('og:url')}preview.png`);
+    assert.match(tag('og:url'), /^https:\/\/.+\/$/);
+    // the size of a PNG follows its signature and the name of its first part
+    const size = new DataView(picture.buffer, picture.byteOffset + 16, 8);
+    assert.deepEqual([size.getUint32(0), size.getUint32(4)], [Number(tag('og:image:width')), Number(tag('og:image:height'))]);
+});
+
+test('the example shows every part of the page', async () => {
+    const { 'example.sparkprofile': example } = await buildPage();
+    const asked: string[] = [];
+    const ask = startWorker(async (url) => {
+        asked.push(String(url));
+        return new Response(example as Uint8Array<ArrayBuffer>);
+    });
+    const opened = (await ask({ kind: 'open', source: { example: 'https://example.com/example.sparkprofile' } })).at(-1)!;
+    assert.equal(opened.kind, 'opened', JSON.stringify(opened));
+    const { result: { findings }, savedFile } = opened as Extract<Answer, { kind: 'opened' }>;
+    const { verdict, main, minutes, nextStep } = findings!;
+    assert.deepEqual(asked, ['https://example.com/example.sparkprofile']);
+    assert.equal(savedFile, false);
+    assert.equal(verdict.level, 'overloaded');
+    assert.ok(nextStep, 'what to do now');
+    assert.ok(main!.problems.some(({ spread }) => spread) && main!.problems.some(({ spread }) => !spread), 'both groups of causes');
+    assert.ok(main!.problems.some(({ starts }) => (starts?.entries.length ?? 0) >= 3), 'a plugin and what starts it');
+    assert.ok(main!.problems.some(({ suspects }) => suspects), 'who may rewrite items');
+    assert.ok(main!.problems.some(({ places }) => places?.places.length), 'a crowded place');
+    assert.ok(minutes.some(({ unusual }) => unusual.some(({ suspect }) => suspect)), 'a minute with a suspect');
+});
+
+test('any plugin and method of an open report can be looked up, and nothing in a saved one', async () => {
+    const ask = startWorker(noNetwork);
+    await ask({ kind: 'open', source: { file: new File([profile({ stacks: [[SHOP, 90_000], [ZOMBIE, 90_000]] }) as Uint8Array<ArrayBuffer>], 'x') } });
+    const [known] = await ask({ kind: 'names' });
+    assert.ok(known?.kind === 'names' && known.names.length > 1);
+    const plugin = known.names.find(({ kind }) => kind === 'plugin')!;
+    const [found] = await ask({ kind: 'find', name: plugin.name });
+    assert.ok(found?.kind === 'found' && found.lookup?.name === plugin.name && found.lookup.groups.length > 0);
+    const [missing] = await ask({ kind: 'find', name: 'no such thing' });
+    assert.ok(missing?.kind === 'found' && missing.lookup === null);
+    await ask({ kind: 'open', source: { file: new File([JSON.stringify(made({ problems: [['tick/plugin:Shop', 40, 4]] }))], 'x') } });
+    const [none] = await ask({ kind: 'names' });
+    assert.ok(none?.kind === 'names' && none.names.length === 0);
 });
 
 test('an address holds codes only, and is read back as it was written', () => {
@@ -162,6 +213,7 @@ test('an address holds codes only, and is read back as it was written', () => {
     assert.deepEqual(readAddress(`#${address}`), comparison);
     assert.deepEqual(readAddress('#abcdef1234'), { kind: 'report', code: 'abcdef1234' });
     assert.deepEqual(readAddress(''), { kind: 'start' });
+    assert.deepEqual(readAddress(`#${writeAddress({ kind: 'example' })}`), { kind: 'example' });
     assert.deepEqual(readAddress(`#${address.replace(',', '%2C')}`), comparison, 'some programs change the commas of a link');
     assert.throws(() => readAddress('#<img src=x>'));
     assert.throws(() => readAddress('#%2'));
@@ -199,6 +251,11 @@ test('the headline of a comparison claims no more than is proven', () => {
     assert.match(text, /^Cost 0 costs less \(.*\)\. For the server as a whole no change is proven\.$/);
     assert.deepEqual(say('unchanged', 'new', 'worse').slice(0, 2), ['bad', 'Some costs went up']);
     assert.deepEqual(say('cannot-tell', 'fixed', 'new').slice(0, 2), ['warning', 'Costs went down and up']);
+});
+
+test('times in a result become the visitor\'s own, but not in what is copied', () => {
+    const shown = inLocalTime({ text: 'From 23:50 UTC to 00:10 UTC.', brief: 'At 23:50 UTC.' }, '2026-03-14T23:45:30.000Z');
+    assert.deepEqual(shown, { text: `From ${clock('2026-03-14T23:50:00Z')} to ${clock('2026-03-15T00:10:00Z')}.`, brief: 'At 23:50 UTC.' });
 });
 
 test('a chart leaves gaps where a minute is unknown and still shows a minute between two gaps', () => {

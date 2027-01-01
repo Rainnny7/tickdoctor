@@ -4,14 +4,15 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { CallPaths } from '../../src/core/result/types.ts';
+import type { CallPaths, Lookup, LookupName } from '../../src/core/result/types.ts';
 import { WORKER_CODE } from './code.ts';
-import type { Answer, Failure, Request } from './messages.ts';
+import type { Answer, Failure, Question, Request } from './messages.ts';
 
-/** Looking them up takes seconds at most. Some browsers end a worker that ran out of memory without a word. */
-const PATHS_TIMEOUT_MS = 60_000;
+/** An answer takes seconds at most. Some browsers end a worker that ran out of memory without a word. */
+const ANSWER_TIMEOUT_MS = 60_000;
 
 type Finished = Extract<Answer, { kind: 'opened' | 'compared' }>;
+type Reply = Extract<Answer, { kind: 'paths' | 'found' | 'names' }>;
 
 export interface JobEvents {
     onStage(stage: Extract<Answer, { kind: 'stage' }>): void;
@@ -19,11 +20,22 @@ export interface JobEvents {
     onFailed(failure: Failure): void;
 }
 
-export interface Job {
-    /** The call paths of a problem. Null when there are none to show. Fails when the worker is gone or does not answer. */
+/** What can be asked about an open report. Each fails when the worker is gone or does not answer. */
+export interface Questions {
+    /** The call paths of a problem. Null when there are none to show. */
     pathsOf(problem: string): Promise<CallPaths | null>;
+    /** What a plugin or method costs. Null for a name that the report does not have. */
+    find(name: string): Promise<Lookup | null>;
+    /** Every name that `find` knows. */
+    names(): Promise<LookupName[]>;
+}
+
+export interface Job extends Questions {
     stop(): void;
 }
+
+/** Joins a question with its answer. */
+const keyOf = (message: Question | Reply): string => (message.kind === 'paths' ? `paths ${message.problem}` : message.kind === 'names' ? 'names' : `find ${message.name}`);
 
 let workerUrl: string | undefined;
 
@@ -31,10 +43,10 @@ let workerUrl: string | undefined;
 export function startJob(request: Extract<Request, { kind: 'open' | 'compare' }>, events: JobEvents): Job {
     workerUrl ??= URL.createObjectURL(new Blob([WORKER_CODE], { type: 'text/javascript' }));
     const worker = new Worker(workerUrl);
-    const waiting = new Map<string, Array<{ resolve: (paths: CallPaths | null) => void; reject: (reason: Error) => void }>>();
+    const waiting = new Map<string, Array<{ resolve: (reply: Reply) => void; reject: (reason: Error) => void }>>();
     const giveUp = (): void => {
         for (const { reject } of [...waiting.values()].flat()) {
-            reject(new Error('the call paths could not be looked up'));
+            reject(new Error('this could not be looked up'));
         }
         waiting.clear();
     };
@@ -46,7 +58,7 @@ export function startJob(request: Extract<Request, { kind: 'open' | 'compare' }>
         giveUp();
     };
     const fail = (failure: Failure): void => {
-        // the report stays on screen when only its call paths could not be found
+        // the report stays on screen when only a question about it could not be answered
         if (finished) {
             giveUp();
         } else {
@@ -59,12 +71,12 @@ export function startJob(request: Extract<Request, { kind: 'open' | 'compare' }>
             events.onStage(data);
         } else if (data.kind === 'failed') {
             fail(data.failure);
-        } else if (data.kind === 'paths') {
-            waiting.get(data.problem)?.forEach(({ resolve }) => resolve(data.paths));
-            waiting.delete(data.problem);
-        } else {
+        } else if (data.kind === 'opened' || data.kind === 'compared') {
             finished = true;
             events.onFinished(data);
+        } else {
+            waiting.get(keyOf(data))?.forEach(({ resolve }) => resolve(data));
+            waiting.delete(keyOf(data));
         }
     });
     // for example when the browser has no memory left
@@ -74,20 +86,34 @@ export function startJob(request: Extract<Request, { kind: 'open' | 'compare' }>
         fail({ kind: 'unexpected', message: event.message || 'the browser stopped the work, maybe because the memory was full', position: null });
     });
     worker.postMessage(request);
-    return {
-        pathsOf: (problem) => new Promise((resolve, reject) => {
-            waiting.set(problem, [...(waiting.get(problem) ?? []), { resolve, reject }]);
-            if (gone) {
-                giveUp();
-                return;
+    const ask = (question: Question): Promise<Reply> => new Promise((resolve, reject) => {
+        const key = keyOf(question);
+        const entry = { resolve, reject };
+        waiting.set(key, [...(waiting.get(key) ?? []), entry]);
+        if (gone) {
+            giveUp();
+            return;
+        }
+        worker.postMessage(question satisfies Request);
+        setTimeout(() => {
+            if (waiting.get(key)?.includes(entry)) {
+                end();
             }
-            worker.postMessage({ kind: 'paths', problem } satisfies Request);
-            setTimeout(() => {
-                if (waiting.has(problem)) {
-                    end();
-                }
-            }, PATHS_TIMEOUT_MS);
-        }),
+        }, ANSWER_TIMEOUT_MS);
+    });
+    return {
+        pathsOf: async (problem) => {
+            const reply = await ask({ kind: 'paths', problem });
+            return reply.kind === 'paths' ? reply.paths : null;
+        },
+        find: async (name) => {
+            const reply = await ask({ kind: 'find', name });
+            return reply.kind === 'found' ? reply.lookup : null;
+        },
+        names: async () => {
+            const reply = await ask({ kind: 'names' });
+            return reply.kind === 'names' ? reply.names : [];
+        },
         stop: end,
     };
 }

@@ -7,15 +7,16 @@
  * @author Braydon (Rainnny)
  */
 import { answerParts, changeText } from '../core/compare/text.ts';
-import type { Comparison, Diagnosis, Explanation, HistoryAnswer, Part, PathNode, PathsAnswer, ReportText } from '../core/result/index.ts';
+import type { Comparison, Diagnosis, Explanation, HistoryAnswer, Part, PathsAnswer, ReportResult, ReportText } from '../core/result/index.ts';
 import { amount, CAUTION, diagnosisText, KINDS, percent, quote } from '../report/diagnosis.ts';
+import { pathLines } from '../report/lookup.ts';
 
 const parts = (list: Part[]): string => list.map(({ name, percentOfProblem }) => `${quote(name)} ${percent(percentOfProblem)}`).join(', ');
 
 /** The answer of `diagnose`, with the tools to go on with. */
-export const diagnoseText = (diagnosis: Diagnosis): string => (diagnosis.groups.length
-    ? `${diagnosisText(diagnosis)}\n\nNext: explain_problem with an id for the whole task (evidence, exact settings, steps, how to check the fix), call_paths for who calls it and what it does.`
-    : diagnosisText(diagnosis));
+export const diagnoseText = (diagnosis: Diagnosis, result: ReportResult): string => (diagnosis.groups.length
+    ? `${diagnosisText(diagnosis, result)}\n\nTools: explain_problem with an id for the whole task (evidence, exact settings, steps, how to check the fix), call_paths for who calls it, look_up for any plugin or method, show_minute for one minute, describe_server for the machine and settings.`
+    : diagnosisText(diagnosis, result));
 
 /** The answer of `explain_problem`: the task, and the evidence that is not in it. */
 export function explanationText({ notice, group, problem }: Explanation): string {
@@ -35,13 +36,6 @@ export function explanationText({ notice, group, problem }: Explanation): string
     return [...(notice !== null ? [notice, ''] : []), `Problem ${quote(problem.id)} in the group "${group}"`, '', problem.brief, ...(more.length ? ['', 'MORE EVIDENCE', ...more] : [])].join('\n');
 }
 
-function tree(nodes: PathNode[], depth = 0): string[] {
-    return nodes.flatMap(({ method, percent: share, ownPercent, skipped, calls }) => [
-        `${' '.repeat(depth)}${percent(share)} ${quote(method)}${ownPercent >= 1 ? ` (itself ${percent(ownPercent)})` : ''}${skipped ? ` (${skipped} between left out)` : ''}`,
-        ...tree(calls, depth + 1),
-    ]);
-}
-
 /** The answer of `call_paths`. */
 export function pathsText({ problem, title, onlyWaiting, paths }: PathsAnswer): string {
     const { above, below, cut, insideLock } = paths;
@@ -50,10 +44,10 @@ export function pathsText({ problem, title, onlyWaiting, paths }: PathsAnswer): 
         `${title} (${quote(problem)}), in % of the problem`,
         '',
         'Callers. Each line was called by the line indented below it:',
-        ...(above.length ? tree(above) : ['none recorded, it starts the thread']),
+        ...(above.length ? pathLines(above, quote as (text: string) => string) : ['none recorded, it starts the thread']),
         '',
         'What it does. Each line called the lines indented below it:',
-        ...tree(below),
+        ...pathLines(below, quote as (text: string) => string),
         '',
         `Cut: ${percent(cut.abovePercent)} of the paths go on into callers, and ${percent(cut.belowPercent)} into calls, that are not shown: branches under ${cut.underPercent}%, or past the size limit. Library methods, and distant steps with only one way on, are left out.`,
     ];

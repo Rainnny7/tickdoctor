@@ -6,7 +6,7 @@
  *
  * @author Braydon (Rainnny)
  */
-import { compareVersions, parseVersion } from '../plugins/versions.ts';
+import { compareVersions, isDevelopmentBuild, parseVersion } from '../plugins/versions.ts';
 import { AREAS, CONTEXTS } from './areas.ts';
 import type { Pick } from './pick.ts';
 import { proxyGuide } from './proxy/texts.ts';
@@ -26,6 +26,8 @@ export interface GuideSubject {
     addon: string;
     /** Installed version of the plugin or mod, when the report lists it. */
     version: string | null;
+    /** The method of the plugin to start with, when one is known. */
+    start: string | null;
     measure: Measure;
     /** Whether this is the game itself, whose player has no server to run. */
     client: boolean;
@@ -53,9 +55,12 @@ function withoutRandomTickSpeed(minecraft: string | null): boolean {
 const safe = (...texts: string[]): Advice[] => texts.map((text) => ({ text, gameplay: null, from: null }));
 
 /** Who can change the code, and how to reach them. */
-export function whoFixes({ owner, addon, version, client, proxy }: GuideSubject): string {
+export function whoFixes({ owner, addon, version, start, client, proxy }: GuideSubject): string {
     if (owner.type === 'yours') {
         return 'This is your own code. Start with the methods listed here.';
+    }
+    if (owner.type === 'plugin' && version && isDevelopmentBuild(version)) {
+        return `${owner.name} ${version} looks like a development build. If it is yours, ${start ? `start with ${start}` : 'start with the methods listed here'}. If not, look for a newer build and at its settings, send this report to its developers, or test without the ${addon}.`;
     }
     if (owner.type === 'plugin') {
         return `Check for a newer ${owner.name}${version ? ` (you run ${version})` : ''} and its settings. If that does not help, send this report to its developers, or test without the ${addon}.`;

@@ -131,7 +131,8 @@ rules:
     why: A list or map that fills up is copied into a bigger one, again and again until everything fits.
     fix:
       developer: >-
-        Give the expected size when creating it: new ArrayList<>(size) or HashMap.newHashMap(size).
+        Give the expected size when creating it: new ArrayList<>(size) or HashMap.newHashMap(size),
+        which needs Java 19. Before that, use new HashMap<>(size * 4 / 3 + 1).
         Better still, fill one that already exists.
     source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html
     checked: 2026-12-30
@@ -219,7 +220,7 @@ rules:
     fix:
       owner: >-
         Record a memory profile with `/spark profiler start --alloc` to see which plugins or mods
-        create the most objects. Use Aikar's flags, and do not give the server more memory than the
+        create the most objects. The command is `/sparkv` on Velocity and `/sparkb` on BungeeCord. Use Aikar's flags, and do not give the server more memory than the
         machine has free.
       developer: >-
         Create fewer objects on busy paths: reuse results that do not change, such as a scoreboard
@@ -539,7 +540,7 @@ rules:
     when:
       frame: { class: java.util.LinkedList, method: [get, node] }
       maxDepth: 2
-    why: To reach an entry in the middle, a LinkedList has to step through all entries before it.
+    why: To reach an entry in the middle, a LinkedList has to step through all entries between it and the nearer end.
     fix:
       developer: Use an ArrayList. For a queue, use an ArrayDeque.
     source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/LinkedList.html
@@ -556,15 +557,14 @@ rules:
     when:
       frame: { class: java.lang.String, method: split }
       maxDepth: 6
-    why: String.split is quick for a single plain character. Anything longer, or a special character such as a dot or a bar, is compiled as a regular expression on every call.
+    why: String.split is quick for a single plain character, and for a special one with a backslash before it, such as "\\|". Anything longer is compiled as a regular expression on every call.
     fix:
       developer: Split on one plain character, use indexOf and substring, or keep a compiled Pattern and call its split method.
     scan:
-      match: ['.split("*\\*")']
-      except: ['.split("\\.")', '.split("\\|")', '.split("\\+")']
+      match: ['.split("*\\s*")', '.split("*\\S*")', '.split("*\\d*")', '.split("*\\D*")', '.split("*\\w*")', '.split("*\\W*")', '.split("*\\b*")', '.split("*\\h*")', '.split("*\\n*")', '.split("*\\r*")', '.split("*\\t*")', '.split("*\\R*")', '.split("*\\p*")', '.split("*\\P*")', '.split("*\\Q*")', '.split("\\|\\|")']
       examples:
-        match: ['String[] words = line.split("\\s+");']
-        miss: ['String[] parts = key.split(":");', 'String[] parts = version.split("\\.");']
+        match: ['String[] words = line.split("\\s+");', 'String[] parts = line.split(",\\s*");', 'String[] parts = line.split("\\*\\s");']
+        miss: ['String[] parts = key.split(":");', 'String[] parts = version.split("\\.");', 'String[] parts = line.split("\\*");', 'String[] parts = line.split("\\?");', 'String[] parts = line.split("\\|");', 'String[] parts = line.split("\\[");', 'String[] parts = line.split("\\$");']
     source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/String.html
     checked: 2026-12-30
     examples:

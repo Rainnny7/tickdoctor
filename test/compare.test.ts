@@ -13,6 +13,7 @@ import test, { after as afterAll, before as beforeAll } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Ajv2020 } from 'ajv/dist/2020.js';
+import { SAVED_FILE_NOTICE } from '../src/report/saved.ts';
 import { renderComparison, runCompare } from '../src/cli/compare.ts';
 import { differenceOf, problemUsual, provenOf } from '../src/core/compare/chance.ts';
 import { compareResults } from '../src/core/compare/index.ts';
@@ -348,9 +349,10 @@ test('a saved result gives the same comparison as its report, and follows the sc
         await save(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JSON.stringify(results[1], null, 2), 'utf16le')])),
     ] as const;
     const direct = JSON.parse(await runCompare([...paths, '--json'])) as Comparison;
-    assert.deepEqual(JSON.parse(await runCompare([...saved, '--json'])), direct);
-    assert.deepEqual(JSON.parse(await runCompare(['--before', saved[0], '--after', paths[1], '--json'])), direct);
-    assert.deepEqual(JSON.parse(await runCompare([await save(JSON.stringify({ format: 'tickdoctor-history', version: 1, savedAt: '', result: results[0] })), paths[1], '--json'])), direct);
+    const fromFile = { ...direct, limits: [SAVED_FILE_NOTICE, ...direct.limits] };
+    assert.deepEqual(JSON.parse(await runCompare([...saved, '--json'])), fromFile);
+    assert.deepEqual(JSON.parse(await runCompare(['--before', saved[0], '--after', paths[1], '--json'])), fromFile);
+    assert.deepEqual(JSON.parse(await runCompare([await save(JSON.stringify({ format: 'tickdoctor-history', version: 1, savedAt: '', result: results[0] })), paths[1], '--json'])), fromFile);
 
     const schema = JSON.parse(await readFile(new URL('../docs/result.schema.json', import.meta.url), 'utf8')) as { $defs: object };
     const validate = new Ajv2020({ allowUnionTypes: true }).compile({ $defs: schema.$defs, $ref: '#/$defs/Comparison' });
@@ -388,6 +390,7 @@ test('a saved result is as untrusted as a report', async () => {
 test('results judged by different states of TickDoctor are not compared', async () => {
     const [before, after] = await all([{ day: 0 }, { day: 1, shop: 0.5 }]) as [ReportResult, ReportResult];
     assert.deepEqual(compareResults([before], [after]).refused, []);
+    assert.equal(compareResults([before], [after], ['One side is a saved file.']).limits[0], 'One side is a saved file.');
     for (const analysis of ['another', null]) {
         const { refused, problems } = compareResults([{ ...before, analysis }], [after]);
         assert.match(refused.join(), /not all judged by the same state[^]*original reports/);

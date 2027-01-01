@@ -151,7 +151,7 @@ const cleanPlatform = (from: PlatformMetadata): PlatformMetadata => ({
 });
 
 function cleanSystem(from: SystemStatistics, everything: boolean): SystemStatistics {
-    const { cpu, memory, gc, disk, os, java, uptime } = from;
+    const { cpu, memory, gc, disk, os, java, uptime, net } = from;
     const startupArguments = java?.vm_args;
     return {
         ...(cpu ? { cpu: { ...cpu, model_name: cleanText(cpu.model_name ?? '') } } : {}),
@@ -166,15 +166,16 @@ function cleanSystem(from: SystemStatistics, everything: boolean): SystemStatist
             },
         } : {}),
         ...(uptime !== undefined ? { uptime } : {}),
+        ...(net ? { net: byName(net, (traffic) => traffic) } : {}),
     };
 }
 
 /**
- * Entities per place, and the game rules. Descriptions of data packs and rules whose
- * value is text are left out. A server lists thousands of chunks with the same few
+ * Entities per place, and the game rules. Of data packs only the names of those
+ * somebody added are kept, and rules whose value is text are left out. A server lists thousands of chunks with the same few
  * types, so each name is cleaned once and a list without a changed name is kept.
  */
-function cleanWorlds({ total_entities, entity_counts, worlds = [], game_rules = [] }: WorldStatistics): WorldStatistics {
+function cleanWorlds({ total_entities, entity_counts, worlds = [], game_rules = [], data_packs = [] }: WorldStatistics): WorldStatistics {
     const names = new Map<string, string>();
     const typeName = (name: string): string => {
         let cleaned = names.get(name);
@@ -212,8 +213,14 @@ function cleanWorlds({ total_entities, entity_counts, worlds = [], game_rules = 
             }
             return { name: cleanIdentifier(name, MAX_ENTITY_TYPE, false), default_value: plainRule(default_value), world_values: values };
         }),
+        data_packs: data_packs.filter(isAddedPack).map(({ name = '' }) => ({ name: cleanText(name.replace(/^file\//, ''), MAX_PACK_NAME) })),
     };
 }
+
+const MAX_PACK_NAME = 60;
+/** Packs of the game, its experiments and the empty one Bukkit makes say nothing. Each mod also counts as a pack. */
+const isAddedPack = ({ name, source, builtin }: NonNullable<WorldStatistics['data_packs']>[number]): boolean =>
+    Boolean(name) && !builtin && !/^(?:builtin|feature)$/.test(source ?? '') && !/^(?:(?:file\/)?bukkit|vanilla|mod_data|mod[/:].*|fabric.*)$/.test(name!);
 
 /** A game client writes -1 for players, since it does not know them. */
 const isCount = (players: number | undefined): players is number => players !== undefined && players >= 0;

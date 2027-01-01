@@ -4,6 +4,7 @@
  *
  * @author Braydon (Rainnny)
  */
+import { ownerName } from '../classify/attribute.ts';
 import type { AllocReport } from '../details/alloc.ts';
 import type { Analysis, Hotspot } from '../details/analyze.ts';
 import type { HeapReport, HeapRow } from '../details/heap.ts';
@@ -492,7 +493,7 @@ const describePlace = (method: string, file: string | null, location: Hotspot['l
 
 const describeMethod = (spot: Hotspot): Result.Method => ({
     name: reportText(spot.title),
-    owner: reportTextOrNull(spot.blame?.owner),
+    owner: spot.blame ? reportText(ownerName(spot.blame.owner)) : null,
     state: spot.state,
     waitsFor: spot.wait,
     percent: percent(spot.share),
@@ -542,7 +543,7 @@ function describeDetails({ threadCount, time, windows, split, threadTimes, owner
             blockedMs: round(thread.blocked),
             unclearMs: round(thread.unclear),
         })),
-        owners: ownerShares.map(({ owner, share }) => ({ name: reportText(owner), percent: percent(share) })),
+        owners: ownerShares.map(({ owner, share }) => ({ name: reportText(ownerName(owner)), percent: percent(share) })),
         methods: hot.map(describeMethod),
         yourMethods: ours.map(describeMethod),
     };
@@ -555,10 +556,10 @@ function describeAllocation(report: AllocReport): Result.Allocation {
         bytesPerTick: roundOrNull(report.bytesPerTick),
         bytesPerSecond: roundOrNull(report.bytesPerSecond),
         threadCount: report.threadCount,
-        owners: report.ownerBytes.map(({ owner, share }) => ({ name: reportText(owner), percent: percent(share) })),
+        owners: report.ownerBytes.map(({ owner, share }) => ({ name: reportText(ownerName(owner)), percent: percent(share) })),
         sites: report.sites.map((site) => ({
             method: reportText(site.title),
-            owner: reportText(site.blame.owner),
+            owner: reportText(ownerName(site.blame.owner)),
             bytes: round(site.bytes),
             percent: percent(site.bytes / report.totalBytes),
             bytesPerTick: roundOrNull(site.bytesPerTick),
@@ -679,7 +680,7 @@ export function healthResult({ model, environment, findings, disk, concerns, sta
 export function heapResult(data: HeapData, report: HeapReport, { updates, digest, private: owner }: Extra): Result.ReportResult {
     const metadata: SamplerMetadata = data.metadata ?? {};
     const row = ({ type, owner: whose, instances, size, share }: HeapRow): Result.HeapType =>
-        ({ type: reportText(type), owner: reportText(whose), instances: round(instances), bytes: round(size), percent: percent(share) });
+        ({ type: reportText(type), owner: reportText(ownerName(whose)), instances: round(instances), bytes: round(size), percent: percent(share) });
     return {
         format: 'tickdoctor',
         version: 1,

@@ -144,7 +144,7 @@ rules:
         any:
           - { class: [groovy.lang.GString, org.codehaus.groovy.runtime.GStringImpl], method: [toString, writeTo, calcInitialCapacity] }
           - { class: org.codehaus.groovy.runtime.GStringUtil, method: [writeToImpl, calcInitialCapacityImpl] }
-    why: Text such as "$a/$b" is put together again each time it is used, not once when it is created.
+    why: Text such as "$a/$b" is put together when it is used, and again each time. From Groovy 4 it is kept after the first time if all its values are strings, numbers or others that cannot change.
     fix:
       developer: "Store it in a String variable once: String key = \"$a/$b\". On busy paths join the parts with +."
     source: https://docs.groovy-lang.org/latest/html/documentation/#_string_interpolation

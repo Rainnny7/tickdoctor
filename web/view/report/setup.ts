@@ -4,15 +4,29 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { ReportResult, Share } from '../../src/core/result/types.ts';
-import { fold, h, list, prose, table, type Child } from './dom.ts';
-import { bytes, count, duration, ms, percent } from './format.ts';
+import type { ReportResult, Share } from '../../../src/core/result/types.ts';
+import { fold, h, list, prose, table, type Child } from '../dom.ts';
+import { bytes, count, duration, ms, percent, plural } from '../format.ts';
 
 const seconds = (value: number): string => `${count(value / 1000)} s`;
 const shares = (title: string, parts: Share[]): Child => parts.length > 0 && fold(title, () => table(title, ['Name', 'Share'], parts.map(({ name, percent: share }) => [h('code', {}, name), percent(share)])));
 
+/** Whether the report says anything about how the server is set up. */
+export const hasSetup = ({ runtime, flags, knownSettings, report }: ReportResult): boolean =>
+    Boolean(runtime || flags || knownSettings?.length || report.plugins.length);
+
+/** What is inside the part on the setup, in one line. */
+export function setupText({ runtime, flags, knownSettings, report }: ReportResult): string {
+    return [
+        runtime && `machine, ${runtime.java ? `Java ${runtime.java.version}` : 'Java'}`,
+        flags?.changes.length ? `${plural(flags.changes.length, 'startup flag')} to change or consider` : null,
+        knownSettings?.length ? plural(knownSettings.length, 'setting') : null,
+        report.plugins.length ? `${report.pluginCount} ${report.pluginCount === 1 ? 'plugin or mod' : 'plugins or mods'}` : null,
+    ].filter((fact) => typeof fact === 'string').join(', ').replace(/^m/, 'M');
+}
+
 /** The machine, Java and its flags, and the settings and plugins the report lists. */
-export function runtimeView({ runtime, flags, knownSettings, report }: ReportResult, disk: string | null): Child {
+export function setupView({ runtime, flags, knownSettings, report }: ReportResult, disk: string | null): Child {
     const facts: Array<[string, string | null | false | undefined]> = runtime ? [
         ['Processor', runtime.cpu && `${runtime.cpu.model || 'unknown model'}, ${runtime.cpu.threads} threads`],
         ['Processor use', runtime.cpu?.processPercent != null && `${percent(runtime.cpu.processPercent)} by this process${runtime.cpu.systemPercent !== null ? `, ${percent(runtime.cpu.systemPercent)} in all` : ''}`],
@@ -22,7 +36,6 @@ export function runtimeView({ runtime, flags, knownSettings, report }: ReportRes
         ['Java', runtime.java && `${runtime.java.version} (${runtime.java.vendor})`],
         ['System', runtime.os && `${runtime.os.name} ${runtime.os.arch}`],
         ['Running for', runtime.uptimeMs !== null && duration(runtime.uptimeMs)],
-        ['Ping', runtime.ping && `${ms(runtime.ping.medianMs)} for a normal player, ${ms(runtime.ping.p95Ms)} for 1 in 20`],
     ] : [];
     const known = facts.filter((fact): fact is [string, string] => Boolean(fact[1]));
     return [
@@ -44,7 +57,7 @@ export function runtimeView({ runtime, flags, knownSettings, report }: ReportRes
 }
 
 /** Threads, owners and methods, and who allocates memory. */
-export function detailsView({ details, allocation }: ReportResult): Child {
+export function codeView({ details, allocation }: ReportResult): Child {
     return [
         details && [
             fold(`Threads (${details.threadCount})`, () => table('Threads', ['Thread', 'Active', 'Working', 'Blocked', 'Unclear'],

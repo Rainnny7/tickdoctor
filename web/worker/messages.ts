@@ -3,17 +3,22 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { CallPaths, Comparison, ReportResult } from '../../src/core/result/types.ts';
+import type { CallPaths, Comparison, Lookup, LookupName, ReportResult } from '../../src/core/result/types.ts';
 import type { ReportErrorKind } from '../../src/report/errors.ts';
 
-/** Where a report comes from: spark's server, or a file of the visitor. */
-export type Source = { code: string } | { file: File };
+/** Where a report comes from: spark's server, a file of the visitor, or the address of the example that comes with the page. */
+export type Source = { code: string } | { file: File } | { example: string };
+
+/** What can be asked about the report that a worker opened. */
+export type Question =
+    | { kind: 'paths'; problem: string }
+    | { kind: 'find'; name: string }
+    | { kind: 'names' };
 
 export type Request =
     | { kind: 'open'; source: Source }
     | { kind: 'compare'; before: Source[]; after: Source[] }
-    /** Asks about a problem of the report that this worker opened. */
-    | { kind: 'paths'; problem: string };
+    | Question;
 
 export type Stage = 'load' | 'unpack' | 'read' | 'judge';
 
@@ -38,6 +43,9 @@ export type Answer =
     | { kind: 'stage'; stage: Stage; bytes: number; position: Position | null }
     /** `task` is everything the report says, as one text for an agent. `savedFile` as in `OpenReport`. */
     | { kind: 'opened'; result: ReportResult; task: string; savedFile: boolean }
-    | { kind: 'compared'; comparison: Comparison }
+    /** `savedFile` is set when any of the reports was one. */
+    | { kind: 'compared'; comparison: Comparison; savedFile: boolean }
     | { kind: 'paths'; problem: string; paths: CallPaths | null }
+    | { kind: 'found'; name: string; lookup: Lookup | null }
+    | { kind: 'names'; names: LookupName[] }
     | { kind: 'failed'; failure: Failure };

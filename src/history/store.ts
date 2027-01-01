@@ -101,9 +101,12 @@ async function folderOf(name: string): Promise<{ server: string; folder: string;
     return { server, folder, exists: kind === 'folder' };
 }
 
-/** `2026-12-05T02:50:54.150Z` of a time recording is `20261205-025054-time`. */
+/**
+ * A time recording that ended at `2026-12-05T02:50:54.150Z` is `20261205-025054-time`. A profiler
+ * that keeps running can be saved again and again, and only the end tells those apart.
+ */
 function idOf({ report }: ReportResult): string {
-    const time = new Date(report.startedAt ?? NaN);
+    const time = new Date(report.endedAt ?? report.startedAt ?? NaN);
     if (Number.isNaN(time.getTime())) {
         throw new Error('this report does not say when it was made, so it has no place in a history. Nothing was saved.');
     }
@@ -115,6 +118,32 @@ function idOf({ report }: ReportResult): string {
     return id;
 }
 
+/**
+ * Gives entries that were named by the start of their recording the name they get now. The
+ * newest go first: an end is never before its start, so each frees the name the next may need.
+ */
+async function renameOld(folder: string): Promise<void> {
+    for (const fileName of (await namesIn(folder)).reverse()) {
+        const path = join(folder, fileName);
+        const id = fileName.replace(/\.json$/, '');
+        if (id === fileName || !ID.test(id) || await kindOf(path) !== 'file') {
+            continue;
+        }
+        let wanted: string;
+        try {
+            wanted = `${idOf(readEntry(id, await readFile(path)).result)}.json`;
+        } catch {
+            // what cannot be read stays as it is, and the list names it
+            continue;
+        }
+        const target = join(folder, wanted);
+        const kind = wanted === fileName ? 'other' : await kindOf(target);
+        if (kind === null || (kind === 'file' && isOwnFile(await readFile(target)))) {
+            await rename(path, target);
+        }
+    }
+}
+
 /** Saves a result under a server name. Saving the same report again replaces the entry. */
 export async function saveResult(name: string, result: ReportResult): Promise<Saved> {
     const { server, folder } = await folderOf(name);
@@ -122,6 +151,7 @@ export async function saveResult(name: string, result: ReportResult): Promise<Sa
     const file = join(folder, `${id}.json`);
     const content = JSON.stringify({ format: FORMAT, version: 1, savedAt: new Date().toISOString(), result: { ...result, private: null } });
     await mkdir(folder, { recursive: true });
+    await renameOld(folder);
     const kind = await kindOf(file);
     if (kind !== null && (kind !== 'file' || !isOwnFile(await readFile(file)))) {
         throw new Error(`${file} exists and TickDoctor did not write it, so it is not overwritten. Nothing was saved.`);
@@ -160,7 +190,7 @@ export async function readServer(name: string): Promise<ServerHistory | null> {
             notes.push(`skipped ${cleanText(`${server}/${fileName}`, 300)}: ${reasonOf(error)}`);
         }
     }
-    const time = ({ result }: SavedResult): number => Date.parse(result.report.startedAt ?? '') || 0;
+    const time = ({ result }: SavedResult): number => Date.parse(result.report.endedAt ?? result.report.startedAt ?? '') || 0;
     entries.sort((a, b) => time(a) - time(b) || a.id.localeCompare(b.id));
     return { server, entries, notes };
 }

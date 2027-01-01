@@ -12,7 +12,8 @@ const STAGES: Stage[] = ['load', 'unpack', 'read', 'judge'];
 
 export interface Progress {
     view: HTMLElement;
-    update(stage: Stage, bytes: number, position: Position | null): void;
+    /** `packed` says that the browser unpacks while it downloads, so that only the unpacked size is known. */
+    update(stage: Stage, bytes: number, position: Position | null, packed: boolean): void;
 }
 
 /** The view while a report is worked on. `stop` drops it. */
@@ -25,16 +26,16 @@ export function progressView(fromFile: boolean, stop: () => void): Progress {
     }
     return {
         view: h('article', { class: 'progress' }, title, h('ol', {}, [...steps.values()].map(({ item }) => item)),
-            h('p', { class: 'quiet' }, 'Large reports take a few seconds. You can open another one meanwhile.'),
+            h('p', { class: 'quiet' }, 'Large reports take a few seconds.'),
             h('button', { type: 'button', click: stop }, 'Cancel')),
-        update: (stage, bytes, position) => {
+        update: (stage, bytes, position, packed) => {
             title.textContent = position ? `Working on report ${position.number} of ${position.of} from ${position.side}` : 'Working on it';
             for (const [name, { item, note }] of steps) {
                 const at = STAGES.indexOf(name) - STAGES.indexOf(stage);
                 item.className = at < 0 ? 'done' : at === 0 ? 'now' : '';
                 if (at === 0) {
                     item.setAttribute('aria-current', 'step');
-                    note.textContent = bytes ? size(bytes) : '';
+                    note.textContent = bytes ? `${size(bytes)}${packed && stage === 'load' ? ' after unpacking' : ''}` : '';
                 } else {
                     item.removeAttribute('aria-current');
                     if (at > 0) {

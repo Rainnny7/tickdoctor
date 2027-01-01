@@ -43,15 +43,16 @@ async function askServer(saved) {
     };
     await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } });
     send({ method: 'notifications/initialized' });
-    assert.equal((await ask('tools/list', {})).tools.length, 5);
-    for (const [name, input] of [['diagnose', { report: REPORT }], ['compare_reports', { before: [saved], after: [REPORT] }], ['server_history', { server: 'smoke' }]]) {
+    assert.equal((await ask('tools/list', {})).tools.length, 8);
+    for (const [name, input] of [['diagnose', { report: REPORT }], ['compare_reports', { before: [saved], after: [REPORT] }], ['server_history', { server: 'smoke' }], ['describe_server', { report: REPORT }]]) {
         await ask('tools/call', { name, arguments: input });
     }
     server.stdin.end();
 }
 
 try {
-    assert.ok(run(REPORT).includes('Details'));
+    assert.ok(run(REPORT).includes('add --details'));
+    assert.ok(run(REPORT, '--details').includes('Details'));
     run(REPORT, '--save', 'smoke');
     const { trend } = JSON.parse(run('history', 'smoke', '--json'));
     const saved = `saved:smoke/${trend.points[0].id}`;

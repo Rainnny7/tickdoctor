@@ -33,6 +33,8 @@ import { findSlowdown } from './slowdown/index.ts';
 import { findSuspect } from './spikes.ts';
 import { costsByMinute } from './minutes/index.ts';
 import { nextStep } from './nextStep.ts';
+import { packetsNote } from './packets.ts';
+import { listed } from './wording.ts';
 import { findRhythm } from './rhythm.ts';
 import type { Answerable, FindingsResult, Measure, MinuteCosts, PlayerCapacity, Problem, ProblemGroup, Slowdown, Suspect, Verdict } from './types.ts';
 import { judge, MUCH_BETWEEN } from './verdict.ts';
@@ -51,6 +53,8 @@ const OTHER_ROWS = 3;
 const HEAVY_THREADS = 0.5;
 /** For bytes and lock waits: this part of everything recorded. */
 const HEAVY_SHARE = 0.15;
+/** Spare time from this percent on is worth a word. */
+const SPARE_TOLD = 1;
 /** Busy time per tick this many times the measured tick time is more than rounding or a quieter minute. */
 const MISMATCH = 1.5;
 
@@ -151,10 +155,22 @@ function tickCount(model: Model, group: ThreadGroup): number | null {
 /**
  * Whether busy time divided by ticks is far above the tick time the server
  * measured itself. Then the quotient is no tick's cost and must not be shown.
+ * A recording of slow ticks by the Java sampler is held against the slowest one: it gives a
+ * tick more time than it took.
  */
-function exceedsTicks(forest: Forest, ticks: number | null, environment: Environment | null, verdict: Verdict): boolean {
+function exceedsTicks(forest: Forest, ticks: number | null, environment: Environment | null, verdict: Verdict, onlySlowTicks: boolean): boolean {
+    if (onlySlowTicks) {
+        const slowest = Math.max(verdict.numbers.maxMs ?? 0, verdict.numbers.worstWindowMs ?? 0);
+        return ticks !== null && slowest > 0 && forest.total / ticks > slowest;
+    }
     const measured = Math.max(environment?.mspt?.mean ?? 0, environment?.msptLast1m?.mean ?? 0) || verdict.numbers.medianMs;
     return ticks !== null && measured !== null && forest.total / ticks > measured * MISMATCH;
+}
+
+/** The percent of their time in which tick threads had nothing to do. */
+function spareShare({ threads }: ThreadGroup, forest: Forest): number {
+    const recorded = threads.reduce((sum, { totalByWindow }) => totalByWindow.reduce((all, cost) => all + cost, sum), 0);
+    return recorded > 0 ? (Math.max(0, recorded - forest.total - forest.spark) / recorded) * 100 : 0;
 }
 
 /** Whether there is enough to rank, or what to record instead. */
@@ -239,6 +255,9 @@ function groupTitle(measure: Measure, group: ThreadGroup, verdict: Verdict, incl
     if (verdict.level === 'spikes' && verdict.pattern?.kind === 'once') {
         return `Largest costs on ${group.label} over the whole recording, not during the freeze`;
     }
+    if (verdict.level === 'unknown') {
+        return `Largest costs on ${group.label}`;
+    }
     return verdict.level === 'healthy' ? `Largest costs on ${group.label} (no problem found)` : `What to fix first on ${group.label}`;
 }
 
@@ -294,7 +313,10 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
 
     const rules = new Set(input.rules);
     // one freeze says nothing about the settings, and apart from it the server keeps up
-    const keepsUp = verdict.level === 'healthy' || (verdict.level === 'spikes' && verdict.pattern?.kind === 'once');
+    const { tps1m, tps5m, medianMs } = verdict.numbers;
+    // too short to call it healthy, but nothing it holds was slow
+    const tooShort = verdict.level === 'unknown' && !proxy && (tps1m ?? tps5m ?? medianMs) !== null;
+    const keepsUp = verdict.level === 'healthy' || tooShort || (verdict.level === 'spikes' && verdict.pattern?.kind === 'once');
     const settings = input.settings && !client ? {
         catalogue: input.settings.catalogue, files: openSettings(input.settings.files), target: targetOf(model), healthy: keepsUp,
         gameRules: metadata.platform_statistics?.world?.game_rules ?? [],
@@ -332,14 +354,20 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
         const comparable = measure === 'time' && aggregationMode(metadata).kind !== 'ticks-over';
         const ticks = tickCount(model, group);
         const mode = aggregationMode(metadata);
-        const mismatch = comparable && exceedsTicks(forest, ticks, environment, verdict);
+        const mismatch = (comparable || (measure === 'time' && metadata.sampler_engine === 'JAVA')) && exceedsTicks(forest, ticks, environment, verdict, !comparable);
         if (mismatch) {
-            notes.push(forest.betweenTotal >= forest.total * MUCH_BETWEEN
+            notes.push(!comparable
+                ? 'There is no "per tick" figure, because the recorded work comes to more for each slow tick than the slowest one took.'
+                : forest.betweenTotal >= forest.total * MUCH_BETWEEN
                 ? `There is no "per tick" figure, because ${share(forest.betweenTotal).toFixed(0)}% of this work ran between ticks and is not part of any tick's length.`
                 : 'There is no "per tick" figure, because the recorded work does not fit the tick times the server measured.');
         }
         if (isTick && measure === 'time' && group.threadCount > 1) {
             notes.push('There is no "per tick" figure, because several threads tick at once.');
+        }
+        const packets = isTick && !group.render && measure === 'time' ? packetsNote(forest, table) : null;
+        if (packets !== null) {
+            notes.push(packets);
         }
         if (!isTick && main?.group.role === 'tick') {
             const single = group.threadCount === 1;
@@ -443,10 +471,14 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     if (groups.length > 0 && groups.every((group) => group.role === 'tick') && measure === 'time') {
         limits.push('Only the tick was recorded or selected, so other threads are not judged. Add --thread * to the command to include them.');
     }
+    const spare = measure === 'time' && mode.kind === 'all' && main?.group.role === 'tick' && !main.group.render ? spareShare(main.group, main.forest) : 0;
+    if (spare >= SPARE_TOLD) {
+        limits.push(`For ${spare.toFixed(0)}% of the recorded time, ${main!.group.label} only waited for the next tick. That is spare time and is left out of all percentages.`);
+    }
     const machine = findMachineCauses(model, environment, verdict);
     return {
         measure, verdict, suspect, slowdown, capacity, minutes, crowds, answerable,
-        nextStep: nextStep({ model, verdict, answerable, main: mainGroup, machine }),
+        nextStep: nextStep({ model, verdict, answerable, main: mainGroup, machine, suspect, minutes }),
         rhythm: !client && !proxy && verdict.numbers.idealMs !== null ? findRhythm(metadata.metrics, verdict.numbers.idealMs) : null,
         recorded: main && { total: main.forest.total, averageBusyThreads: busyThreads(main.group, main.forest) },
         main: mainGroup, others, machine, limits,
@@ -456,7 +488,7 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
 /** The problem a person or an agent asks for: by its number in the main list, its id, or `group/id`. */
 export function findProblem({ main, others }: FindingsResult, wanted: string): Problem | null {
     if (/^\d+$/.test(wanted)) {
-        return main?.problems[Number(wanted) - 1] ?? null;
+        return listed(main?.problems ?? [])[Number(wanted) - 1] ?? null;
     }
     const known = [main, ...others].flatMap((group) => (group ? group.problems.map((problem) => ({ group: group.id, problem })) : []));
     return known.find(({ group, problem }) => problem.id === wanted || `${group}/${problem.id}` === wanted)?.problem ?? null;

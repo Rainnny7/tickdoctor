@@ -1015,7 +1015,7 @@ settings:
   - id: arrow-despawn-rate
     name: Time until arrows disappear
     does: "How many ticks an arrow stays where it landed. 1200 ticks are one minute."
-    effect: "Players have less time to pick arrows up again."
+    effect: "Players have less time to pick arrows up again. Thrown tridents disappear sooner too, unless trident-despawn-rate has its own value, so a player can lose one."
     undo: Put the old value back and restart.
     places:
       - applies: { platform: paper, minecraft: ">=26.4" }

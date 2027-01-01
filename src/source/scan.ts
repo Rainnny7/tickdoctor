@@ -1,4 +1,5 @@
 import type { Config } from '../core/format/types.ts';
+import { cleanText } from '../core/result/clean.ts';
 import type { CodeRange, CodeToken, Rule } from '../core/rules/index.ts';
 import { PACKS, resolveRules } from '../rules/builtin.ts';
 import { eachOf, repoRelative, sourceFiles, textOf } from './files.ts';
@@ -218,7 +219,9 @@ export async function scanCodebase(config: Config, rules: Rule[], packs: readonl
                 continue;
             }
             const result = results.get(rule.id)!;
-            result.matches.push({ repoPath, line, text: shown, method: source && methodAt(source, line) });
+            // printed to a terminal, so nothing in a source file or its name may steer it
+            const method = source && methodAt(source, line);
+            result.matches.push({ repoPath: cleanText(repoPath, MAX_LINE), line, text: cleanText(shown, MAX_LINE), method: method && cleanText(method, MAX_LINE) });
             result.files.add(file);
         }
     };

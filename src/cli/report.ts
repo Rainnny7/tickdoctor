@@ -12,7 +12,7 @@ import type { Model, SamplerMetadata } from '../core/format/types.ts';
 import type { WaitKind } from '../core/classify/waits/classify.ts';
 import { playersText } from '../core/result/players.ts';
 import { aggregationMode, averagePlayers, profileDurationMs } from '../core/tree/windows.ts';
-import { renderState } from './state.ts';
+import { renderState, renderUpdates, stateNote } from './state.ts';
 import { bold, bytes, cyan, dim, red, wrap, yellow } from './style.ts';
 
 const BARS = '▁▂▃▄▅▆▇█';
@@ -131,6 +131,10 @@ export function runtime(env: Environment | null, players: string | null): string
     if (env.uptimeMs !== null) server.push(`up ${hours(env.uptimeMs)}`);
     if (env.ping) server.push(`ping ${env.ping.median.toFixed(0)}ms median, ${env.ping.p95.toFixed(0)}ms p95`);
     if (server.length) row('server', server.join(' · '));
+    if (env.network) {
+        const { receivedBytesPerSecond, sentBytesPerSecond } = env.network;
+        row('network', `${bytes(receivedBytesPerSecond)}/s in, ${bytes(sentBytesPerSecond)}/s out, of the whole machine`);
+    }
 
     if (env.jdk) {
         const os = env.os ? ` · ${env.os.name}${env.os.arch ? ` ${env.os.arch}` : ''}` : '';
@@ -394,6 +398,36 @@ function microRow(h: Hotspot, i: number): string {
     );
 }
 
+/** The software and version of a server, such as `Paper 1.21 (MC 1.21)`. */
+export function platformText({ platform_metadata: platform }: Pick<SamplerMetadata, 'platform_metadata'>): string {
+    return `${platform?.brand ?? platform?.name ?? 'unknown platform'} ${platform?.version ?? ''}${platform?.minecraft_version && !platform.version?.includes(platform.minecraft_version) ? ` (MC ${platform.minecraft_version})` : ''}`.trim();
+}
+
+/** Says where the rest is, as the last line of a short output. */
+export const moreLine = (more: string): string => dim(more);
+
+/** The short output of a profile: the platform, the verdict, what to do next and the ranked list. */
+export function renderOverview(model: Model, { findings, state, updates }: Summary, scope?: string): string {
+    const duration = profileDurationMs(model);
+    const players = averagePlayers(model);
+    const kind = { ALLOCATION: 'allocation profile', LOCK: 'lock profile' }[model.mode as 'ALLOCATION' | 'LOCK'] ?? 'time profile';
+    const note = stateNote(state);
+    return [
+        bold(platformText(model.metadata)),
+        dim([kind, duration === null ? `${model.windowCount}min` : interval(duration),
+            players === null ? null : playersText(players, model.metadata.platform_metadata?.type !== 'PROXY')].filter((part) => part !== null).join(' · ')),
+        ...(scope ? [cyan(`scope: ${scope}`)] : []),
+        ...(model.mode === 'ALLOCATION' ? [yellow('the figures below are bytes allocated, not milliseconds')] : []),
+        ...slowTicksOnly(model.metadata),
+        '',
+        renderProblems(findings, { brief: true }),
+        ...(updates ? renderUpdates(updates) : []),
+        ...(note ? ['', note] : []),
+        '',
+        moreLine('Everything else, with the measurements and each row in full: add --details. One problem as a task: --explain 1'),
+    ].join('\n');
+}
+
 /** What comes before the measurements. */
 export interface Summary {
     findings: FindingsResult;
@@ -600,12 +634,15 @@ export function renderScan(report: import('../source/scan.ts').ScanReport): stri
     return out.join('\n');
 }
 
-export function renderHeap(report: HeapReport, classifier: Classifier, limit = 25): string {
+export function renderHeap(report: HeapReport, classifier: Classifier, { limit = 25, suspects = 10, estimate = '' } = {}): string {
     const out: string[] = [];
-    out.push(bold(`Heap dump${report.generated ? ` · ${report.generated.toISOString()}` : ''}`));
+    out.push(bold(`${estimate ? 'Heap dump' : 'Heap summary'}${report.generated ? ` · ${report.generated.toISOString()}` : ''}`));
     out.push(dim(`${bytes(report.totalSize)} across ${report.totalInstances.toLocaleString()} instances in ${report.rows.length} types`));
     out.push('');
-    out.push(dim("spark's heap format is a flat class histogram with no reference graph, so nothing here"));
+    if (estimate) {
+        out.push(...wrap(estimate, 90, '').map(yellow));
+    }
+    out.push(dim("This is a flat class histogram with no reference graph, so nothing here"));
     out.push(dim('proves a leak. It shows what is large. Retention has to be argued from the code.'));
     out.push('');
 
@@ -621,7 +658,7 @@ export function renderHeap(report: HeapReport, classifier: Classifier, limit = 2
 
     if (report.suspects.length) {
         out.push(bold('Worth a look'));
-        for (const { row, reason } of report.suspects.slice(0, 10)) {
+        for (const { row, reason } of report.suspects.slice(0, suspects)) {
             out.push(`  ${red('●')} ${bold(row.type)}`);
             out.push(`    ${bytes(row.size)} · ${row.instances.toLocaleString()} instances · ${bytes(row.avgSize)} avg`);
             out.push(`    ${reason}`);

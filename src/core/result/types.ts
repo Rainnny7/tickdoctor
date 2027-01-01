@@ -233,7 +233,9 @@ export interface Lookup {
     version: ReportText | null;
     /** One for each group of threads it ran on, the largest first. */
     groups: LookupGroup[];
-    /** Said when it was hardly seen, which proves little about its cost. */
+    /** What else the name can mean, the most expensive first and with this one. Empty when it fits one thing only. */
+    candidates: LookupName[];
+    /** Said when the name fits several things, or when it was hardly seen, which proves little about its cost. */
     note: Prose | null;
 }
 

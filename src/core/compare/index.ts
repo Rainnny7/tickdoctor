@@ -97,14 +97,17 @@ function nextFor(before: ReportResult[], load: LoadChange, open: ProblemChange[]
     };
 }
 
-/** Says for each problem, and for the server as a whole, what became of it. */
-export function compareResults(before: ReportResult[], after: ReportResult[]): Comparison {
+/**
+ * Says for each problem, and for the server as a whole, what became of it. `notices` are
+ * what the caller knows of the reports and results do not say, such as that one is a saved file.
+ */
+export function compareResults(before: ReportResult[], after: ReportResult[], notices: string[] = []): Comparison {
     const refused = refusals(before, after);
     const [old, now] = [inOrder(before), inOrder(after)];
     const answer: Comparison = {
         format: 'tickdoctor', version: 1, refused,
         before: old.map(figuresOf), after: now.map(figuresOf),
-        load: null, server: null, problems: [], changes: [], limits: [], next: null,
+        load: null, server: null, problems: [], changes: [], limits: notices, next: null,
     };
     if (refused.length) {
         return answer;
@@ -126,7 +129,7 @@ export function compareResults(before: ReportResult[], after: ReportResult[]): C
         },
         problems: problems.map((problem) => ({ ...problem, ...rounded(problem), methods: problem.methods.map((method) => ({ ...method, ...rounded(method) })) })),
         changes: changesBetween(old.at(-1)!, now[0]!),
-        limits: limitsOf(old, now, load, server, judged),
+        limits: [...notices, ...limitsOf(old, now, load, server, judged)],
         next: nextFor(old, load, problems, server.status === 'cannot-tell', [old.length, now.length]),
     };
 }

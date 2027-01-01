@@ -82,11 +82,34 @@ everything else.
 
 Advice for proxies was checked under test load, not on a busy proxy with real players.
 
+## Where the work of a plugin starts
+
+A problem about a plugin has `starts`. `kinds` says how the server came to run the
+plugin: timers, events, commands, mob goals or packets, and `other` where the stack does
+not show it, as with many mods. `entries` are up to 8 methods of the plugin that were
+called first, with their share of the problem, and `more` counts the rest. Helpers that only
+pass work on are looked through, going by their name and by what they call, so one with an
+unusual name can still appear.
+
+`suspects` lists methods of plugins that were seen doing what can lead to a cost of the
+server, such as writing items. Show its text with the list: it is no proof.
+
+`spread` is true for a row that adds up many small costs. No single change removes
+such a row. The others come first, and both groups are in order of size.
+
+## One plugin or method
+
+The answer about one plugin or method (`Lookup`) is made from the report, and is not
+part of `--json`. A name matches exactly, then ignoring upper and lower case, then by a part
+of it. Where several fit, the largest is answered and `candidates` lists the others. A note
+says when there are too few samples to rely on the figure.
+
 ## Places
 
 A problem about entities has `places`: groups of neighbouring chunks with far more
 entities than usual on that server, with the world, the block coordinates of the fullest
-chunk and the types there. `status` is `spread` when they gather nowhere, and
+chunk and the types there. For mobs these are the chunks with the most of the types that cost
+the most. Display entities and markers do not count. `status` is `spread` when they gather nowhere, and
 `cannot-say` when the report does not hold the answer. It has no positions of block
 entities such as hoppers.
 
@@ -256,7 +279,8 @@ that is many times larger than a real report gives.
 | Left out | With `--include-private` |
 |---|---|
 | Name and id of who ran the profiler | still left out |
-| Server config files, game rules, data packs, extra platform data, except for the settings below | still left out |
+| Server config files, game rules, extra platform data, except for the settings below | still left out |
+| Data packs, except for the names of added ones where a problem is about their functions | still left out |
 | The list of chunks, and worlds without a crowded place | still left out |
 | Network interfaces | still left out |
 | Plugin authors and descriptions | still left out |

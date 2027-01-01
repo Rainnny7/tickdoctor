@@ -20,6 +20,18 @@ it from [spark.lucko.me](https://spark.lucko.me/download).
 
 When the time is up, spark prints a link. That link, or the code at its end, is all TickDoctor needs.
 
+## How to get the file
+
+A link or its code is enough. To keep the report, or to use it without a connection, download it:
+
+- **In the browser:** open the link and use the download button of the spark viewer, which saves the
+  raw data as a `.sparkprofile`, `.sparkheap` or `.sparkhealth` file.
+- **On the command line:** `curl -L -o lag.sparkprofile https://spark-usercontent.lucko.me/YOUR_CODE`
+- **Straight from the server:** add `--save-to-file` to `/spark profiler stop`. Nothing is uploaded,
+  and the file is in the folder of spark on the server.
+
+Give TickDoctor the path of the file in place of the link: `tickdoctor lag.sparkprofile`.
+
 ## What makes it better
 
 - **Ten minutes or more.** Under about 500 samples of work nothing is ranked, and a longer
@@ -34,6 +46,12 @@ When the time is up, spark prints a link. That link, or the code at its end, is 
   collection or the system, does not support `--alloc`, and shows a thread that queues for a lock as if it were working.
 - **A health report shows whether** there is a problem, **a profile shows why**.
 - **Several servers behind a proxy** each need a report of their own.
+
+To record a good one:
+
+1. Wait until the problem is there, with the usual number of players.
+2. Run the command of the table above and let it finish. Do not restart or reload the server.
+3. Write down when it felt bad. The times in the output are in UTC, and `--at 21:04` shows one minute.
 
 ## Before and after a fix
 

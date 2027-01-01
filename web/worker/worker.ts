@@ -55,6 +55,12 @@ async function open(source: Source, position: Position | null, details: boolean)
         begin('read');
         return openFile(bytes, options);
     }
+    if ('example' in source) {
+        const { bytes: packed } = await download(source.example, { onBytes: begin('load') });
+        const bytes = await unpack(packed);
+        begin('read');
+        return openFile(bytes, options);
+    }
     const target = parseTarget(source.code, { sparkOnly: true });
     if (target.kind !== 'url') {
         throw new ReportError('link', 'this is not the code of a spark report');
@@ -74,20 +80,29 @@ async function answer(request: Request): Promise<Answer> {
     if (request.kind === 'paths') {
         return { kind: 'paths', problem: request.problem, paths: await opened?.pathsOf(request.problem) ?? null };
     }
+    if (request.kind === 'find') {
+        return { kind: 'found', name: request.name, lookup: await opened?.find(request.name) ?? null };
+    }
+    if (request.kind === 'names') {
+        return { kind: 'names', names: await opened?.names() ?? [] };
+    }
     if (request.kind === 'open') {
         opened = await open(request.source, null, true);
         return { kind: 'opened', result: opened.result, task: wholeTask(opened), savedFile: opened.savedFile };
     }
     const results: Record<Position['side'], ReportResult[]> = { before: [], after: [] };
+    let savedFile = false;
     // one after the other, since a large report takes a lot of memory while it is judged
     for (const side of ['before', 'after'] as const) {
         for (const [i, source] of request[side].entries()) {
             current = { side, number: i + 1, of: request[side].length };
-            results[side].push((await open(source, current, false)).result);
+            const report = await open(source, current, false);
+            savedFile ||= report.savedFile;
+            results[side].push(report.result);
         }
     }
     current = null;
-    return { kind: 'compared', comparison: compareResults(results.before, results.after) };
+    return { kind: 'compared', comparison: compareResults(results.before, results.after), savedFile };
 }
 
 let queue = Promise.resolve();

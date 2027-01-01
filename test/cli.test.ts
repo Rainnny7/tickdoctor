@@ -131,3 +131,51 @@ test('scan takes its rule packs from the config', async () => {
     assert.deepEqual(JSON.parse(scan.stdout).packs, ['paper']);
     assert.deepEqual(JSON.parse(run('scan', '--config', path, '--rules', 'jvm', '--json').stdout).packs, ['jvm']);
 });
+
+test('the short output fits a screen and says where the rest is', () => {
+    const { status, stdout } = run(profile);
+    assert.equal(status, 0);
+    assert.ok(stdout.split('\n').length <= 80, stdout);
+    assert.match(stdout, /add --details/);
+    assert.doesNotMatch(stdout, /^Details$/m);
+    assert.match(run(profile, '--details').stdout, /^Details$/m);
+});
+
+test('each command prints help for -h', () => {
+    for (const [args, expected] of [
+        [['compare', '-h'], /tickdoctor compare <before> <after>/],
+        [['history', '-h'], /tickdoctor history <server>/],
+        [['scan', '-h'], /tickdoctor scan <folder>/],
+        [['mcp', '--help'], /serve reports to an AI agent/],
+    ] as const) {
+        const { status, stdout } = run(...args);
+        assert.equal(status, 0, args.join(' '));
+        assert.match(stdout, expected);
+    }
+});
+
+test('options that cannot change the answer are refused with the reason', () => {
+    refused(/needs a config that names your packages/, profile, '--ours');
+    refused(/JSON result holds that advice/, profile, '--flags', '--json');
+    refused(/--flags prints only advice/, profile, '--flags', '--check-updates');
+    refused(/--find prints one thing only/, profile, '--find', 'Shop', '--json');
+    refused(/--at prints one thing only/, profile, '--at', '12:00', '--flags');
+});
+
+test('a folder and a cut off heap dump are named as what they are', async () => {
+    refused(/this is a folder and not a report/, '.');
+    const dump = join(folder, 'cut.hprof');
+    await writeFile(dump, Buffer.concat([Buffer.from('JAVA PROFILE 1.0.2\0', 'latin1'), Buffer.alloc(4)]));
+    refused(/heap dump is cut off/, dump);
+    refused(/Java heap dump, which only the command line reads/, 'compare', dump, profile);
+});
+
+test('a saved result is opened as one, and says that its text comes from a file', async () => {
+    const saved = join(folder, 'result.json');
+    await writeFile(saved, run(profile, '--json').stdout);
+    const shown = run(saved);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stdout, /This is a saved result/);
+    assert.match(run(saved, '--explain', '99').stderr, /--explain names no problem|nothing was ranked/);
+    refused(/this is a saved result/, saved, '--flags');
+});

@@ -60,7 +60,7 @@ test('a world with a value of its own is named, and the others are not blamed', 
     };
     const problem = await first({ ...LAGGING, stacks: CROPS, files });
     assert.deepEqual(said(problem, 'simulation-distance'), [['change', 'minecraft:mines', 16, 10], ['low', null, 6, null]]);
-    assert.match(problem.advice.at(-1)!.text, /world-settings\.minecraft:mines\.simulation-distance in spigot\.yml of the world minecraft:mines from 16 to 10/);
+    assert.match(problem.advice.at(-1)!.text, /world-settings\.minecraft:mines\.simulation-distance in spigot\.yml for "minecraft:mines" from 16 to 10/);
     assert.equal(problem.check.expected, null, 'one world is not the whole row');
 
     // a number for all worlds in spigot.yml goes before server.properties
@@ -238,7 +238,7 @@ test('a problem is found by number, id, or group and id', async () => {
 
 test('a cost in a recording of slow ticks is per recorded slow tick, in the brief too', async () => {
     const spawning = [...SHOP, 'net.minecraft.world.level.Level#getEntities'];
-    const { brief } = await first({ stacks: [[SHOP, 20_000], [spawning, 30_000], [ZOMBIE, 10_000]], ticksOver: { ms: 100, included: 100 } });
+    const { brief } = await first({ stacks: [[SHOP, 20_000], [spawning, 30_000], [ZOMBIE, 10_000]], maxMs: 700, ticksOver: { ms: 100, included: 100 } });
     assert.match(brief, /Of that, 33\.3% \(\d+ ms per recorded slow tick\) is its own/);
     assert.doesNotMatch(brief, /ms per tick/);
 });

@@ -50,6 +50,14 @@ export function section(title: string, ...children: Child[]): HTMLElement | null
     return children.flat(Infinity as 1).some(Boolean) ? h('section', {}, h('h2', {}, title), children) : null;
 }
 
+/** A titled part of a section. Null when it would be empty. */
+export const topic = (title: string, ...children: Child[]): HTMLElement | null =>
+    (children.flat(Infinity as 1).some(Boolean) ? h('div', { class: 'topic' }, h('h3', {}, title), children) : null);
+
+/** A titled part of something that has a title itself. Null when it would be empty. */
+export const part = (title: string, ...children: Child[]): HTMLElement | null =>
+    (children.flat(Infinity as 1).some(Boolean) ? h('div', { class: 'part' }, h('h5', {}, title), children) : null);
+
 /** A part that is closed at first. Its content is made when it is opened. */
 export function fold(title: Child, make: () => Child, className = 'fold'): HTMLDetailsElement {
     const details = h('details', { class: className }, h('summary', {}, title));

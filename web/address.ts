@@ -4,6 +4,7 @@
  *
  *   #abcdef1234                        one report
  *   #compare/abcdef1234,.../ghijkl5678 reports from before and from after a fix
+ *   #example                           the made-up report that comes with the page
  *
  * @author Braydon (Rainnny)
  */
@@ -13,6 +14,7 @@ import { parseTarget } from '../src/report/target.ts';
 
 export type Address =
     | { kind: 'start' }
+    | { kind: 'example' }
     | { kind: 'report'; code: string }
     | { kind: 'compare'; before: string[]; after: string[] };
 
@@ -33,6 +35,9 @@ export function readAddress(hash: string): Address {
     if (!text) {
         return { kind: 'start' };
     }
+    if (text === 'example') {
+        return { kind: 'example' };
+    }
     if (text === 'compare') {
         return { kind: 'compare', before: [], after: [] };
     }
@@ -45,5 +50,6 @@ export function readAddress(hash: string): Address {
 
 /** The address of something, to follow the #. */
 export const writeAddress = (address: Address): string => (address.kind === 'start' ? ''
-    : address.kind === 'report' ? address.code
-        : address.before.length && address.after.length ? `compare/${address.before.join(',')}/${address.after.join(',')}` : 'compare');
+    : address.kind === 'example' ? 'example'
+        : address.kind === 'report' ? address.code
+            : address.before.length && address.after.length ? `compare/${address.before.join(',')}/${address.after.join(',')}` : 'compare');

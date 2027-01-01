@@ -59,6 +59,10 @@ export function parseVersion(text: string, minecraft: readonly string[] = []): P
     return version;
 }
 
+/** Whether a version names a build made between releases: one called so, or with the hash of a commit. */
+export const isDevelopmentBuild = (text: string): boolean =>
+    text.toLowerCase().split(/[-+_.\s()[\]]+/).some((part) => /^(dev|snapshot|nightly)\d*$/.test(part) || /^g?(?=[a-f]*\d)(?=\d*[a-f])[\da-f]{7,40}$/.test(part));
+
 /** Positive when `a` is newer than `b`, 0 when they are the same, null when that cannot be told. */
 export function compareVersions(a: PluginVersion, b: PluginVersion): number | null {
     // 2026.3 and 3.1 are two ways of numbering, not two places in one

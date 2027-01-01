@@ -55,6 +55,13 @@ every call, such as a safety check, is not evidence that the check failed. Metho
 the JIT always inlines are never frames: give those rules only `scan`. Tag a rule
 `minecraft` when it uses Minecraft's own class names, which not every report holds.
 
+Two built-in rules also need a fact that stacks do not hold, such as a busy processor. That
+part is code, in `src/core/findings/facts.ts`, and a rule file cannot ask for it.
+
+`rules/plugins.yaml` lists plugins that do the same job. Different plugins can share a name,
+so each has the `packages` of its code, and no overlap is claimed unless the report confirms
+them. A health report shows no code, so there the names decide and the text says so.
+
 ## Step by step
 
 1. Get a report that shows the cost, and print the stacks: `tickdoctor YOUR_CODE --stacks`.

@@ -9,6 +9,7 @@
 import { groupsOf } from '../core/compare/costs.ts';
 import { ownCostText, tickName } from '../core/findings/wording.ts';
 import { placeText, typesText } from '../core/findings/places/index.ts';
+import { listed, SUMS_HEADING } from '../core/findings/wording.ts';
 import { isAverage, playersText } from '../core/result/players.ts';
 import type { Capture, Diagnosis, DiagnosisReport, MachineCause, Owner, ReportResult, ReportText, SettingAdvice } from '../core/result/index.ts';
 import type { OpenReport } from './judge.ts';
@@ -43,11 +44,16 @@ function describeReport(report: DiagnosisReport): string {
     return `Report: ${KINDS[kind]}${length}${only}${name ? `, ${platform!.type} ${quote(name)}` : ''}${minecraft}${players}${latency}`;
 }
 
-/** The short result as text. */
-export function diagnosisText({ notice, report, verdict, suspect, slowdown, capacity, answerable, health, entities, worthChecking, overlaps, machine, groups, heapTypes, uncheckedRules, limits }: Diagnosis): string {
+/** The short result as text. `result` adds what the short result itself does not hold: the next step, and which rows are sums. */
+export function diagnosisText({ notice, report, verdict, suspect, slowdown, capacity, answerable, health, entities, worthChecking, overlaps, machine, groups, heapTypes, uncheckedRules, limits }: Diagnosis, result: ReportResult | null = null): string {
+    const nextStep = result?.findings?.nextStep ?? null;
+    const sums = new Set((result ? groupsOf(result) : []).flatMap(({ problems }) => problems.filter(({ spread }) => spread).map(({ id }) => id)));
     const out = [CAUTION, ...(notice !== null ? [notice] : []), describeReport(report)];
     if (verdict) {
-        out.push('', `Verdict [${verdict.level}]: ${verdict.headline}`, ...verdict.reasons.map((reason) => `- ${reason}`), ...capture(verdict.capture));
+        out.push('', `Verdict [${verdict.level}]: ${verdict.headline}`, ...verdict.reasons.map((reason) => `- ${reason}`), ...capture(nextStep ? null : verdict.capture));
+    }
+    if (nextStep) {
+        out.push(`Next: ${nextStep.text}${nextStep.command ? ` ${nextStep.command}` : ''}`);
     }
     if (suspect) {
         out.push(`Suspect: ${quote(suspect.problem)}. ${suspect.text}`);
@@ -62,6 +68,9 @@ export function diagnosisText({ notice, report, verdict, suspect, slowdown, capa
     for (const group of groups) {
         out.push('', `${group.title}:`);
         group.problems.forEach((problem, i) => {
+            if (sums.has(problem.id) && !sums.has(group.problems[i - 1]?.id as ReportText)) {
+                out.push(`${SUMS_HEADING}:`);
+            }
             const perTick = problem.msPerTick !== null ? `, ${amount(problem.msPerTick)} ms per ${tickName(report.slowTicksOverMs)}` : '';
             out.push(`${i + 1}. ${percent(problem.percent)}${perTick}: ${problem.title} (${ownerOf(problem.owner)}, ${problem.confidence} confidence)`, `   id ${quote(problem.id)}`);
             const own = ownCostText(problem, problem.ownCost, report.platform?.type === 'proxy' ? 'proxy' : report.platform?.type === 'client' ? 'game' : 'server', report.slowTicksOverMs);
@@ -125,7 +134,7 @@ export function diagnosisOf(result: ReportResult, savedFile = false): Diagnosis 
         groups: groupsOf(result).map(({ id, title, threadCount, unexplained, problems }) => ({
             id, title, threadCount,
             unexplainedPercent: unexplained.percent,
-            problems: problems.map((problem) => ({
+            problems: listed(problems).map((problem) => ({
                 id: problem.id,
                 title: problem.title,
                 percent: problem.cost.percent,
@@ -149,6 +158,6 @@ export function diagnosisOf(result: ReportResult, savedFile = false): Diagnosis 
 
 /** Everything a report says in one text: the short result, and the whole task of each problem. */
 export const wholeTask = ({ result, savedFile }: Pick<OpenReport, 'result' | 'savedFile'>): string => [
-    diagnosisText(diagnosisOf(result, savedFile)),
+    diagnosisText(diagnosisOf(result, savedFile), result),
     ...groupsOf(result).flatMap(({ problems }) => problems.map(({ brief }) => brief)),
 ].join(`\n\n${'-'.repeat(40)}\n\n`);

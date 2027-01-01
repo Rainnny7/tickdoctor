@@ -218,6 +218,26 @@ function gcStats(lifetime: Record<string, GcInfo>, recent: Record<string, GcInfo
     return out.sort((a, b) => b.total - a.total);
 }
 
+/**
+ * Names of interfaces that carry traffic of the machine itself. Bridges, tunnels, bonds,
+ * VLANs and the links of containers pass on what one of these carries too, so counting
+ * them would count it twice. A name that is not known is left out.
+ */
+const REAL_INTERFACE = /^(eth|en|wl|ww|ib|net|venet)\w*$/;
+
+/** The traffic over all real interfaces, or null when the report names none. It includes that of other programs. */
+function networkTraffic(interfaces: NonNullable<SamplerMetadata['system_statistics']>['net']): Environment['network'] {
+    const real = Object.entries(interfaces ?? {}).filter(([name]) => REAL_INTERFACE.test(name)).map(([, traffic]) => traffic);
+    const sum = (read: (traffic: (typeof real)[number]) => RollingAverage | undefined): number =>
+        real.reduce((total, traffic) => total + (number(read(traffic)?.mean) ?? 0), 0);
+    return real.length ? {
+        receivedBytesPerSecond: sum((traffic) => traffic.rx_bytes_per_second),
+        sentBytesPerSecond: sum((traffic) => traffic.tx_bytes_per_second),
+        receivedPacketsPerSecond: sum((traffic) => traffic.rx_packets_per_second),
+        sentPacketsPerSecond: sum((traffic) => traffic.tx_packets_per_second),
+    } : null;
+}
+
 export interface EnvironmentInput {
     /** Whether any libjvm.so frame in the profile carried a resolved symbol. */
     hasNativeSymbols: boolean;
@@ -304,7 +324,7 @@ export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput
         mspt,
         msptLast1m: tickTimes(ps?.mspt?.last1m),
         collector: detectCollector([...Object.keys(ss?.gc ?? {}), ...Object.keys(ps?.gc ?? {})], flags),
-        network: null,
+        network: networkTraffic(ss?.net),
         ping: ping && number(ping.median) !== null
             ? { median: number(ping.median) ?? 0, p95: number(ping.percentile95) ?? 0 }
             : null,

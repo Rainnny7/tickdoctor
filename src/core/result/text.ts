@@ -39,6 +39,7 @@ export function proseFor(metadata: SamplerMetadata, classSources: Record<string,
         system?.os?.name, system?.os?.arch, system?.java?.vendor, system?.java?.vendor_version,
         ...Object.keys(system?.gc ?? {}), ...Object.keys(statistics?.gc ?? {}),
         ...(statistics?.memory?.pools ?? []).map((pool) => pool.name),
+        ...(statistics?.world?.data_packs ?? []).map((pack) => pack.name),
     ]);
     const suspicious = [...names].filter((name) => name !== undefined && !isPlain(name)).sort((a, b) => b!.length - a!.length) as string[];
     return (text) => suspicious.reduce((all, name) => all.replaceAll(name, '(name left out)'), text) as Prose;

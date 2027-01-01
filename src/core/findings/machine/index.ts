@@ -12,7 +12,7 @@ import { sparkCommand } from '../capture.ts';
 import { highest } from '../extremes.ts';
 import { gigabytes, heapLimit, heapRise, keptAfterCollection, largerHeap, roomNeeded, WARM_UP_MS } from './heap.ts';
 import { collectorBehind, fullCollections, ordinaryPauses, settledCollectors } from './pauses.ts';
-import { findStall, type Stall } from './stall.ts';
+import { findStall, gapText, type Stall } from './stall.ts';
 import type { Verdict } from '../types.ts';
 import type { MachineCause } from './types.ts';
 
@@ -97,8 +97,8 @@ export function findMachineCauses(model: Model, measured: Environment | null, ve
         const seconds = (milliseconds: number): string => (milliseconds / 1000).toFixed(1);
         causes.push({
             id: 'process-stopped',
-            title: `The whole process stood still during the ${Math.round(stall.tickMs)} ms tick${stall.times > 1 ? `, and during ${stall.times - 1} other long one${stall.times > 2 ? 's' : ''}` : ''}`,
-            detail: `The tick thread has no samples for ${seconds(stall.missingMs)} of the ${seconds(stall.windowMs)} seconds around it. Code that works or waits for something would have left some, so no plugin and nothing in the list explains it. ${matchCollections(stall, pauses)}`,
+            title: `${stall.missingMs < 1000 ? `Nothing ran on the server thread for about ${seconds(stall.missingMs)} s` : 'The whole process stood still'} during the ${Math.round(stall.tickMs)} ms tick${stall.times > 1 ? `, and during ${stall.times - 1} other long one${stall.times > 2 ? 's' : ''}` : ''}`,
+            detail: `The tick thread has no samples for ${seconds(stall.missingMs)} of the ${seconds(stall.windowMs)} seconds around it. Code that works or waits for something would have left some, so nothing in the list explains it. ${gapText(stall)} ${matchCollections(stall, pauses)}`,
             advice: shortage
                 ? 'The most likely reason is the shortage of memory described here. A paused virtual machine would look the same.'
                 : 'Check whether the machine ran out of memory at that time, whether its virtual machine was paused or moved (ask the host), and the log of the garbage collector for one very long stop.',

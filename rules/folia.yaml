@@ -20,7 +20,7 @@ rules:
   - id: folia-legacy-scheduler-unsupported
     title: Old Bukkit scheduler, which does not work on Folia
     tags: [folia, paper]
-    why: On Folia every method of the old Bukkit scheduler throws an error, including BukkitRunnable.
+    why: On Folia, scheduling or cancelling a task with the old Bukkit scheduler throws an error, also through BukkitRunnable. Methods that only ask, such as isQueued and getPendingTasks, do not.
     fix:
       owner: On Folia, this part of the plugin fails. There, use a version that supports Folia, or ask its developers.
       developer: >-

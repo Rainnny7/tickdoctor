@@ -2,6 +2,11 @@
  * Finds plugins and mods of one server that do the same job, from the groups in
  * rules/plugins.yaml.
  *
+ * A name is not enough, since anyone can call a plugin "Prism": a class of it in the
+ * report has to be in the right package. One whose classes the report does not show
+ * is not claimed. A report that names no class of any plugin, such as a health
+ * report, leaves only the names, and then the text says so.
+ *
  * It only says that two are installed. Whether that costs anything is for the
  * report to measure and for the owner to judge.
  *
@@ -20,6 +25,8 @@ export interface GroupMember {
     name: string;
     /** Other names it is known by. */
     also: string[];
+    /** Where its classes are. Another plugin can have the same name, and never the same package. */
+    packages: string[];
     /** An https link to where its name and job can be checked. */
     source: string;
 }
@@ -96,6 +103,7 @@ function readMember(fields: Fields): GroupMember {
     const member: GroupMember = {
         name: fields.text('name', 80),
         also: fields.has('also') ? fields.list('also', 80) : [],
+        packages: fields.list('packages', 120),
         source: fields.link('source'),
     };
     fields.done();
@@ -106,9 +114,10 @@ function readMember(fields: Fields): GroupMember {
  * The groups of which this server runs two or more. With an unknown platform
  * every group is looked at, as the names alone are telling.
  *
+ * @param classSources the plugin of each class the report names one for. Without any, the names decide
  * @param measured the percent of busy time the report shows for a plugin, under its name as the report gives it
  */
-export function findOverlaps(groups: OverlapGroup[], sources: Record<string, PluginOrMod> | undefined, platform: Platform | null, measured: ReadonlyMap<string, number> = new Map()): Overlap[] {
+export function findOverlaps(groups: OverlapGroup[], sources: Record<string, PluginOrMod> | undefined, platform: Platform | null, measured: ReadonlyMap<string, number> = new Map(), classSources: Record<string, string> = {}): Overlap[] {
     const installed = new Map<string, string>();
     for (const [key, source] of Object.entries(sources ?? {})) {
         if (!source.builtin) {
@@ -116,6 +125,9 @@ export function findOverlaps(groups: OverlapGroup[], sources: Record<string, Plu
             installed.set(name.toLowerCase(), name);
         }
     }
+    const classes = Object.entries(classSources);
+    const isIn = (name: string, packages: string[]): boolean =>
+        !classes.length || classes.some(([className, source]) => source.toLowerCase() === name.toLowerCase() && packages.some((prefix) => className.startsWith(`${prefix}.`)));
     const costs = new Map([...measured].map(([name, percent]) => [name.toLowerCase(), percent]));
     return groups.flatMap((group) => {
         if (platform !== null && !group.platforms.includes(platform)) {
@@ -123,7 +135,7 @@ export function findOverlaps(groups: OverlapGroup[], sources: Record<string, Plu
         }
         const found = group.plugins.flatMap((member) => {
             const name = [member.name, ...member.also].map((each) => installed.get(each.toLowerCase())).find((each) => each !== undefined);
-            return name === undefined ? [] : [{ name, source: member.source }];
+            return name === undefined || !isIn(name, member.packages) ? [] : [{ name, source: member.source }];
         });
         if (found.length < 2) {
             return [];
@@ -138,6 +150,7 @@ export function findOverlaps(groups: OverlapGroup[], sources: Record<string, Plu
             `${list} ${names.length === 2 ? 'both' : 'all'} ${group.job}. Check whether you need ${names.length === 2 ? 'both' : 'all of them'}.`,
             group.why,
             group.action,
+            ...(classes.length ? [] : ['This goes by the names alone, because the report does not show the code of any plugin. Another plugin can have the same name.']),
             ...(shown.length ? [`Measured in this report, as a share of busy time: ${shown.join(', ')}.`] : []),
         ].join(' ');
         return [{ id: group.id, job: group.job, plugins: names, text, sources: found.map(({ source }) => source), checked: group.checked }];

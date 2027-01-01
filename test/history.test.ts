@@ -155,6 +155,62 @@ test('a result from before a field existed can be read, and one that lacks more 
     assert.match((await readServer('lobby'))!.notes.join(), /missing or damaged/);
 });
 
+test('a result that 1.1.0 saved can be read', () => {
+    const saved = JSON.parse(JSON.stringify(made({ problems: [['tick/a', 20, 2]] }))) as ReportResult;
+    const findings = saved.findings as unknown as Record<string, unknown>;
+    const problem = saved.findings!.main!.problems[0] as unknown as Record<string, unknown>;
+    for (const field of ['nextStep', 'minutes', 'rhythm']) {
+        delete findings[field];
+    }
+    for (const field of ['starts', 'suspects', 'spread']) {
+        delete problem[field];
+    }
+    const read = readSaved(Buffer.from(JSON.stringify(saved))).findings!;
+    assert.deepEqual([read.nextStep, read.minutes, read.rhythm], [null, [], null]);
+    const { starts, suspects, spread } = read.main!.problems[0]!;
+    assert.deepEqual([starts, suspects, spread], [null, null, false]);
+});
+
+test('two saves of a profiler that keeps running are two entries, named by their ends', async (context) => {
+    await home(context);
+    const startedAt = '2026-01-01T10:00:00.000Z';
+    const first = await saveResult('lobby', made({ startedAt, endedAt: '2026-01-01T10:30:00.000Z' }));
+    const second = await saveResult('lobby', made({ startedAt: '2026-01-01T10:31:00.000Z', endedAt: '2026-01-01T11:31:00.000Z' }));
+    assert.deepEqual([first.id, second.id], ['20260101-103000-time', '20260101-113100-time']);
+    assert.match(await runHistory(['lobby']), /Compare two: tickdoctor compare saved:lobby\/20260101-103000-time saved:lobby\/20260101-113100-time$/);
+});
+
+test('entries named by their start are renamed by the next save, and none is lost', async (context) => {
+    await home(context);
+    const folder = join(historyFolder(), 'lobby');
+    const older = made({ startedAt: '2026-01-01T09:00:00.000Z', endedAt: '2026-01-01T10:00:00.000Z' });
+    const newer = made({ startedAt: '2026-01-01T10:00:00.000Z', endedAt: '2026-01-01T11:00:00.000Z' });
+    await mkdir(folder, { recursive: true });
+    for (const [id, result] of [['20260101-090000-time', older], ['20260101-100000-time', newer]] as const) {
+        await writeFile(join(folder, `${id}.json`), JSON.stringify({ format: 'tickdoctor-history', version: 1, savedAt: '', result }));
+    }
+    assert.equal((await readServer('lobby'))!.entries.length, 2, 'they can be read before that too');
+    assert.equal((await saveResult('lobby', newer)).replaced, true);
+    const { entries } = (await readServer('lobby'))!;
+    assert.deepEqual(entries.map(({ id, result }) => [id, result.report.endedAt]), [['20260101-100000-time', older.report.endedAt], ['20260101-110000-time', newer.report.endedAt]]);
+});
+
+test('only a pair that compare accepts is suggested', async (context) => {
+    await home(context);
+    const hour = (start: number, options = {}): ReportResult =>
+        made({ startedAt: `2026-01-01T${start}:00:00.000Z`, endedAt: `2026-01-01T${start}:50:00.000Z`, ...options });
+    await saveResult('lobby', hour(10));
+    await saveResult('lobby', hour(12));
+    await saveResult('lobby', made({ startedAt: '2026-01-01T12:30:00.000Z', endedAt: '2026-01-01T13:30:00.000Z' }));
+    await saveResult('lobby', hour(14, { analysis: 'b' }));
+    assert.match(await runHistory(['lobby']), /saved:lobby\/20260101-105000-time saved:lobby\/20260101-133000-time$/);
+    await saveResult('other', hour(10));
+    await saveResult('other', hour(12, { analysis: 'b' }));
+    const text = await runHistory(['other']);
+    assert.doesNotMatch(text, /Compare two/);
+    assert.match(text, /No two of these reports can be compared\. For the newest two: The\s+results were not all judged/);
+});
+
 /** A result with one problem, as a file that anyone could have changed. */
 function judged(): ReportResult {
     const result = made({ problems: [['plugin:Shop', 50, 20]] });

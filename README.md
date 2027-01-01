@@ -23,10 +23,12 @@ npm install -g https://github.com/Rainnny7/tickdoctor/releases/latest/download/t
 Then give it a report:
 
 ```bash
-tickdoctor https://spark.lucko.me/YOUR_CODE
+tickdoctor spark.lucko.me/YOUR_CODE
 ```
 
-A link, the code on its own, or a downloaded file all work, and no config is needed.
+A link, with or without `https://`, the code on its own, or a [downloaded file](docs/reports.md#how-to-get-the-file)
+all work, and no config is needed. A result saved with `--json` opens too, and a Java heap dump
+(`.hprof`), whose sizes are estimates.
 
 To install nothing, download `tickdoctor.mjs` from the
 [latest release](https://github.com/Rainnny7/tickdoctor/releases/latest). It is the whole
@@ -38,8 +40,13 @@ TickDoctor is not on npm under its name. A package called that there is not this
 
 The output starts with a verdict (healthy, lag spikes, overloaded, a problem outside the
 tick, or unknown) and a short ranked list. The rows never count the same time twice,
-and the part no row explains is shown too. Changes that players would notice are marked, with how to
-undo them. Below the list, "Details" holds the measurements behind it.
+and the part no row explains is shown too. By default it is short enough to read in one go: the
+platform, the verdict, what to do next, the list and short notes. Single causes come first, then
+costs that add up from many small ones.
+
+`--details` prints each row in full, with changes that players would notice marked and how to undo
+them, and the measurements behind it all under "Details". `--find Shop` shows what one plugin or
+method costs, also when it is not in the list, and `--at 21:04` what one minute (in UTC) was spent on.
 
 If the report is too small to judge, it says so and names the command to run.
 
@@ -80,14 +87,17 @@ Lag that comes from a server behind the proxy never shows here: record that serv
 
 | Option | What it does |
 |---|---|
+| `--details` | Everything, not only the short output |
+| `--find <name>` | What one plugin or method costs, by its name or a part of it |
+| `--at <HH:MM>` | What one minute spent its time on |
 | `--tick-threads` | Only the threads that run the game tick |
 | `--thread <regex>` | Only threads whose name matches |
-| `--limit <n>` | Rows per section (default 12) |
-| `--no-micro` | Hide the long per-method list |
+| `--limit <n>` | Rows per section of the details (default 12) |
+| `--no-micro` | Details without the long per-method list |
 | `--flags` | Suggest Java startup flags from the report's statistics |
 | `--explain <problem>` | Print one problem as a full task, by its number in the list or its id: exact settings, steps, how to check the fix |
 | `--check-updates` | Look for newer versions of your plugins and mods ([what is sent](#checking-for-newer-versions)) |
-| `--stacks` | Show full call stacks |
+| `--stacks` | Details with full call stacks |
 | `--json` | One JSON result without private data, but with world names and coordinates ([what is in it](docs/result.md)) |
 | `--save <server>` | Also keep the result on this computer, under a name you choose ([see below](#how-a-server-developed)) |
 | `--include-private` | For yourself: adds the comment, all startup arguments and unmasked thread names |
@@ -167,9 +177,10 @@ silence only those rules. Any other words are your reason.
 
 ## Use it from an AI agent
 
-`tickdoctor mcp` is an MCP server with five tools that only read: `diagnose`,
-`explain_problem`, `call_paths`, `compare_reports` and `server_history`. Add it to your
-agent's MCP settings:
+`tickdoctor mcp` is an MCP server with eight tools that only read: `diagnose`,
+`explain_problem`, `call_paths`, `describe_server` (software, memory, settings, plugins),
+`look_up` (one plugin or method), `show_minute`, `compare_reports` and `server_history`. Add it
+to your agent's MCP settings:
 
 ```json
 {

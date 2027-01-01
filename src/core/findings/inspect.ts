@@ -53,7 +53,7 @@ export function callerOf(forest: Forest, table: FrameTable, at: number): FrameFa
     const own = outerClass(table.frames[forest.frame[at]!]!.className);
     for (let up = forest.parent[at]!; up >= 0; up = forest.parent[up]!) {
         const facts = table.frames[forest.frame[up]!]!;
-        if (!facts.library && outerClass(facts.className) !== own) {
+        if (!facts.library && !facts.dispatch && outerClass(facts.className) !== own) {
             return facts;
         }
     }

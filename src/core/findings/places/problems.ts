@@ -6,9 +6,10 @@
  *
  * @author Braydon (Rainnny)
  */
-import type { Problem } from '../types.ts';
+import type { Part, Problem } from '../types.ts';
+import { placesIn } from './crowds.ts';
 import { typesOfClass } from './kinds.ts';
-import type { Crowds, Place, ProblemPlaces, TypeCount } from './types.ts';
+import type { Crowds, FilledChunk, Place, ProblemPlaces, TypeCount } from './types.ts';
 
 /** A smaller part of the tick than this percent is not worth a walk. */
 const MIN_PERCENT = 5;
@@ -21,7 +22,7 @@ const LEAST_PERCENT_OF_TYPE = 10;
 export const ONE_MOMENT = 'The counts are from the one moment the report was made, so entities may have moved, died or spawned since.';
 
 /** What has to be known about a problem. */
-type Described = Pick<Problem, 'id' | 'rule' | 'owner' | 'cost'>;
+type Described = Pick<Problem, 'id' | 'rule' | 'owner' | 'cost'> & { evidence: Pick<Problem['evidence'], 'inside'> };
 
 /** What a problem is about, as far as places go. */
 type Subject = { about: 'entities' | 'tracking' | 'spawning' | 'block-entities' } | { about: 'class'; className: string; ofTheGame: boolean };
@@ -65,6 +66,10 @@ export function placesFor(problem: Described, crowds: Crowds | null): ProblemPla
     if (subject.about === 'class') {
         return placesOfType(subject.className, typesOfClass(subject.className, subject.ofTheGame, crowds.types), crowds, answer);
     }
+    const costly = subject.about === 'entities' ? placesOfCostliest(problem.evidence.inside, crowds) : null;
+    if (costly) {
+        return answer('found', costly.text, costly.places);
+    }
     if (!crowds.places.length) {
         return answer('spread', `The ${amount(crowds.total, 'entities')} are spread over ${amount(crowds.chunks, 'chunks')}, and no place stands out.`);
     }
@@ -72,6 +77,43 @@ export function placesFor(problem: Described, crowds: Crowds | null): ProblemPla
         ? answer('found', 'These places hold the most entities. This cost also grows with the number of players nearby, and the report does not say where players are.', crowds.places)
         : answer('found', 'These places hold the most entities. The report counts them but does not measure what each place costs.', crowds.places);
 }
+
+/**
+ * The places that hold the most of the kinds of mobs that cost the most. The fullest
+ * chunks are often full of something cheap. A kind counts by the time it takes, shared
+ * over all of it on the server. Null when no kind can be matched with the counts, or
+ * they gather nowhere.
+ */
+function placesOfCostliest(inside: Part[], { filled, types }: Crowds): { text: string; places: Place[] } | null {
+    const weights = new Map<string, number>();
+    for (const { name, percentOfProblem } of inside) {
+        const matched = typesOfClass(name, true, types);
+        const all = matched.reduce((sum, { count }) => sum + count, 0);
+        for (const { type } of matched) {
+            weights.set(type, percentOfProblem / all);
+        }
+    }
+    const wanted = ({ counts }: FilledChunk): number => [...weights.keys()].reduce((sum, type) => sum + Math.max(0, counts[type] ?? 0), 0);
+    const near = filled.filter((chunk) => wanted(chunk) >= LEAST_OF_TYPE);
+    if (!near.length) {
+        return null;
+    }
+    const everywhere = new Map(types.map(({ type, count }) => [type, count]));
+    const worth = ({ types: there }: Place): number => there.reduce((sum, { type, count }) => sum + count * (weights.get(type) ?? 0), 0);
+    const byWorld = Map.groupBy(near, ({ world }) => world);
+    const places = [...byWorld.values()].flatMap((chunks) => placesIn(chunks, everywhere)).sort((a, b) => worth(b) - worth(a)).slice(0, MAX_PLACES).map((place) => wantedFirst(place, weights));
+    const present = [...weights.keys()].filter((type) => places.some((place) => place.types.some((each) => each.type === type)));
+    return {
+        text: `These places hold the most of the kinds that cost the most here (${present.slice(0, 4).map(plain).join(', ')}${present.length > 4 ? ', …' : ''}). The report counts them but does not measure what each place costs.`,
+        places,
+    };
+}
+
+/** What the problem is about comes first, also where something else is more frequent. */
+const wantedFirst = (place: Place, wanted: { has(type: string): boolean }): Place => ({
+    ...place,
+    types: [...place.types.filter(({ type }) => wanted.has(type)), ...place.types.filter(({ type }) => !wanted.has(type))],
+});
 
 function placesOfType(className: string, types: TypeCount[], { places }: Crowds, answer: (status: ProblemPlaces['status'], text: string, places?: Place[]) => ProblemPlaces): ProblemPlaces {
     if (!types.length) {
@@ -87,9 +129,5 @@ function placesOfType(className: string, types: TypeCount[], { places }: Crowds,
         return answer('spread', `The report counts ${amount(all, what)}, and no place holds a large part of them.`);
     }
     const together = near.reduce((sum, { count }) => sum + count, 0);
-    return answer('found', `The report counts ${amount(all, what)}. ${near.length === 1 ? 'This place holds' : 'These places hold'} ${((together / all) * 100).toFixed(0)}% of them.`, near.map(({ place }) => ({
-        ...place,
-        // what the problem is about comes first, also where something else is more frequent
-        types: [...place.types.filter(({ type }) => names.has(type)), ...place.types.filter(({ type }) => !names.has(type))],
-    })));
+    return answer('found', `The report counts ${amount(all, what)}. ${near.length === 1 ? 'This place holds' : 'These places hold'} ${((together / all) * 100).toFixed(0)}% of them.`, near.map(({ place }) => wantedFirst(place, names)));
 }

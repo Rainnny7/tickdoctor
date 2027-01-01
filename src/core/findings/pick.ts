@@ -32,8 +32,6 @@ const TYPE_SHARE = 0.1;
 const TYPE_DOMINANT = 0.4;
 /** Waits this small next to the plugin's other cost are told as part of it. */
 const MINOR_WAIT = 0.34;
-/** A row that adds up many small causes counts half. */
-const SPREAD_WEIGHT = 0.5;
 /** One path holds "nearly all" of a cost from here. */
 const DOMINANT = 0.8;
 /** Shared methods given a row of their own at most. */
@@ -134,7 +132,7 @@ const WAIT_KINDS: Record<string, WaitProblem> = {
  * A mod that wraps or replaces one of the game's calls sits above all of its work.
  * Where it calls the game again, whoever was responsible before it is again.
  */
-function nearestPlugins(forest: Forest, table: FrameTable): Int32Array {
+export function nearestPlugins(forest: Forest, table: FrameTable): Int32Array {
     const nearest = new Int32Array(forest.count);
     for (let i = 0; i < forest.count; i++) {
         const facts = table.frames[forest.frame[i]!]!;
@@ -374,7 +372,7 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
 
     const first = (pick: Pick): number => (holdUpMs !== null && isHoldUp(pick) ? 1 : 0);
     const ranked = (holdUpMs === null ? mergeMinorWaits(picks) : picks).sort((a, b) => first(b) - first(a) || b.cost - a.cost);
-    const kept = ranked.slice(0, limit).sort((a, b) => first(b) - first(a) || weight(b) - weight(a));
+    const kept = ranked.slice(0, limit).sort((a, b) => first(b) - first(a) || Number(isSpread(a)) - Number(isSpread(b)) || b.cost - a.cost);
     for (const dropped of ranked.slice(limit)) {
         for (const i of dropped.samples) {
             taken[i] = 0;
@@ -419,10 +417,10 @@ export function pickProblems(forest: Forest, table: FrameTable, limit: number, h
 }
 
 /**
- * What a problem counts for in the order. Many small costs added up need many
- * changes to win back, so one clear cause of a similar size goes first.
+ * Whether a row adds up many small costs. Those need many changes to win back, so
+ * they follow the rows with one clear cause.
  */
-const weight = (pick: Pick): number => (pick.kind === 'rest' || pick.kind === 'small-plugins' ? pick.cost * SPREAD_WEIGHT : pick.cost);
+export const isSpread = ({ kind }: Pick): boolean => kind === 'rest' || kind === 'small-plugins';
 
 /** Whether a plugin waits here for something the report can name. */
 export const isHoldUp = ({ kind, plugin }: { kind: ProblemKind; plugin: number }): boolean => plugin >= 0 && HOLD_UPS.has(kind);
@@ -588,16 +586,17 @@ function leftoverNames(forest: Forest, table: FrameTable, plugins: Int32Array, u
             return table.plugins[plugins[at]!]!.name;
         }
         const label = units.labelOf[at]!;
-        if (label >= 0) {
+        // a scheduler only says that something was started, so what it started is named
+        if (label >= 0 && !table.frames[forest.frame[units.anchorOf[at]!]!]!.dispatch) {
             const { subject, area } = units.set.labels[label]!;
             return subject ?? (area ? AREAS[area].title : 'other');
         }
         for (let up = at; up >= 0; up = forest.parent[up]!) {
             const facts = table.frames[forest.frame[up]!]!;
-            if (!facts.library) {
+            if (!facts.library && !facts.dispatch) {
                 return shortMethod(facts);
             }
         }
-        return 'Java and native code';
+        return label >= 0 ? 'Starting tasks and events' : 'Java and native code';
     };
 }

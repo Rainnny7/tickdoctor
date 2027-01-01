@@ -9,6 +9,7 @@ import type { ReportResult } from '../../src/core/result/types.ts';
 
 export interface Made {
     startedAt?: string | null;
+    endedAt?: string | null;
     kind?: ReportResult['report']['kind'];
     plugins?: Array<[name: string, version: string | null]>;
     pluginCount?: number;
@@ -65,13 +66,13 @@ function complete(value: unknown, schema: Schema): unknown {
     return resolved.enum ? (resolved.enum.includes(null) ? null : resolved.enum[0]) : resolved.const ?? EMPTY[types.includes('null') ? 'null' : types[0]!];
 }
 
-export function made({ startedAt = '2026-01-01T10:00:00.000Z', kind = 'time', plugins = [], pluginCount, settings, flags = [], maxHeap, java, cpu, software = 'Paper', version = '1', players, problems, pluginCosts = [], slowTicksOverMs, analysis = 'a' }: Made = {}): ReportResult {
+export function made({ startedAt = '2026-01-01T10:00:00.000Z', endedAt = null, kind = 'time', plugins = [], pluginCount, settings, flags = [], maxHeap, java, cpu, software = 'Paper', version = '1', players, problems, pluginCosts = [], slowTicksOverMs, analysis = 'a' }: Made = {}): ReportResult {
     const result = {
         format: 'tickdoctor',
         version: 1,
         analysis,
         report: {
-            kind, startedAt, slowTicksOverMs: slowTicksOverMs ?? null,
+            kind, startedAt, endedAt, slowTicksOverMs: slowTicksOverMs ?? null,
             platform: { type: 'server', name: software, brand: null, version, minecraftVersion: '1.21.1' },
             plugins: plugins.map(([name, pluginVersion]) => ({ name, version: pluginVersion })),
             pluginCount: pluginCount ?? plugins.length,

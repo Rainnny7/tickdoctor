@@ -9,6 +9,7 @@ import { compareResults } from '../core/compare/index.ts';
 import { answerParts, changeText } from '../core/compare/text.ts';
 import { cleanText, type Comparison, type ReportResult } from '../core/result/index.ts';
 import { createReports } from '../mcp/reports.ts';
+import { SAVED_FILE_NOTICE } from '../report/saved.ts';
 import { bold, dim, wrap } from './style.ts';
 
 const WIDTH = 96;
@@ -45,7 +46,7 @@ export async function runCompare(args: string[]): Promise<string> {
     const { values, positionals } = parseArgs({
         args,
         allowPositionals: true,
-        options: { before: { type: 'string', multiple: true }, after: { type: 'string', multiple: true }, json: { type: 'boolean' }, help: { type: 'boolean' } },
+        options: { before: { type: 'string', multiple: true }, after: { type: 'string', multiple: true }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
     });
     if (values.help) {
         return USAGE;
@@ -57,18 +58,21 @@ export async function runCompare(args: string[]): Promise<string> {
     }
     // each is read once, so none has to stay in memory
     const openReport = createReports({ maxBytes: 0, sparkOnly: false });
+    let anySaved = false;
     const read = async (sides: string[], side: string): Promise<ReportResult[]> => {
         const results: ReportResult[] = [];
         for (const [i, name] of sides.entries()) {
             process.stderr.write(`· reading ${side} ${i + 1} of ${sides.length}\n`);
             try {
-                results.push((await openReport(name)).result);
+                const { result, savedFile } = await openReport(name);
+                results.push(result);
+                anySaved ||= savedFile;
             } catch (error) {
                 throw new Error(`report ${i + 1} from ${side}: ${error instanceof Error ? error.message : 'it could not be read'}`, { cause: error });
             }
         }
         return results;
     };
-    const comparison = compareResults(await read(before, 'before'), await read(after, 'after'));
+    const comparison = compareResults(await read(before, 'before'), await read(after, 'after'), anySaved ? [SAVED_FILE_NOTICE] : []);
     return values.json ? JSON.stringify(comparison, null, 2) : renderComparison(comparison);
 }

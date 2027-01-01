@@ -156,6 +156,9 @@ export function ownerSelfTime(model: Model, classifier: Classifier): Map<Owner, 
     return out;
 }
 
+/** Pieces of machine code the JVM makes to get from one method to another. They belong to the call. */
+const JVM_STUB = /^(?:[iv]table stub|(?:I2C\/C2I|MethodHandle) adapters|Interpreter|\w+[ _]stub|\w+Blob)$/;
+
 /** Room for every state and wait kind in the number of a bucket. */
 const WAIT_CODES = 32;
 
@@ -163,14 +166,16 @@ export function attributeFrames(model: Model, classifier: Classifier): Attribute
     const buckets = new Map<string, Bucket>();
     const isOurs = perFrame((className, methodName) => classifier.isOurs(classifier.ownerOf(className, methodName)));
 
+    const isStub = perFrame((className, methodName) => JVM_STUB.test(methodName) && classifier.ownerOf(className, methodName).startsWith('native'));
+
     // The same methods meet again and again, so the names are only put together
     // the first time. Two pairs of frames can still share one bucket: a method
     // and a closure inside it are blamed as one.
     const known = new Map<number, Bucket>();
-    const bucketOf = (thread: Thread, node: number, blamed: number): Bucket => {
+    const bucketOf = (thread: Thread, node: number, at: number, blamed: number): Bucket => {
         const { names } = thread;
         const waiting = thread.waitFrame[node]! >= 0;
-        const charged = thread.frame[waiting ? thread.waitFrame[node]! : node]!;
+        const charged = thread.frame[at]!;
         const blamedFrame = blamed < 0 ? -1 : thread.frame[blamed]!;
         const waitCode = waiting ? 1 + thread.state[node]! * 8 + thread.waitKind[node]! : 0;
         const number = ((blamedFrame + 1) * names.classNames.length + charged) * WAIT_CODES + waitCode;
@@ -216,15 +221,21 @@ export function attributeFrames(model: Model, classifier: Classifier): Attribute
 
     for (const thread of model.threads) {
         const targets = blameTargets(thread, isOurs(thread.names));
+        const stub = isStub(thread.names);
 
         for (let i = 0; i < thread.count; i++) {
             const self = thread.selfTotal[i]!;
             if (thread.state[i] === IDLE || self <= 0) {
                 continue;
             }
-            const bucket = bucketOf(thread, i, targets[i]!);
+            // the method this time is charged to: the one that waits, or the one that ran
+            let at = thread.waitFrame[i]! >= 0 ? thread.waitFrame[i]! : i;
+            while (stub(thread.frame[at]!) && thread.parent[at]! >= 0) {
+                at = thread.parent[at]!;
+            }
+            const bucket = bucketOf(thread, i, at, targets[i]!);
             addSelf(bucket.selfByWindow, thread, i);
-            const line = thread.line[thread.waitFrame[i]! >= 0 ? thread.waitFrame[i]! : i]!;
+            const line = thread.line[at]!;
             if (line) {
                 bucket.lines.add(line);
             }

@@ -73,7 +73,7 @@ function settingLines(setting: SettingAdvice): string[] {
     if (status === 'could-not-check') {
         return [`- ${name}: could not check, because ${reason}.${where ? ` Look yourself: ${where}${usual}.` : ''}`];
     }
-    const lines = [`- ${name}${world === null ? '' : ` in the world ${quote(world)}`}: ${where}, now ${show(now!)}${usual}.`];
+    const lines = [`- ${name}${world === null ? '' : ` for ${quote(world)}`}: ${where}, now ${show(now!)}${usual}.`];
     lines.push(suggested === null ? `  Leave it. ${reason}` : `  ${status === 'change' ? 'Change it to' : 'Try'} ${show(suggested)}. ${reason}`);
     if (suggested !== null) {
         lines.push(`  What it does: ${sentence(does)}`, `  Players notice: ${sentence(effect)}`, `  To undo: ${sentence(undo)}`);

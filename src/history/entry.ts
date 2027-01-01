@@ -30,7 +30,7 @@ const MAX_ROWS = 200;
 
 /** One saved result. */
 export interface SavedResult {
-    /** Names the report within its server: when it was recorded, and its kind. */
+    /** Names the report within its server: when its recording ended, and its kind. */
     id: string;
     savedAt: string;
     result: ReportResult;
@@ -56,10 +56,11 @@ const typeOf = (value: unknown): string => (value === null ? 'null' : Array.isAr
 /** Marks a value that does not fit, since null is one that can. */
 const WRONG = Symbol('wrong');
 
-/** What stands for a field that an older TickDoctor did not write yet: null, or an empty list. */
+/** What stands for a field that an older TickDoctor did not write yet: null, an empty list or false. */
 function absent(schema: Schema, definitions: Definitions): unknown {
-    const empty = fit(null, schema, definitions);
-    return empty === WRONG ? fit([], schema, definitions) : empty;
+    const empties = [null, [], false].map((empty) => fit(empty, schema, definitions));
+    const fitting = empties.findIndex((empty) => empty !== WRONG);
+    return fitting < 0 ? WRONG : empties[fitting];
 }
 
 function cleanLines(text: string): string {

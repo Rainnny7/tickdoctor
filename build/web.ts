@@ -10,6 +10,7 @@ import { join, sep } from 'node:path';
 import { build, type BuildOptions, type Plugin } from 'esbuild';
 import protobuf from 'protobufjs/light.js';
 import { SCHEMA } from '../src/core/format/schema.ts';
+import { exampleFile } from '../test/support/example.ts';
 import { bundledLicences, ownLicence } from './licences.ts';
 import { packageVersion, ROOT, shippedFiles } from './shipped.ts';
 
@@ -115,6 +116,8 @@ async function bundle(entry: string, plugins: Plugin[] = []): Promise<{ text: st
         absWorkingDir: ROOT, entryPoints: [entry], outfile: `${entry}.js`,
         bundle: true, write: false, metafile: true, minify: true, charset: 'utf8', legalComments: 'none',
         platform: 'browser', target: TARGET, plugins,
+        // `long` tries it and does without, but the policy of the page forbids it and Firefox says so in the console
+        define: { WebAssembly: 'undefined' },
         format: 'iife',
     } satisfies BuildOptions;
     const { outputFiles, metafile } = await build(options);
@@ -125,7 +128,11 @@ async function bundle(entry: string, plugins: Plugin[] = []): Promise<{ text: st
 export const buildWorker = (): ReturnType<typeof bundle> => bundle('web/worker/worker.ts', [shippedFiles(['docs/result.schema.json']), precompiled()]);
 
 /** All files of the page, by name. */
-export async function buildPage(): Promise<Record<string, string>> {
+export type PageFiles = Record<'index.html' | 'style.css' | 'page.js' | 'theme.js' | 'favicon.svg' | 'licences.txt', string>
+    & Record<'preview.png' | 'example.sparkprofile', Uint8Array>;
+
+/** Builds the page. */
+export async function buildPage(): Promise<PageFiles> {
     const source = async (name: string): Promise<string> => (await readFile(join(ROOT, 'web', name), 'utf8')).replaceAll('\r\n', '\n');
     const worker = await buildWorker();
     const [page, theme, style, html, favicon] = await Promise.all([
@@ -149,6 +156,8 @@ export async function buildPage(): Promise<Record<string, string>> {
         'page.js': page.text,
         'theme.js': theme.text,
         'favicon.svg': favicon,
+        'preview.png': await readFile(join(ROOT, 'web', 'preview.png')),
+        'example.sparkprofile': exampleFile(),
         'licences.txt': `TickDoctor ${packageVersion()} is GPL-3.0-or-later. Its source: https://github.com/Rainnny7/tickdoctor\n\n${await ownLicence()}\n\nPackages inside this page\n\n${licences}\n`,
     };
 }
@@ -157,8 +166,8 @@ if (process.argv[1]?.endsWith(`build${sep}web.ts`)) {
     const files = await buildPage();
     await rm(OUTPUT, { recursive: true, force: true });
     await mkdir(OUTPUT, { recursive: true });
-    for (const [name, text] of Object.entries(files)) {
-        await writeFile(join(OUTPUT, name), text);
-        process.stdout.write(`dist/web/${name} · ${Math.ceil(Buffer.byteLength(text) / 1024)} KB\n`);
+    for (const [name, content] of Object.entries(files)) {
+        await writeFile(join(OUTPUT, name), content);
+        process.stdout.write(`dist/web/${name} · ${Math.ceil(Buffer.byteLength(content) / 1024)} KB\n`);
     }
 }

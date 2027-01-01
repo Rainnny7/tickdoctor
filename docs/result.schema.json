@@ -849,6 +849,7 @@
         "kind",
         "version",
         "groups",
+        "candidates",
         "note"
       ],
       "properties": {
@@ -879,8 +880,15 @@
             "$ref": "#/$defs/LookupGroup"
           }
         },
+        "candidates": {
+          "description": "What else the name can mean, the most expensive first and with this one. Empty when it fits one thing only.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LookupName"
+          }
+        },
         "note": {
-          "description": "Said when it was hardly seen, which proves little about its cost.",
+          "description": "Said when the name fits several things, or when it was hardly seen, which proves little about its cost.",
           "anyOf": [
             {
               "$ref": "#/$defs/Prose"

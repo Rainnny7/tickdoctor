@@ -5,10 +5,12 @@
  * @author Braydon (Rainnny)
  */
 import { parseArgs } from 'node:util';
+import { refusals } from '../core/compare/comparable.ts';
 import { changeText } from '../core/compare/text.ts';
 import { cleanText } from '../core/result/clean.ts';
 import type { HistoryAnswer, ProblemSeries, ReportResult, SavedServer, Trend, TrendPoint } from '../core/result/types.ts';
-import { historyAnswer } from '../history/answer.ts';
+import { answerOf, findHistory, historyAnswer } from '../history/answer.ts';
+import type { SavedResult } from '../history/entry.ts';
 import { deleteResult, deleteServer, historyFolder, saveResult } from '../history/store.ts';
 import { bold, dim, wrap } from './style.ts';
 
@@ -108,20 +110,25 @@ function renderChanges({ steps }: Trend): string[] {
     return ['', bold('What changed between the reports'), ...(shown.length ? shown : lines('Nothing that the reports show.'))];
 }
 
-/** How to compare two of the reports. They are the newest neighbours of one kind that the same TickDoctor judged, when there are any. */
-function renderHint(server: string, { points, steps }: Trend): string[] {
-    if (points.length < 2) {
+/** How to compare the newest two of the shown reports that a comparison accepts, or why it accepts none. */
+function renderHint(server: string, entries: SavedResult[]): string[] {
+    const shown = entries.slice(-SHOWN).reverse();
+    if (shown.length < 2) {
         return [];
     }
-    const at = steps.findLastIndex(({ analysisChanged }, i) => !analysisChanged && points[i]!.kind === points[i + 1]!.kind && points[i]!.kind !== 'heap');
-    const [before, after] = at < 0 ? ['<id>', '<id>'] : [points[at]!.id, points[at + 1]!.id];
-    return ['', `Compare two: tickdoctor compare saved:${server}/${before} saved:${server}/${after}`];
+    for (const [i, after] of shown.entries()) {
+        const before = shown.slice(i + 1).find(({ result }) => !refusals([result], [after.result]).length);
+        if (before) {
+            return ['', `Compare two: tickdoctor compare saved:${server}/${before.id} saved:${server}/${after.id}`];
+        }
+    }
+    return ['', ...lines(`No two of these reports can be compared. For the newest two: ${refusals([shown[1]!.result], [shown[0]!.result])[0]}`)];
 }
 
 const renderSkipped = (skipped: string[]): string[] => (skipped.length ? ['', ...skipped.map((note) => `  ! ${note}`)] : []);
 
 /** The history of one server as text. */
-function renderHistory({ server, results }: SavedServer, trend: Trend, skipped: string[]): string {
+function renderHistory({ server, results }: SavedServer, trend: Trend, skipped: string[], entries: SavedResult[]): string {
     return [
         bold(`History of ${server}`),
         ...(trend.olderCount ? lines(`Showing the newest ${trend.points.length} of ${results} reports. --json holds all of them.`) : []),
@@ -130,7 +137,7 @@ function renderHistory({ server, results }: SavedServer, trend: Trend, skipped: 
         ...renderTrendLines(trend),
         ...renderChanges(trend),
         ...renderSkipped(skipped),
-        ...renderHint(server, trend),
+        ...renderHint(server, entries),
     ].join('\n');
 }
 
@@ -178,9 +185,13 @@ export async function runHistory(args: string[]): Promise<string> {
         ].join('\n');
     }
 
-    const answer = await historyAnswer(name ?? null, json ? {} : { reports: SHOWN, changes: CHANGES_SHOWN });
     if (json) {
-        return JSON.stringify(answer, null, 2);
+        return JSON.stringify(await historyAnswer(name ?? null), null, 2);
     }
-    return answer.trend ? renderHistory(answer.servers[0]!, answer.trend, answer.skipped) : renderList(answer);
+    if (name === undefined) {
+        return renderList(await historyAnswer(null));
+    }
+    const history = await findHistory(name);
+    const { servers, trend, skipped } = answerOf(history, { reports: SHOWN, changes: CHANGES_SHOWN });
+    return renderHistory(servers[0]!, trend!, skipped, history.entries);
 }

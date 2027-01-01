@@ -135,6 +135,20 @@ const SHADED_ROOTS = [
     'com.github.benmanes.',
 ];
 
+const OWNER_NAMES: Record<string, string> = {
+    'native': 'Native code',
+    'native:gc': "Java's memory cleaning",
+    'native:jit': "Java's compiler",
+    'jdk': "Java's own library",
+    'minecraft': 'Minecraft and the server',
+    'unknown': 'Unknown code',
+    'other': 'Other code',
+};
+
+/** An owner as a person reads it. Comparisons and ids go by the owner itself. */
+export const ownerName = (owner: Owner): string =>
+    owner.startsWith('plugin:') ? `${owner.slice('plugin:'.length)} (plugin)` : OWNER_NAMES[owner] ?? owner;
+
 /** True for a library whose caller, not its classloader, is the responsible party. */
 export function isShadedLibrary(className: string): boolean {
     return SHADED_ROOTS.some((r) => className.startsWith(r));

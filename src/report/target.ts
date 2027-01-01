@@ -9,6 +9,8 @@ import { ReportError } from './errors.ts';
 const BYTEBIN = 'https://spark-usercontent.lucko.me';
 const SPARK_HOSTS = ['spark.lucko.me', new URL(BYTEBIN).hostname];
 const CODE = /^[a-zA-Z0-9]{6,20}$/;
+/** A link of spark's server as people copy it, without https. Only these, so that a relative path stays a path. */
+const BARE_LINK = new RegExp(`^(?:${SPARK_HOSTS.map((host) => host.replaceAll('.', '\\.')).join('|')})/`, 'i');
 
 /** What spark's server calls each kind of report. */
 export const CONTENT_TYPES: Record<string, SparkType> = {
@@ -37,15 +39,16 @@ export function parseTarget(target: string, { sparkOnly = false } = {}): Target 
     if (CODE.test(target)) {
         return { kind: 'url', url: `${BYTEBIN}/${target}`, code: target };
     }
-    if (/^[a-z][a-z\d+.-]+:\/\//i.test(target)) {
-        const url = urlOf(target);
+    const link = BARE_LINK.test(target) ? `https://${target}` : target;
+    if (/^[a-z][a-z\d+.-]+:\/\//i.test(link)) {
+        const url = urlOf(link);
         const code = url?.pathname.replace(/^\/+|\/+$/g, '') ?? '';
         if (url && /^https?:$/.test(url.protocol)) {
             if (SPARK_HOSTS.includes(url.host) && CODE.test(code)) {
                 return { kind: 'url', url: `${BYTEBIN}/${code}`, code };
             }
             if (!sparkOnly && !SPARK_HOSTS.includes(url.host)) {
-                return { kind: 'url', url: target, code };
+                return { kind: 'url', url: link, code };
             }
         }
         throw new ReportError('link', 'this is not a link to a spark report. They look like https://spark.lucko.me/YOUR_CODE');

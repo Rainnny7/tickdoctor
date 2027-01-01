@@ -11,7 +11,6 @@ const CLEAR_DIFFERENCE = 1;
 
 const amount = (value: number): string => (value >= 100 ? value.toFixed(0) : value >= 1 ? value.toFixed(1) : value.toFixed(2));
 
-/** A recording of slow ticks says nothing about the others. */
 /** What a time per tick is per, as a recording of only slow ticks has no normal ones. */
 export const tickName = (slowTicksOverMs: number | null): string => (slowTicksOverMs !== null ? 'recorded slow tick' : 'tick');
 
@@ -44,6 +43,21 @@ export function unitText(role: ProblemGroup['role'] | 'render', threadCount: num
         : measure === 'lock-wait' ? `of ${single ? 'its' : 'their'} lock waiting`
             : `of the time ${single ? 'it was' : 'they were'} busy${proxy && (role === 'network' || role === 'plugin') ? ' or kept players waiting' : ''}`;
 }
+
+/**
+ * The order problems are printed and numbered in: single causes first, then those
+ * that add up many small costs. Within both the order of the group stays: by size, and on
+ * a proxy what makes players wait before all else. The numbers `--explain` takes follow it.
+ */
+export function listed<T extends { spread: boolean; cost: { percent: number } }>(problems: T[]): T[] {
+    return [...problems].sort((a, b) => Number(a.spread) - Number(b.spread));
+}
+
+/** Stands over the second part of a list. */
+export const SUMS_HEADING = 'Many small costs added up (no single change removes one of these)';
+
+/** The time of day of a minute in UTC, as the timeline prints it. */
+export const clockText = (time: number | string): string => new Date(time).toISOString().slice(11, 16);
 
 /** For a list that `sumsRankLower`. */
 export const SUMS_RANK_LOWER = 'Rows that add up many small costs rank lower than their size, because no single change removes them.';

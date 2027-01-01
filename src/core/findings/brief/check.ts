@@ -91,12 +91,16 @@ function provable({ percent, samples, deviation }: { percent: number; samples: n
     return part !== null && percent * (1 - part) >= smallestPercent && 100 * shareLeft(percent / 100, part) >= SMALLEST_PERCENT ? part : null;
 }
 
+/** A method holds this much of what starts with it when both are about the same. */
+const SAME_METHOD = 0.8;
+
 /** The check for the plugin's own method the developer is sent to, which a comparison judges on its own. */
 function methodCheck({ kind, cost, developer, plugin }: CheckSubject, context: CheckContext, group: GroupCheck): MethodCheck | null {
     const waitsFor = kind === 'plugin' ? null : kind;
     const start = developer?.start && stableName(developer.start.method);
     const found = plugin?.methods.find((method) => shortName(method.method) === start && (method.waitsFor === waitsFor || (kind === 'plugin' && method.waitsFor !== null)));
-    if (!found) {
+    // a start holds all that it calls, and a comparison counts each method without the others
+    if (!found || (kind === 'plugin' && found.percent < (cost.percent * developer!.start!.percentOfProblem) / 100 * SAME_METHOD)) {
         return null;
     }
     const msPerTick = cost.msPerTick === null ? null : (cost.msPerTick * found.percent) / cost.percent;
@@ -168,7 +172,7 @@ export function targetText({ now, clearlyBelowPercent, clearlyBelowMsPerTick, no
     out.push(never ?? (clearlyBelowPercent === null
         ? `${now.percent >= NOT_SMALL.percent && (now.msPerTick ?? Infinity) >= NOT_SMALL.msPerTick
             ? 'This recording is too short, or this cost differs too much between its minutes,' : 'It is too small or too uneven'} for one new recording to prove a change. Compare several from before the fix with several from after it.`
-        : `With as many players, one new recording proves a fall only below ${both(clearlyBelowPercent, clearlyBelowMsPerTick)}. Anything above that can be chance. Several recordings from before and after the fix can prove a smaller one: see \`compare\`.`));
+        : `With as many players, one new recording proves a fall only below ${both(clearlyBelowPercent, clearlyBelowMsPerTick)}. Anything above that can be chance. Several recordings from before and several from after the fix can prove a smaller one, when TickDoctor compares them.`));
     if (method) {
         out.push(`${shortName(method.method)} alone ${method.waitsFor ? 'waits for' : 'is at'} ${both(method.now.percent, method.now.msPerTick)}. ${method.clearlyBelowPercent === null
             ? 'One new recording cannot prove a fall of it by itself.'

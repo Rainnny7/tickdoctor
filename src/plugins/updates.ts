@@ -31,6 +31,8 @@ export interface UpdateOptions {
     totalMs?: number;
     /** The least time between two requests to Hangar. For tests. */
     hangarSpacingMs?: number;
+    /** Called as each plugin is done, as the lookup can take more than a minute. */
+    onProgress?: (done: number, total: number) => void;
 }
 
 interface Installed {
@@ -211,9 +213,12 @@ export async function checkUpdates(sources: Record<string, PluginOrMod> | undefi
     const asked = new Set(names);
     const results = installed.map((plugin) => skipped(plugin, sendable(plugin.name) ? `only the first ${MAX_PLUGINS} are looked up` : 'its name cannot be a project name'));
     const queue = installed.map((plugin, i) => ({ plugin, i })).filter(({ plugin }) => asked.has(plugin.name));
+    const total = queue.length;
+    let done = 0;
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
         for (let job = queue.shift(); job; job = queue.shift()) {
             results[job.i] = await checkOne(get, job.plugin, { platform, minecraft }, bySlug);
+            options.onProgress?.(++done, total);
         }
     }));
     return results;

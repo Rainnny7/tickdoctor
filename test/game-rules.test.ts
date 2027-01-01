@@ -57,10 +57,17 @@ test('a game rule that is not there or not readable could not be checked', async
 });
 
 test('no limit on entity cramming is named beside the cost of mobs, and a usual one is not', async () => {
-    const cramming = (value: string): Promise<SettingAdvice[]> =>
-        advised({ ...SLOW, stacks: [[ZOMBIE, 60_000]], world: withRules([{ name: 'maxEntityCramming', default_value: '24', world_values: { world: value } }]) }, 'max-entity-cramming');
-    assert.deepEqual((await cramming('0')).map(({ status, suggested }) => [status, suggested]), [['change', 24]]);
-    assert.deepEqual(await cramming('24'), []);
+    const cramming = (value: string, chunk: Record<string, number>): Promise<SettingAdvice[]> => advised({
+        ...SLOW, stacks: [[ZOMBIE, 60_000]],
+        world: madeUpWorld({ world: [[0, 0, chunk]], empty: [[0, 0, { 'minecraft:zombie': 2 }]] }, [{ name: 'maxEntityCramming', default_value: '24', world_values: { world: value, empty: value === '0' ? '5000' : value } }]),
+    }, 'max-entity-cramming');
+    const crowd = { 'minecraft:zombie': 60 };
+    const advice = await cramming('0', crowd);
+    assert.deepEqual(advice.filter(({ suggested }) => suggested !== null).map(({ status, suggested, now }) => [status, suggested, now]), [['change', 24, 0]], 'the empty world has no crowd');
+    assert.deepEqual(await cramming('24', crowd), []);
+    const suggestions = async (chunk: Record<string, number>): Promise<unknown[]> => (await cramming('0', chunk)).filter(({ suggested }) => suggested !== null);
+    assert.deepEqual(await suggestions({ 'minecraft:zombie': 20 }), [], 'no chunk holds more mobs than the limit');
+    assert.deepEqual(await suggestions({ 'minecraft:zombie': 10, 'minecraft:block_display': 200 }), [], 'displays push nobody');
 });
 
 async function worth(options: MadeUp): Promise<SettingAdvice[]> {

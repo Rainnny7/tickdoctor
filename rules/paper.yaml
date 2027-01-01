@@ -65,6 +65,31 @@ rules:
         - [net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#doFill, net.minecraft.world.level.chunk.status.ChunkStatusTasks#generateNoise, java.lang.Thread#run]
         - [net.minecraft.world.level.chunk.ChunkGenerator#getMobsAt, net.minecraft.world.level.NaturalSpawner#spawnForChunk, net.minecraft.server.MinecraftServer#tickServer]
 
+  - id: chunk-generate-off-tick
+    title: New land generated while the processor is busy
+    tags: [minecraft, paper]
+    when:
+      frame:
+        any:
+          - { class: net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator, method: [fillFromNoise, doFill, buildSurface, applyCarvers, doCreateBiomes, buildTerrain, generateCarvingMask] }
+          - { class: net.minecraft.world.level.chunk.ChunkGenerator, method: [applyBiomeDecoration, createStructures, createReferences, doCreateNoiseBiomes] }
+          - { class: net.minecraft.world.level.chunk.status.ChunkStatusTasks, method: [generateStructureStarts, generateStructureReferences, generateBiomes, generateNoise, generateSurface, generateCarvers, generateNoiseBiomes, buildTerrain, generateFeatures, generateSpawn] }
+      under:
+        class: [ca.spottedleaf.moonrise.patches.chunk_system.scheduling.task.ChunkUpgradeGenericStatusTask, java.util.concurrent.ForkJoinWorkerThread, java.util.concurrent.ThreadPoolExecutor]
+    why: Creating new land is heavy work. It runs beside the tick here, but the machine has little processor time left, so it can take time from the tick.
+    fix:
+      owner: Pre-generate the world with a plugin or mod such as Chunky while few players are on, and set a world border at the edge of it. Until then, players who explore cost processor time.
+      developer: Do not ask for chunks outside the generated area, for example when picking random places.
+    source: https://docs.papermc.io/paper/reference/global-configuration/
+    checked: 2026-12-31
+    examples:
+      match:
+        - [net.minecraft.world.level.chunk.status.ChunkStatusTasks#generateNoise, net.minecraft.world.level.chunk.status.ChunkStep#apply, ca.spottedleaf.moonrise.patches.chunk_system.scheduling.task.ChunkUpgradeGenericStatusTask#run]
+        - [net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#doFill, java.util.concurrent.ForkJoinTask#doExec, java.util.concurrent.ForkJoinWorkerThread#run]
+      miss:
+        - [net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#doFill, net.minecraft.world.level.chunk.status.ChunkStatusTasks#generateNoise, net.minecraft.server.MinecraftServer#tickServer]
+        - [net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator#getSeaLevel, java.util.concurrent.ForkJoinWorkerThread#run]
+
   - id: region-file-io-sync
     title: World files read or written on a tick thread
     tags: [minecraft, paper]
@@ -267,7 +292,7 @@ rules:
           - { class: net.minecraft.world.entity.ai.goal.GoalSelector, method: [tick, tickRunningGoals] }
           - { class: net.minecraft.world.entity.ai.Brain, method: [tick, tickSensors, tickEachRunningBehavior, startEachNonRunningBehavior] }
           - { package: net.minecraft.world.entity.ai.behavior, method: [tick, tickOrStop, tryStart] }
-    why: Mobs keep checking what is around them to decide what to do next. Villagers do the most of this.
+    why: Mobs keep checking what is around them to decide what to do next.
     fix:
       owner: Find where mobs gather, such as farms and villager halls, and spread them out or thin them out.
       developer: Turn off the AI of mobs that are only decoration with setAI(false) or setAware(false).
@@ -509,3 +534,23 @@ rules:
         - [net.kyori.adventure.text.minimessage.internal.parser.TokenParser#parseString, net.kyori.adventure.text.minimessage.MiniMessageImpl#deserialize, com.example.board.Lines#title]
       miss:
         - [net.kyori.adventure.text.TextComponentImpl#create, com.example.board.Lines#title]
+
+  # ---- data packs ----
+  - id: data-pack-functions
+    title: Functions of data packs run each tick
+    tags: [minecraft, paper]
+    when:
+      frame: { class: net.minecraft.server.ServerFunctionManager, method: [tick, executeTagFunctions, execute] }
+      under: tick
+    why: Functions in the tag minecraft:tick run at the start of every tick. Commands that look for entities in all of the world cost the most.
+    fix:
+      owner: Turn data packs off one at a time with /datapack disable, and record again after each. /datapack list shows them. Take a copy of the world first, because a pack can leave things behind.
+      developer: Run what need not happen each tick from /schedule instead of the tag minecraft:tick, and limit selectors with type and distance.
+    source: https://minecraft.wiki/w/Function_(Java_Edition)
+    checked: 2026-12-31
+    examples:
+      match:
+        - [net.minecraft.commands.execution.ExecutionContext#runCommandQueue, net.minecraft.server.ServerFunctionManager#executeTagFunctions, net.minecraft.server.ServerFunctionManager#tick, net.minecraft.server.MinecraftServer#tickServer]
+      miss:
+        - [net.minecraft.commands.execution.ExecutionContext#runCommandQueue, net.minecraft.commands.Commands#performCommand, net.minecraft.server.MinecraftServer#tickServer]
+        - [net.minecraft.server.ServerFunctionManager#get, net.minecraft.server.MinecraftServer#tickServer]

@@ -116,12 +116,15 @@ rules:
       owner: See who sends so many. One player or a macro is easier to stop than to speed up.
     gameplay:
       change: >-
-        If a few players flood commands and you still use the default of 50 for command-rate-limit
-        under [advanced] in velocity.toml, raise it.
-      effect: commands typed faster than that skip the proxy and go to the server unprocessed
+        If a few players flood commands, raise command-rate-limit under [advanced] in velocity.toml
+        a little, such as from the default of 50 to 100. Do not go much higher.
+      effect: >-
+        more commands go over the limit. With the default forward-commands-if-rate-limited = true,
+        those go straight to the server and plugins on the proxy never see them. Command blockers,
+        command logs and login or mute checks on the proxy can be bypassed that way
       undo: set command-rate-limit back to 50 and restart the proxy
     source: https://github.com/PaperMC/Velocity/blob/v4.4.1/proxy/src/main/resources/default-velocity.toml
-    checked: 2026-12-30
+    checked: 2026-12-31
     examples:
       match:
         - [com.mojang.brigadier.CommandDispatcher#parse, com.velocitypowered.proxy.command.VelocityCommandManager#executeAsync]

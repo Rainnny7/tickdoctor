@@ -17,7 +17,14 @@ const stored = (): string | null => {
 };
 
 const root = document.documentElement;
-root.dataset['theme'] = stored() === 'light' ? 'light' : 'dark';
+
+/** Sets the theme, also for the bar that some browsers draw around the page. */
+function apply(theme: 'light' | 'dark'): void {
+    root.dataset['theme'] = theme;
+    document.querySelector('meta[name="theme-color"]')!.setAttribute('content', theme === 'light' ? '#ffffff' : '#121417');
+}
+
+apply(stored() === 'light' ? 'light' : 'dark');
 
 document.addEventListener('DOMContentLoaded', () => {
     const button = document.querySelector<HTMLButtonElement>('#theme')!;
@@ -27,7 +34,7 @@ document.addEventListener('DOMContentLoaded', () => {
     label();
     button.addEventListener('click', () => {
         const next = root.dataset['theme'] === 'light' ? 'dark' : 'light';
-        root.dataset['theme'] = next;
+        apply(next);
         label();
         try {
             localStorage.setItem(KEY, next);

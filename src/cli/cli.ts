@@ -3,12 +3,14 @@ import { stat } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { basename, resolve as resolvePath } from 'node:path';
 
+import { listed } from '../core/findings/wording.ts';
+
 import { analyse } from '../core/details/analyze.ts';
 import { analyseAllocations } from '../core/details/alloc.ts';
 import { buildClassifier } from '../core/classify/attribute.ts';
 import { decode, type Decoded } from '../core/format/decode.ts';
 import { modelEnvironment } from '../core/runtime/environment.ts';
-import { findProblem, findProblems } from '../core/findings/index.ts';
+import { findProblems } from '../core/findings/index.ts';
 import { judgeHealth, modelWithoutThreads, stateOf, type StateSettings } from '../core/health/index.ts';
 import type { PluginUpdate } from '../core/plugins/updates.ts';
 import { healthResult, heapResult, problemIds, profileResult, safeReport, type ReportResult } from '../core/result/index.ts';
@@ -17,6 +19,10 @@ import { loadConfig } from '../files/config.ts';
 import { readShipped } from '../files/shipped.ts';
 import { parseTarget } from '../report/target.ts';
 import { recommendFlags } from '../core/runtime/flags.ts';
+import { looksSaved } from '../history/entry.ts';
+import { judgeReport } from '../report/judge.ts';
+import { lookupText, minuteLines, minutesAt, noMinute, noSuchName, problemList } from '../report/lookup.ts';
+import { openFile } from '../report/open.ts';
 import { analyseHeap } from '../core/details/heap.ts';
 import { histogramFromHprof, isHprof } from '../hprof/hprof.ts';
 import { analysisDigest } from '../history/digest.ts';
@@ -25,7 +31,8 @@ import { checkUpdates } from '../plugins/updates.ts';
 import { renderFlags } from './flags.ts';
 import { renderHealth } from './health.ts';
 import { runHistory, saveReport } from './history.ts';
-import { renderAllocation, renderHeap, renderSampler, renderScan } from './report.ts';
+import { moreLine, renderAllocation, renderHeap, renderOverview, renderSampler, renderScan } from './report.ts';
+import { renderSaved } from './saved.ts';
 import { renderUpdates } from './state.ts';
 import { selectRules, targetOf, type RulePack } from '../core/rules/index.ts';
 import { configuredRuleFiles, readRuleFiles } from '../rules/added.ts';
@@ -57,22 +64,27 @@ tickdoctor · read a spark report from any Minecraft server or proxy
   <code|url|file>   a spark code (abc123def), a spark.lucko.me or bytebin URL,
                     or a path to a downloaded profile, health report or heap dump
 
-Defaults are broad: all threads, all frames, and the full micro worklist are
-on unless you narrow them. Percentages stay over ACTIVE time (idle threads
-excluded, blocked ones kept), so a wide thread scope doesn't distort them.
+It prints the verdict, what to do next and the ranked list. --details adds the
+measurements behind them. Percentages are over ACTIVE time (idle threads left out,
+blocked ones kept), so a wide thread scope does not distort them.
 
 Options:
+  --details         everything: each row in full, the machine, the timeline, whose
+                    code ran, the hottest methods and settings worth checking
+  --find <name>     what one plugin or method costs, by its name or a part of it,
+                    also when it is not in the list
+  --at <HH:MM>      what one minute spent its time on, by its time in UTC
   --thread <regex>  only analyse threads whose name matches
                     e.g. --thread 'Server thread|Region|Async World'
   --tick-threads    auto-scope to the server's tick threads only, so the frame
                     list isn't diluted by async/netty/plugin pools.
   --all-threads     analyse every sampled thread (default on).
-  --no-micro        hide the per-method micro-optimisation worklist.
-  --micro           list EVERY method you own, no noise floor (default on).
-  --ours            only frames attributable to your code.
+  --no-micro        with --details: leave out the list of your own methods.
+  --micro           --details with every method you own (on in --details).
+  --ours            --details with only frames attributable to your code. Needs a config.
   --all             include frames not attributable to your code (default on).
-  --limit <n>       rows in the hotspot list                 (default 12)
-  --bad <n>         how many minutes the timeline marks as worst
+  --limit <n>       rows in the hotspot list of --details     (default 12)
+  --bad <n>         how many minutes the timeline of --details marks as worst
   --rules <packs>   comma-separated: ${PACKS.join(',')}  (default: auto-detect)
   --rules-file <path>  add rules from a YAML file; repeat for more. One with the id of a
                     built-in rule replaces it. See docs/rules.md
@@ -92,7 +104,7 @@ Options:
   --check-updates   look for newer versions of the plugins and mods of the report. Sends
                     their names to modrinth.com and hangar.papermc.io, and nothing else.
                     Newer does not mean faster
-  --stacks          print the full stack of each hotspot
+  --stacks          --details with the full stack of each hotspot
   --json            print one documented JSON result that is safe to share: no names of
                     people, addresses, disk paths, startup arguments or server configs.
                     It does hold world names and coordinates of crowded places.
@@ -107,15 +119,30 @@ Options:
                     Relative paths in it start at its own folder.
   --refresh-index   rebuild the class-to-file index from disk
   --version         print the version
-  --help
+  -h, --help        this text. compare, history, scan and mcp have their own
 
 Everything about it: https://github.com/Rainnny7/tickdoctor
 
 Examples:
   tickdoctor YOUR_CODE --tick-threads --thread 'Server thread'
   tickdoctor YOUR_CODE --ours --tick-threads
-  tickdoctor ./dump.sparkprofile --rules jvm,paper --no-micro
+  tickdoctor ./dump.sparkprofile --rules jvm,paper --details
+  tickdoctor YOUR_CODE --find Shop
 `;
+
+const SCAN_USAGE = `tickdoctor scan                  search the codebases of your config for known problem patterns
+tickdoctor scan <folder>         search one folder, no config needed
+  --rules <packs>      only these packs: ${PACKS.join(',')}
+  --rules-file <path>  add rules from a YAML file, see docs/rules.md
+  --limit <n>          matches shown for each rule (default 12)
+  --config <path>      the config to read the codebases from
+  --json               the same as data
+A match is a place to look, not proof that it is slow.`;
+
+const MCP_USAGE = `tickdoctor mcp       serve reports to an AI agent over MCP, on standard input and output
+Add it to the MCP settings of your agent as the command "tickdoctor" with the argument "mcp".
+Its tools only read: diagnose, explain_problem, call_paths, describe_server, look_up,
+show_minute, compare_reports and server_history.`;
 
 /** Options whose output is not the whole result in its safe form, which is all that a history keeps. */
 const NOT_SAVED = [
@@ -126,6 +153,8 @@ const NOT_SAVED = [
     ['flags', 'it prints only advice on flags and not the result'],
     ['scan', 'it reads source code and no report'],
     ['limit', 'the result would hold as many rows as the limit says'],
+    ['find', 'it prints one plugin or method and not the result'],
+    ['at', 'it prints one minute and not the result'],
     ['ours', 'the result would hold only your own code'],
 ] as const;
 
@@ -155,11 +184,31 @@ function ignoreClosedPipes(): void {
     }
 }
 
+/** Options that only choose which threads and rows are measured. */
+const NARROWING = ['thread', 'tick-threads', 'ours', 'limit', 'bad', 'stacks', 'micro', 'no-micro', 'find', 'at'] as const;
+
+/** Refuses options that would change nothing, instead of leaving them unsaid. */
+function refuse(values: Record<string, unknown>, options: readonly string[], reason: string): void {
+    const given = options.filter((option) => values[option] !== undefined && values[option] !== false);
+    if (given.length) {
+        throw new Error(`--${given.join(' and --')} cannot be used here: ${reason}`);
+    }
+}
+
 /** Looks for newer versions. Only for `--check-updates`, because it sends the names of the plugins away. */
 async function lookUpUpdates(model: Model): Promise<PluginUpdate[]> {
     const { platform, minecraft } = targetOf(model);
     process.stderr.write('· looking for newer versions: the names of the plugins and mods are sent to modrinth.com and hangar.papermc.io\n');
-    return checkUpdates(model.metadata.sources, { platform, minecraft });
+    return checkUpdates(model.metadata.sources, { platform, minecraft }, {
+        onProgress: (done, total) => {
+            // a line that is rewritten on a terminal, and a line for every tenth one elsewhere
+            if (process.stderr.isTTY) {
+                process.stderr.write(`\r· ${done} of ${total} looked up${done === total ? '\n' : ''}`);
+            } else if (done % 10 === 0 || done === total) {
+                process.stderr.write(`· ${done} of ${total} looked up\n`);
+            }
+        },
+    });
 }
 
 /** Says which advice was not written by this tool. */
@@ -179,7 +228,8 @@ async function main(): Promise<void> {
         return;
     }
     if (process.argv[2] === 'history') {
-        process.stdout.write(`${await runHistory(process.argv.slice(3))}\n`);
+        // history.ts knows --help only
+        process.stdout.write(`${await runHistory(process.argv.slice(3).map((argument) => (argument === '-h' ? '--help' : argument)))}\n`);
         return;
     }
 
@@ -189,7 +239,10 @@ async function main(): Promise<void> {
             thread: { type: 'string' },
             'all-threads': { type: 'boolean', default: true },
             'tick-threads': { type: 'boolean', default: false },
-            micro: { type: 'boolean', default: true },
+            micro: { type: 'boolean', default: false },
+            details: { type: 'boolean', default: false },
+            find: { type: 'string' },
+            at: { type: 'string' },
             'no-micro': { type: 'boolean', default: false },
             limit: { type: 'string' },
             bad: { type: 'string' },
@@ -217,6 +270,10 @@ async function main(): Promise<void> {
         return;
     }
     if (positionals[0] === 'mcp') {
+        if (values.help) {
+            process.stdout.write(`${MCP_USAGE}\n`);
+            return;
+        }
         const { serve } = await import('../mcp/server.ts');
         await serve();
         return;
@@ -237,6 +294,22 @@ async function main(): Promise<void> {
     }
     if (positionals[0] !== undefined && isReference(positionals[0])) {
         throw new Error('a saved result can be compared, or read by an AI agent over MCP. To see everything about a report, open the report itself');
+    }
+
+    for (const single of ['find', 'at'] as const) {
+        if (values[single] !== undefined) {
+            refuse(values, ['flags', 'explain', 'json', 'details', 'check-updates', single === 'find' ? 'at' : 'find'], `--${single} prints one thing only`);
+        }
+    }
+    if (values.find !== undefined) {
+        refuse(values, ['thread', 'tick-threads', 'ours', 'limit', 'bad', 'stacks', 'micro', 'no-micro'], '--find looks at every thread of the report');
+        if (!values.find.trim()) {
+            throw new Error('--find needs the name of a plugin or method');
+        }
+    }
+    if (values.flags) {
+        refuse(values, ['check-updates'], '--flags prints only advice on flags');
+        refuse(values, ['json'], 'the JSON result holds that advice under "flags" already, so leave --flags out');
     }
 
     if (values.explain !== undefined && (values.flags || values.json)) {
@@ -260,7 +333,7 @@ async function main(): Promise<void> {
     const scanPath = positionals[0] === 'scan' ? positionals[1] : values.scan ? positionals[0] : undefined;
     const target = doScan ? undefined : positionals[0];
     if (values.help || (!target && !doScan)) {
-        process.stdout.write(`${USAGE}\n`);
+        process.stdout.write(`${doScan ? SCAN_USAGE : USAGE}\n`);
         process.exit(values.help ? 0 : 1);
     }
 
@@ -268,6 +341,7 @@ async function main(): Promise<void> {
         if (values.flags || values.explain !== undefined) {
             throw new Error(`scan reads source code and no report, so it cannot be used with ${values.flags ? '--flags' : '--explain'}`);
         }
+        refuse(values, ['thread', 'tick-threads', 'ours', 'bad', 'stacks', 'micro', 'no-micro', 'details', 'find', 'at', 'check-updates', 'include-private'], 'scan reads source code and no report');
         // an explicit directory synthesises a one-file-set codebase so you can
         // point scan at anything without writing a config.json first
         let config: Config;
@@ -330,6 +404,9 @@ async function main(): Promise<void> {
     }
 
     const { config, path: configPath } = await loadConfig(values.config);
+    if (values.ours && !config.codebases.length) {
+        throw new Error('--ours needs a config that names your packages, and there is none (--config <path>, see README)');
+    }
     process.stderr.write(
         configPath ? `· config ${configPath}\n` : '· no source configured, so results are not mapped to your files (optional, see README)\n',
     );
@@ -343,14 +420,35 @@ async function main(): Promise<void> {
     // flat histogram spark's heap summary yields instead of going through load().
     let decoded: Decoded;
     let code: string;
+    /** Said of the sizes of a heap dump, which are worked out here and not measured. */
+    let estimate = '';
     if (await isHprof(target)) {
         process.stderr.write('· hprof binary heap dump · streaming class histogram\n');
-        const data = await histogramFromHprof(target, (m) => process.stderr.write(m));
+        const { layout, ...data } = await histogramFromHprof(target, (m) => process.stderr.write(m));
+        estimate = `Sizes are estimates, worked out from the fields of each class for a ${layout.header} byte object header and ${layout.reference} byte references${layout.known ? ', as the dump says' : '. The dump does not say, so the layout of a heap under about 32 GB is taken'}.`;
+        process.stderr.write(`· ${estimate}\n`);
         decoded = { type: 'heap', data };
         code = basename(target);
     } else {
         process.stderr.write('· fetching\n');
-        const loaded = await load(parseTarget(target));
+        const named = parseTarget(target);
+        const loaded = await load(named);
+        if (named.kind === 'file' && looksSaved(loaded.buffer)) {
+            refuse(values, ['flags', 'save', 'details', 'check-updates', 'include-private', 'thread', 'tick-threads', 'ours', 'limit', 'bad', 'stacks', 'micro', 'no-micro', 'find'], 'this is a saved result, which holds no call trees. Give the original report instead');
+            const { result } = await openFile(loaded.buffer);
+            process.stdout.write(`${renderSaved(result, values)}\n`);
+            return;
+        }
+        if (values.find !== undefined) {
+            process.stderr.write('· looking it up\n');
+            const report = await judgeReport(loaded.buffer, loaded.type);
+            const found = await report.find(values.find.trim());
+            if (!found) {
+                throw new Error(noSuchName(values.find.trim(), await report.names()));
+            }
+            process.stdout.write(`${lookupText(found)}\n`);
+            return;
+        }
         process.stderr.write('· decoding\n');
         decoded = decode(loaded.buffer, loaded.type);
         // the folder of a file would carry the user's account name into the JSON
@@ -363,6 +461,7 @@ async function main(): Promise<void> {
     decoded = safeReport(decoded, { includePrivate });
     const owner = includePrivate ? { code } : undefined;
     const digest = await analysisDigest(config.codebases);
+    const details = values.details || values.stacks || values.micro || values.ours || values['no-micro'] || limit !== undefined || badCount !== undefined;
     /** Prints the result as JSON or as text, and saves it when that was asked for. */
     const finish = async (makeResult: () => ReportResult, render: () => string): Promise<void> => {
         const result = values.json || values.save !== undefined ? makeResult() : null;
@@ -383,6 +482,7 @@ async function main(): Promise<void> {
     };
 
     if (decoded.type === 'heap') {
+        refuse(values, NARROWING.filter((option) => option !== 'limit'), 'a heap summary holds no threads, methods or minutes');
         if (values.flags || values.explain !== undefined) {
             throw new Error(values.flags
                 ? 'a heap summary holds no runtime statistics to read flags from. Use --flags with a profile or a health report'
@@ -392,11 +492,17 @@ async function main(): Promise<void> {
         const report = analyseHeap(decoded.data, classifier);
         const updates = await updatesFor(modelWithoutThreads({ metadata: decoded.data.metadata ?? {} }));
         const { data } = decoded;
-        await finish(() => heapResult(data, report, { digest, updates, private: owner }), () => [renderHeap(report, classifier), ...(updates ? renderUpdates(updates) : [])].join('\n'));
+        const rows = limit ?? (values.details ? 25 : 12);
+        await finish(() => heapResult(data, report, { digest, updates, private: owner }), () => [
+            renderHeap(report, classifier, { limit: rows, suspects: values.details ? 10 : 5, estimate }),
+            ...(updates ? renderUpdates(updates) : []),
+            ...(values.details || limit !== undefined ? [] : ['', moreLine('More types: add --details')]),
+        ].join('\n'));
         return;
     }
 
     if (decoded.type === 'health') {
+        refuse(values, NARROWING, 'a health report records no threads, code or minutes of work');
         if (values.explain !== undefined) {
             throw new Error('a health report has no problems to explain, because it does not record any code. Run TickDoctor without --explain to see what to record');
         }
@@ -407,7 +513,7 @@ async function main(): Promise<void> {
         }
         const updates = await updatesFor(report.model);
         const generated = decoded.data.metadata?.generated_time;
-        await finish(() => healthResult(report, generated, { digest, updates, private: owner }), () => renderHealth(report, updates));
+        await finish(() => healthResult(report, generated, { digest, updates, private: owner }), () => renderHealth(report, updates, { brief: !values.details }));
         return;
     }
 
@@ -476,7 +582,7 @@ async function main(): Promise<void> {
 
     // --all / --micro default on; --ours / --no-micro opt back out.
     const onlyOurs = values.ours;
-    const micro = values.micro && !values['no-micro'];
+    const micro = !values['no-micro'];
 
     const classifier = buildClassifier(config, model.classSources);
     const lookup = sourceLookup(config, index);
@@ -491,16 +597,37 @@ async function main(): Promise<void> {
         settings,
     });
 
+    const mainGroup = findings.main;
+    const main = mainGroup ? listed(mainGroup.problems) : [];
+    const groups = [mainGroup, ...findings.others].filter((group) => group !== null);
+
     if (values.explain !== undefined) {
         const wanted = values.explain.trim();
-        const groups = [findings.main, ...findings.others].filter((group) => group !== null);
-        // the ids of the JSON result, which are unique also when two groups or methods share one
-        const problem = groups.flatMap((group) => group.problems[problemIds(group).findIndex((id) => id === wanted)] ?? [])[0] ?? findProblem(findings, wanted);
+        // a number counts as the list is printed. The ids of the JSON result are unique also when two groups or methods share one
+        const problem = /^\d+$/.test(wanted)
+            ? main[Number(wanted) - 1]
+            : groups.flatMap((group) => group.problems[problemIds(group).findIndex((id) => id === wanted)] ?? [])[0]
+                ?? groups.flatMap((group) => group.problems).find(({ id }) => id === wanted);
         if (!problem) {
-            const known = groups.flatMap(problemIds).map((id) => `\n  ${id}`);
-            throw new Error(known.length ? `--explain names no problem of this report. Known ids:${known.join('')}` : 'nothing was ranked in this report, so there is nothing to explain');
+            const named = groups.map((group) => {
+                const ids = problemIds(group);
+                return listed(group.problems).map((one) => ({ id: ids[group.problems.indexOf(one)]!, title: one.title }));
+            });
+            const [first = [], ...others] = named;
+            throw new Error(first.length ? `--explain names no problem of this report. Known, by number or id:\n${problemList(first, others.flat())}` : 'nothing was ranked in this report, so there is nothing to explain');
         }
         process.stdout.write(`${problem.brief}\n`);
+        return;
+    }
+
+    if (values.at !== undefined) {
+        const minutes = findings.minutes;
+        const found = minutesAt(minutes, values.at);
+        if (!found.length) {
+            throw new Error(noMinute(minutes, values.at));
+        }
+        const titleOf = (id: string): string => main.find((problem) => problem.id === id)?.title ?? id;
+        process.stdout.write(`${found.flatMap((minute) => minuteLines(minute, titleOf)).join('\n')}\n`);
         return;
     }
 
@@ -508,6 +635,11 @@ async function main(): Promise<void> {
     const updates = await updatesFor(model);
     const summary = { findings, state, updates };
     const judged = { model, findings, rules, state, updates, digest, ...(owner ? { private: owner } : {}) };
+    // the measurements take a while, and the short output shows none of them
+    if (!details && !values.json && values.save === undefined) {
+        process.stdout.write(`${renderOverview(model, summary, values.thread || autoScoped ? scope : undefined)}\n`);
+        return;
+    }
 
     // Allocation profiles are a different question ("what allocates", in bytes)
     // and need per-node attribution, not the execution self-time model.
@@ -515,7 +647,7 @@ async function main(): Promise<void> {
         const alloc = await analyseAllocations(model, lookup, classifier, {
             limit: limit ?? 25,
         });
-        await finish(() => profileResult({ ...judged, allocation: alloc }), () => renderAllocation(alloc, classifier, { stacks: values.stacks, summary }));
+        await finish(() => profileResult({ ...judged, allocation: alloc }), () => (details ? renderAllocation(alloc, classifier, { stacks: values.stacks, summary }) : renderOverview(model, summary)));
         return;
     }
 
@@ -526,7 +658,9 @@ async function main(): Promise<void> {
         micro,
     });
 
-    await finish(() => profileResult({ ...judged, analysis }), () => renderSampler(analysis, classifier, { stacks: values.stacks, micro, scope, autoScoped, summary }));
+    await finish(() => profileResult({ ...judged, analysis }), () => (details
+        ? renderSampler(analysis, classifier, { stacks: values.stacks, micro, scope, autoScoped, summary })
+        : renderOverview(model, summary, values.thread || autoScoped ? scope : undefined)));
 }
 
 main().catch((err: unknown) => {

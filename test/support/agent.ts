@@ -25,7 +25,7 @@ export async function connect(): Promise<Client> {
 }
 
 /** Calls one tool. */
-export async function ask<Structured>(client: Client, name: string, input: Record<string, string | string[]>): Promise<Answer<Structured>> {
+export async function ask<Structured>(client: Client, name: string, input: Record<string, string | number | string[]>): Promise<Answer<Structured>> {
     const { content, structuredContent, isError } = await client.callTool({ name, arguments: input });
     return { text: (content as Array<{ text: string }>)[0]!.text, failed: isError === true, structured: structuredContent as Structured };
 }
