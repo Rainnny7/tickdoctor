@@ -73,7 +73,7 @@ test('a start whose kind the stack does not show is called other, and schedulers
 test('a development build is not told to look for a newer version first', async () => {
     const stacks: Stack[] = [[[...TASKS, 'com.acme.shop.Timers#run'], 30_000]];
     const advice = async (version: string): Promise<string> => plugin(await findingsOf({ stacks, sources: { version: { name: 'x', version } } })).advice.map(({ text }) => text).join(' ');
-    for (const version of ['1.0-dev-6e1504d', '2.1-SNAPSHOT']) {
+    for (const version of ['1.0-dev-abc1234', '2.1-SNAPSHOT']) {
         assert.match(await advice(version), /looks like a development build\. If it is yours, start with Timers#run/, version);
     }
     assert.match(await advice('2.1'), /Check for a newer AcmeShop \(you run 2\.1\)/);

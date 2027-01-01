@@ -1,10 +1,23 @@
 node_modules/
 dist/
+*.log
+
+# reports and heap dumps of real servers: they can hold settings, addresses, player names and passwords
 *.sparkprofile
 *.sparkheap
 *.sparkhealth
-*.log
+*.hprof
+*.bin
+*.raw
+*.gz
+*.tgz
+*.zip
 
-# per-user, holds the paths of your own projects
-config.json
+# results saved with --json, and config.json, which holds the paths of your own projects
+/*.json
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+
+.env*
 .claude
