@@ -292,6 +292,12 @@ export interface Problem {
     ownCost: { percent: number; msPerTick: number | null } | null;
     owner: ProblemOwner;
     evidence: Evidence;
+    /** Null for everything but a plugin or mod. */
+    starts: WorkStarts | null;
+    /** Null where the report shows none, and where the cause is known. */
+    suspects: Suspects | null;
+    /** It adds up many small costs, so no single change removes it. */
+    spread: boolean;
     /** Where to look on the server. Null when the problem has nothing to do with places. */
     places: ProblemPlaces | null;
     /** Where your own code is involved, most expensive first. The note says what is not certain about the line. */
@@ -428,6 +434,74 @@ export interface Recorded {
     averageBusyThreads: number | null;
 }
 
+/** What to do after reading the verdict. */
+export interface NextStep {
+    text: string;
+    /** Typed on the server. Null when nothing has to be typed. */
+    command: string | null;
+}
+
+/** What one recorded minute of the tick thread spent its time on. */
+export interface MinuteCosts {
+    /** Unix time in ms. */
+    startedAt: number;
+    /** The largest first. */
+    costs: MinuteCost[];
+    /** Work that ran almost only in this minute, the largest first. */
+    unusual: UnusualWork[];
+    /** What can be said of its longest tick, and how sure that is. Null for a minute without a long one. */
+    text: string | null;
+}
+
+export interface MinuteCost {
+    /** The `id` of a problem in the main group. */
+    problem: string;
+    /** Percent of the busy time of this minute, and of the other minutes. */
+    percent: number;
+    usualPercent: number;
+    ms: number;
+}
+
+export interface UnusualWork {
+    /** The method where a plugin, or the server, starts it. */
+    name: string;
+    plugin: string | null;
+    ms: number;
+    /** In a normal minute. */
+    usualMs: number;
+    /** It took long enough to be the long tick of this minute. Never a proof: the report holds minutes, not ticks. */
+    suspect: boolean;
+}
+
+/** Long ticks that come back in equal steps. */
+export interface Rhythm {
+    everyMs: number;
+    /** How many long ticks fit the steps, of how many there were. */
+    times: number;
+    of: number;
+    usualMs: number;
+    text: string;
+}
+
+/** How the server comes to run the code of a plugin. */
+export interface WorkStarts {
+    /** By kind, the largest first. */
+    kinds: Array<{ kind: StartKind; percentOfProblem: number }>;
+    /** The methods it starts with, the largest first. Each includes all that it calls. */
+    entries: Array<{ name: string; kind: StartKind; percentOfProblem: number; msPerTick: number | null }>;
+    /** How many more there are. */
+    more: number;
+}
+
+/** 'other' is one that the stack does not show, as with many mods. */
+export type StartKind = 'task' | 'event' | 'command' | 'mob-goal' | 'packet' | 'other';
+
+/** Plugins that were seen doing what can lead to a cost of the server. No proof that they do. */
+export interface Suspects {
+    text: string;
+    found: Array<{ name: string; plugin: string; percent: number }>;
+}
+
 export interface FindingsResult {
     measure: Measure;
     verdict: Verdict;
@@ -437,6 +511,10 @@ export interface FindingsResult {
     slowdown: Slowdown | null;
     /** Null for short recordings, servers nobody was on, and where several threads tick. */
     capacity: PlayerCapacity | null;
+    nextStep: NextStep | null;
+    /** Every minute of the tick thread. Empty when the minutes cannot be told apart. */
+    minutes: MinuteCosts[];
+    rhythm: Rhythm | null;
     /** Where the entities were. Null when the report does not say. */
     crowds: Crowds | null;
     answerable: Answerable;

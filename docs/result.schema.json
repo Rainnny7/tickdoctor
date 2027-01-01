@@ -233,7 +233,7 @@
           ]
         },
         "startedAt": {
-          "description": "When the recording began, or the heap summary or health report was made.",
+          "description": "When the first minute that the report holds began, or the heap summary or health report was made.",
           "type": [
             "string",
             "null"
@@ -426,6 +426,9 @@
         "suspect",
         "slowdown",
         "capacity",
+        "nextStep",
+        "minutes",
+        "rhythm",
         "answerable",
         "recorded",
         "main",
@@ -464,6 +467,35 @@
           "anyOf": [
             {
               "$ref": "#/$defs/PlayerCapacity"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "nextStep": {
+          "description": "Null when nothing better can be said than the verdict.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NextStep"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "minutes": {
+          "description": "Every minute of the tick thread. Empty when the minutes cannot be told apart.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MinuteCosts"
+          }
+        },
+        "rhythm": {
+          "description": "Null when the report does not hold single ticks, or long ones keep no rhythm.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rhythm"
             },
             {
               "const": null
@@ -515,6 +547,470 @@
           "items": {
             "$ref": "#/$defs/Prose"
           }
+        }
+      }
+    },
+    "NextStep": {
+      "description": "What to do after reading the verdict.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "command"
+      ],
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/Prose"
+        },
+        "command": {
+          "description": "Typed on the server. Null when nothing has to be typed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "MinuteCosts": {
+      "description": "What one recorded minute of the tick thread spent its time on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startedAt",
+        "costs",
+        "unusual",
+        "text"
+      ],
+      "properties": {
+        "startedAt": {
+          "description": "As in `details.minutes`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "costs": {
+          "description": "The largest first, at most 5.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MinuteCost"
+          }
+        },
+        "unusual": {
+          "description": "Work that ran almost only in this minute, the largest first, at most 3.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnusualWork"
+          }
+        },
+        "text": {
+          "description": "What can be said of its longest tick, and how sure that is. Null for a minute without a long one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Prose"
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "MinuteCost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "problem",
+        "percent",
+        "usualPercent",
+        "ms"
+      ],
+      "properties": {
+        "problem": {
+          "description": "The `id` of a problem in the main group.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "percent": {
+          "description": "Percent of the busy time of this minute.",
+          "type": "number"
+        },
+        "usualPercent": {
+          "description": "The same over the other minutes.",
+          "type": "number"
+        },
+        "ms": {
+          "type": "number"
+        }
+      }
+    },
+    "UnusualWork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "plugin",
+        "ms",
+        "usualMs",
+        "suspect"
+      ],
+      "properties": {
+        "name": {
+          "description": "The method where a plugin, or the server, starts it.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "plugin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "ms": {
+          "type": "number"
+        },
+        "usualMs": {
+          "description": "In a normal minute.",
+          "type": "number"
+        },
+        "suspect": {
+          "description": "It took long enough to be the long tick of this minute. Never a proof: the report holds minutes, not ticks.",
+          "type": "boolean"
+        }
+      }
+    },
+    "Rhythm": {
+      "description": "Long ticks that come back in equal steps, as timed work does.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "everyMs",
+        "times",
+        "of",
+        "usualMs",
+        "text"
+      ],
+      "properties": {
+        "everyMs": {
+          "type": "number"
+        },
+        "times": {
+          "description": "How many long ticks fit the steps, of how many there were.",
+          "type": "number"
+        },
+        "of": {
+          "type": "number"
+        },
+        "usualMs": {
+          "type": "number"
+        },
+        "text": {
+          "$ref": "#/$defs/Prose"
+        }
+      }
+    },
+    "WorkStarts": {
+      "description": "How the server comes to run the code of a plugin.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kinds",
+        "entries",
+        "more"
+      ],
+      "properties": {
+        "kinds": {
+          "description": "By kind, the largest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StartShare"
+          }
+        },
+        "entries": {
+          "description": "The methods it starts with, the largest first. Each includes all that it calls.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StartEntry"
+          }
+        },
+        "more": {
+          "description": "How many more there are.",
+          "type": "number"
+        }
+      }
+    },
+    "StartShare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "percentOfProblem"
+      ],
+      "properties": {
+        "kind": {
+          "description": "'other' is one that the stack does not show, as with many mods.",
+          "enum": [
+            "task",
+            "event",
+            "command",
+            "mob-goal",
+            "packet",
+            "other"
+          ]
+        },
+        "percentOfProblem": {
+          "type": "number"
+        }
+      }
+    },
+    "StartEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind",
+        "percentOfProblem",
+        "msPerTick"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ReportText"
+        },
+        "kind": {
+          "enum": [
+            "task",
+            "event",
+            "command",
+            "mob-goal",
+            "packet",
+            "other"
+          ]
+        },
+        "percentOfProblem": {
+          "type": "number"
+        },
+        "msPerTick": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "Suspects": {
+      "description": "Plugins that were seen doing what can lead to a cost of the server. No proof that they do.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "found"
+      ],
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/Prose"
+        },
+        "found": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SuspectedWork"
+          }
+        }
+      }
+    },
+    "SuspectedWork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "plugin",
+        "percent"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ReportText"
+        },
+        "plugin": {
+          "$ref": "#/$defs/ReportText"
+        },
+        "percent": {
+          "description": "Percent of the group's total.",
+          "type": "number"
+        }
+      }
+    },
+    "Lookup": {
+      "description": "What one plugin or method costs, whether or not it is in the list of problems.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind",
+        "version",
+        "groups",
+        "note"
+      ],
+      "properties": {
+        "name": {
+          "description": "The name as the report has it.",
+          "$ref": "#/$defs/ReportText"
+        },
+        "kind": {
+          "enum": [
+            "plugin",
+            "method"
+          ]
+        },
+        "version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "groups": {
+          "description": "One for each group of threads it ran on, the largest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LookupGroup"
+          }
+        },
+        "note": {
+          "description": "Said when it was hardly seen, which proves little about its cost.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Prose"
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "LookupGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "title",
+        "percent",
+        "msPerTick",
+        "samples",
+        "problem",
+        "starts",
+        "paths"
+      ],
+      "properties": {
+        "group": {
+          "description": "The `id` and title of the group of threads.",
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/$defs/Prose"
+        },
+        "percent": {
+          "description": "Percent of the group's total, with all that it calls.",
+          "type": "number"
+        },
+        "msPerTick": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "samples": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "problem": {
+          "description": "The `id` of its problem when that is listed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportText"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "starts": {
+          "description": "For a plugin.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkStarts"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "paths": {
+          "description": "What calls it and what it calls.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallPaths"
+            },
+            {
+              "const": null
+            }
+          ]
+        }
+      }
+    },
+    "LookupName": {
+      "description": "What can be looked up, for a search field.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind",
+        "percent"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ReportText"
+        },
+        "kind": {
+          "enum": [
+            "plugin",
+            "method"
+          ]
+        },
+        "percent": {
+          "description": "Percent of the total of its largest group.",
+          "type": "number"
+        }
+      }
+    },
+    "NetworkTraffic": {
+      "description": "What the network cards of the machine carried, which includes everything else that runs on it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "receivedBytesPerSecond",
+        "sentBytesPerSecond",
+        "receivedPacketsPerSecond",
+        "sentPacketsPerSecond"
+      ],
+      "properties": {
+        "receivedBytesPerSecond": {
+          "type": "number"
+        },
+        "sentBytesPerSecond": {
+          "type": "number"
+        },
+        "receivedPacketsPerSecond": {
+          "type": "number"
+        },
+        "sentPacketsPerSecond": {
+          "type": "number"
         }
       }
     },
@@ -1466,6 +1962,9 @@
         "ownCost",
         "owner",
         "evidence",
+        "starts",
+        "suspects",
+        "spread",
         "source",
         "explanation",
         "advice",
@@ -1525,6 +2024,32 @@
         },
         "evidence": {
           "$ref": "#/$defs/Evidence"
+        },
+        "starts": {
+          "description": "How the server comes to run it. Null for everything but a plugin or mod.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkStarts"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "suspects": {
+          "description": "Null where the report shows none, and where the cause is known.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Suspects"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "spread": {
+          "description": "It adds up many small costs, so no single change removes it.",
+          "type": "boolean"
         },
         "source": {
           "description": "Where the user's own code is involved, when a config names it.",
@@ -2508,6 +3033,7 @@
         "tickTimesLastMinute",
         "playerCount",
         "ping",
+        "network",
         "uptimeMs",
         "collector",
         "collections",
@@ -2608,6 +3134,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Ping"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "network": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkTraffic"
             },
             {
               "const": null

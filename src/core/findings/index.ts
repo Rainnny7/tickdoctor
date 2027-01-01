@@ -31,7 +31,10 @@ import { BLOCKED_SHARE, SLOW_HANDLER_SHARE } from './proxy/verdict.ts';
 import { estimateCapacity } from './slowdown/capacity.ts';
 import { findSlowdown } from './slowdown/index.ts';
 import { findSuspect } from './spikes.ts';
-import type { Answerable, FindingsResult, Measure, PlayerCapacity, Problem, ProblemGroup, Slowdown, Suspect, Verdict } from './types.ts';
+import { costsByMinute } from './minutes/index.ts';
+import { nextStep } from './nextStep.ts';
+import { findRhythm } from './rhythm.ts';
+import type { Answerable, FindingsResult, Measure, MinuteCosts, PlayerCapacity, Problem, ProblemGroup, Slowdown, Suspect, Verdict } from './types.ts';
 import { judge, MUCH_BETWEEN } from './verdict.ts';
 
 export type * from './types.ts';
@@ -305,6 +308,7 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     let suspect: Suspect | null = null;
     let slowdown: Slowdown | null = null;
     let capacity: PlayerCapacity | null = null;
+    let minutes: MinuteCosts[] = [];
     const busyThreads = (group: ThreadGroup, forest: Forest): number | null =>
         (measure === 'time' && durationMs ? (group.role === 'tick' ? forest.total : forest.working) / durationMs : null);
     const describe = async ({ group, forest }: (typeof built)[number], limit: number): Promise<ProblemGroup> => {
@@ -380,6 +384,7 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
         const { idealMs } = verdict.numbers;
         if (isTick && group.threadCount === 1 && !client && idealMs !== null) {
             capacity = estimateCapacity(model, idealMs);
+            minutes = comparable && samplesPerCost > 0 ? costsByMinute({ model, forest, table, picks, samplesPerCost, idealMs }) : [];
             slowdown = findSlowdown({
                 model, idealMs, longTicks: verdict.level === 'spikes',
                 costs: comparable && !mismatch && samplesPerCost > 0 ? { forest, picks, problems, samplesPerCost } : null,
@@ -438,7 +443,14 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     if (groups.length > 0 && groups.every((group) => group.role === 'tick') && measure === 'time') {
         limits.push('Only the tick was recorded or selected, so other threads are not judged. Add --thread * to the command to include them.');
     }
-    return { measure, verdict, suspect, slowdown, capacity, crowds, answerable, recorded: main && { total: main.forest.total, averageBusyThreads: busyThreads(main.group, main.forest) }, main: mainGroup, others, machine: findMachineCauses(model, environment, verdict), limits };
+    const machine = findMachineCauses(model, environment, verdict);
+    return {
+        measure, verdict, suspect, slowdown, capacity, minutes, crowds, answerable,
+        nextStep: nextStep({ model, verdict, answerable, main: mainGroup, machine }),
+        rhythm: !client && !proxy && verdict.numbers.idealMs !== null ? findRhythm(metadata.metrics, verdict.numbers.idealMs) : null,
+        recorded: main && { total: main.forest.total, averageBusyThreads: busyThreads(main.group, main.forest) },
+        main: mainGroup, others, machine, limits,
+    };
 }
 
 /** The problem a person or an agent asks for: by its number in the main list, its id, or `group/id`. */

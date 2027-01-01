@@ -108,7 +108,7 @@ export function judgeHealth(data: HealthData, settings: StateSettings): HealthRe
         verdict,
         suspect: null,
         slowdown: null,
-        capacity: null,
+        capacity: null, nextStep: null, minutes: [], rhythm: null,
         crowds: findCrowds(metadata.platform_statistics?.world),
         answerable: {
             ok: false,

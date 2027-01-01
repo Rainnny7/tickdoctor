@@ -121,6 +121,25 @@ export function profileDurationMs(model: Pick<Model, 'windows' | 'windowStats' |
     return model.windows.length ? Math.min(end - start, model.windows.length * WINDOW_MS) : end - start;
 }
 
+/**
+ * When the first minute that is still in the report began. A background profiler keeps
+ * the last hour and says when it was started, which can be days earlier.
+ */
+export function recordedFrom(model: Pick<Model, 'windows' | 'windowStats' | 'metadata'>): number | undefined {
+    const starts = Object.values(model.windowStats).flatMap(({ start_time: start }) => start || []);
+    const { start_time: start, end_time: end } = model.metadata;
+    if (starts.length) {
+        return starts.reduce((first, each) => Math.min(first, each));
+    }
+    const durationMs = profileDurationMs(model);
+    return start && end && durationMs !== null ? Math.max(start, end - durationMs) : start;
+}
+
+/** The ticks of the minutes that are still in the report, for the same reason. */
+export function recordedTicks({ windowStats, metadata }: Pick<Model, 'windowStats' | 'metadata'>): number | undefined {
+    return Object.values(windowStats).reduce((sum, { ticks = 0 }) => sum + ticks, 0) || metadata.number_of_ticks;
+}
+
 /** The windows where the server did worst, and what they were judged by. */
 export interface Split {
     bad: WindowInfo[];

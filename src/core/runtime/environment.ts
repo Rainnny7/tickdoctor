@@ -77,6 +77,8 @@ export interface Environment {
     /** Null when neither the GC statistics nor the flags say. */
     collector: Collector | null;
     ping: { median: number; p95: number } | null;
+    /** What the network cards of the machine carried, for everything that runs on it. */
+    network: { receivedBytesPerSecond: number; sentBytesPerSecond: number; receivedPacketsPerSecond: number; sentPacketsPerSecond: number } | null;
     players: number | null;
     uptimeMs: number | null;
     vmArgs: string | null;
@@ -302,6 +304,7 @@ export function describeEnvironment(md: SamplerMetadata, input: EnvironmentInput
         mspt,
         msptLast1m: tickTimes(ps?.mspt?.last1m),
         collector: detectCollector([...Object.keys(ss?.gc ?? {}), ...Object.keys(ps?.gc ?? {})], flags),
+        network: null,
         ping: ping && number(ping.median) !== null
             ? { median: number(ping.median) ?? 0, p95: number(ping.percentile95) ?? 0 }
             : null,

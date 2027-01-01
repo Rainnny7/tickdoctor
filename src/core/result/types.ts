@@ -71,7 +71,7 @@ export interface ReportResult {
 export interface ReportInfo {
     /** What the numbers measure. */
     kind: 'time' | 'lock-wait' | 'allocation' | 'heap' | 'health' | 'unknown';
-    /** When the recording began, or the heap summary or health report was made. */
+    /** When the first minute that the report holds began, or the heap summary or health report was made. */
     startedAt: string | null;
     endedAt: string | null;
     durationMs: number | null;
@@ -120,6 +120,12 @@ export interface Findings {
     slowdown: Slowdown | null;
     /** Null for short recordings, servers nobody was on, and where several threads tick. */
     capacity: PlayerCapacity | null;
+    /** Null when nothing better can be said than the verdict. */
+    nextStep: NextStep | null;
+    /** Every minute of the tick thread. Empty when the minutes cannot be told apart. */
+    minutes: MinuteCosts[];
+    /** Null when the report does not hold single ticks, or long ones keep no rhythm. */
+    rhythm: Rhythm | null;
     answerable: Answerable;
     /** How much was recorded on the threads of `main`. It is also there when that was too little to list anything. */
     recorded: RecordedAmount | null;
@@ -131,6 +137,136 @@ export interface Findings {
     machine: MachineCause[];
     /** What this report cannot prove. */
     limits: Prose[];
+}
+
+/** What to do after reading the verdict. */
+export interface NextStep {
+    text: Prose;
+    /** Typed on the server. Null when nothing has to be typed. */
+    command: string | null;
+}
+
+/** What one recorded minute of the tick thread spent its time on. */
+export interface MinuteCosts {
+    /** As in `details.minutes`. */
+    startedAt: string | null;
+    /** The largest first, at most 5. */
+    costs: MinuteCost[];
+    /** Work that ran almost only in this minute, the largest first, at most 3. */
+    unusual: UnusualWork[];
+    /** What can be said of its longest tick, and how sure that is. Null for a minute without a long one. */
+    text: Prose | null;
+}
+
+export interface MinuteCost {
+    /** The `id` of a problem in the main group. */
+    problem: ReportText;
+    /** Percent of the busy time of this minute. */
+    percent: number;
+    /** The same over the other minutes. */
+    usualPercent: number;
+    ms: number;
+}
+
+export interface UnusualWork {
+    /** The method where a plugin, or the server, starts it. */
+    name: ReportText;
+    plugin: ReportText | null;
+    ms: number;
+    /** In a normal minute. */
+    usualMs: number;
+    /** It took long enough to be the long tick of this minute. Never a proof: the report holds minutes, not ticks. */
+    suspect: boolean;
+}
+
+/** Long ticks that come back in equal steps, as timed work does. */
+export interface Rhythm {
+    everyMs: number;
+    /** How many long ticks fit the steps, of how many there were. */
+    times: number;
+    of: number;
+    usualMs: number;
+    text: Prose;
+}
+
+/** How the server comes to run the code of a plugin. */
+export interface WorkStarts {
+    /** By kind, the largest first. */
+    kinds: StartShare[];
+    /** The methods it starts with, the largest first. Each includes all that it calls. */
+    entries: StartEntry[];
+    /** How many more there are. */
+    more: number;
+}
+
+export interface StartShare {
+    /** 'other' is one that the stack does not show, as with many mods. */
+    kind: 'task' | 'event' | 'command' | 'mob-goal' | 'packet' | 'other';
+    percentOfProblem: number;
+}
+
+export interface StartEntry {
+    name: ReportText;
+    kind: 'task' | 'event' | 'command' | 'mob-goal' | 'packet' | 'other';
+    percentOfProblem: number;
+    msPerTick: number | null;
+}
+
+/** Plugins that were seen doing what can lead to a cost of the server. No proof that they do. */
+export interface Suspects {
+    text: Prose;
+    found: SuspectedWork[];
+}
+
+export interface SuspectedWork {
+    name: ReportText;
+    plugin: ReportText;
+    /** Percent of the group's total. */
+    percent: number;
+}
+
+/** What one plugin or method costs, whether or not it is in the list of problems. */
+export interface Lookup {
+    /** The name as the report has it. */
+    name: ReportText;
+    kind: 'plugin' | 'method';
+    version: ReportText | null;
+    /** One for each group of threads it ran on, the largest first. */
+    groups: LookupGroup[];
+    /** Said when it was hardly seen, which proves little about its cost. */
+    note: Prose | null;
+}
+
+export interface LookupGroup {
+    /** The `id` and title of the group of threads. */
+    group: string;
+    title: Prose;
+    /** Percent of the group's total, with all that it calls. */
+    percent: number;
+    msPerTick: number | null;
+    samples: number | null;
+    /** The `id` of its problem when that is listed. */
+    problem: ReportText | null;
+    /** For a plugin. */
+    starts: WorkStarts | null;
+    /** What calls it and what it calls. */
+    paths: CallPaths | null;
+}
+
+/** What can be looked up, for a search field. */
+export interface LookupName {
+    name: ReportText;
+    kind: 'plugin' | 'method';
+    /** Percent of the total of its largest group. */
+    percent: number;
+}
+
+/** What the network cards of the machine carried, which includes everything else that runs on it. */
+export interface NetworkTraffic {
+    receivedBytesPerSecond: number;
+    sentBytesPerSecond: number;
+    receivedPacketsPerSecond: number;
+    sentPacketsPerSecond: number;
 }
 
 export interface RecordedAmount {
@@ -395,6 +531,12 @@ export interface Problem {
     ownCost: OwnCost | null;
     owner: Owner;
     evidence: Evidence;
+    /** How the server comes to run it. Null for everything but a plugin or mod. */
+    starts: WorkStarts | null;
+    /** Null where the report shows none, and where the cause is known. */
+    suspects: Suspects | null;
+    /** It adds up many small costs, so no single change removes it. */
+    spread: boolean;
     /** Where the user's own code is involved, when a config names it. */
     source: SourcePlace[];
     /** Why this costs time. */
@@ -651,6 +793,7 @@ export interface Runtime {
     tickTimesLastMinute: TickTimes | null;
     playerCount: number | null;
     ping: Ping | null;
+    network: NetworkTraffic | null;
     uptimeMs: number | null;
     collector: 'g1' | 'zgc' | 'shenandoah' | 'parallel' | 'serial' | 'cms' | null;
     collections: Collections[];

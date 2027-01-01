@@ -15,7 +15,7 @@ import type { HealthReport, ServerState } from '../health/index.ts';
 import { outcomesOf, type Selection } from '../rules/index.ts';
 import { modelEnvironment, type Environment, type TickTimes as MeasuredTicks } from '../runtime/environment.ts';
 import { recommendFlags } from '../runtime/flags.ts';
-import { aggregationMode, averageOf, averagePlayers, profileDurationMs } from '../tree/windows.ts';
+import { aggregationMode, averageOf, averagePlayers, profileDurationMs, recordedFrom, recordedTicks } from '../tree/windows.ts';
 import { memoryFlags } from './clean.ts';
 import { proseFor, reportText, reportTextOrNull } from './text.ts';
 import type * as Result from './types.ts';
@@ -27,6 +27,8 @@ const MAX_THREAD_NAMES = 5;
 const MAX_ENTITY_TYPES = 10;
 const MAX_TYPES_AT_PLACE = 5;
 const MAX_PLACES = 5;
+const MAX_MINUTE_COSTS = 5;
+const MAX_UNUSUAL = 3;
 
 type Mark = (text: string) => Result.Prose;
 
@@ -70,12 +72,12 @@ function describeReport(model: Model): Result.ReportInfo {
     const kind = KINDS[model.mode];
     return {
         kind,
-        startedAt: moment(metadata.start_time),
+        startedAt: moment(recordedFrom(model)),
         endedAt: moment(metadata.end_time),
         durationMs: roundOrNull(profileDurationMs(model)),
         intervalMs: kind === 'time' && metadata.interval ? round(metadata.interval / 1000) : null,
         engine: metadata.sampler_engine ? metadata.sampler_engine.toLowerCase() as 'java' | 'async' | 'unknown' : null,
-        ticks: positiveOrNull(metadata.number_of_ticks),
+        ticks: positiveOrNull(recordedTicks(model)),
         slowTicksOverMs: mode.kind === 'ticks-over' ? round(mode.thresholdMs) : null,
         slowTicks: mode.kind === 'ticks-over' ? mode.includedTicks : null,
         players: roundOrNull(averagePlayers(model)),
@@ -160,6 +162,12 @@ const describePlaces = (places: Place[]): Result.Place[] => places.slice(0, MAX_
     types: types.slice(0, MAX_TYPES_AT_PLACE).map(({ type, count, percentOfType }) => ({ type: reportText(type), count, percentOfType: round(percentOfType) })),
 }));
 
+export const describeStarts = ({ kinds, entries, more }: Found.WorkStarts): Result.WorkStarts => ({
+    kinds: kinds.map(({ kind, percentOfProblem }) => ({ kind, percentOfProblem: round(percentOfProblem) })),
+    entries: entries.map(({ name, kind, percentOfProblem, msPerTick }) => ({ name: reportText(name), kind, percentOfProblem: round(percentOfProblem), msPerTick: roundOrNull(msPerTick) })),
+    more,
+});
+
 function describeProblem(problem: Found.Problem, id: Result.ReportText, mark: Mark): Result.Problem {
     const { cost, evidence, places } = problem;
     return {
@@ -190,6 +198,12 @@ function describeProblem(problem: Found.Problem, id: Result.ReportText, mark: Ma
             },
             deviation: describeDeviation(evidence.deviation),
         },
+        starts: problem.starts && describeStarts(problem.starts),
+        suspects: problem.suspects && {
+            text: mark(problem.suspects.text),
+            found: problem.suspects.found.map(({ name, plugin, percent: share }) => ({ name: reportText(name), plugin: reportText(plugin), percent: round(share) })),
+        },
+        spread: problem.spread,
         source: problem.source.map(({ method, file, line, note }) => ({ method: reportText(method), file, line, note })),
         explanation: mark(problem.explanation),
         advice: problem.advice.map(({ text, gameplay, from }) => ({ text: mark(text), gameplay: gameplay && { effect: gameplay.effect, undo: gameplay.undo }, addedFrom: from })),
@@ -279,7 +293,20 @@ const describeCapacity = (capacity: Found.PlayerCapacity, mark: Mark): Result.Pl
     text: mark(capacity.text),
 });
 
-function describeFindings({ verdict, suspect, slowdown, capacity, answerable, recorded, main, others, machine, limits }: Found.FindingsResult, mark: Mark): Result.Findings {
+function describeMinutes(minutes: Found.MinuteCosts[], main: Found.ProblemGroup | null, mark: Mark): Result.MinuteCosts[] {
+    const ids = main ? problemIds(main) : [];
+    return minutes.map(({ startedAt, costs, unusual, text }) => ({
+        startedAt: moment(startedAt),
+        costs: costs.slice(0, MAX_MINUTE_COSTS).flatMap(({ problem, percent: share, usualPercent, ms }) => {
+            const id = ids[main?.problems.findIndex((each) => each.id === problem) ?? -1];
+            return id === undefined ? [] : [{ problem: id, percent: round(share), usualPercent: round(usualPercent), ms: round(ms) }];
+        }),
+        unusual: unusual.slice(0, MAX_UNUSUAL).map(({ name, plugin, ms, usualMs, suspect }) => ({ name: reportText(name), plugin: reportTextOrNull(plugin), ms: round(ms), usualMs: round(usualMs), suspect })),
+        text: text === null ? null : mark(text),
+    }));
+}
+
+function describeFindings({ verdict, suspect, slowdown, capacity, nextStep, minutes, rhythm, answerable, recorded, main, others, machine, limits }: Found.FindingsResult, mark: Mark): Result.Findings {
     const { numbers, pattern } = verdict;
     const suspected = main && suspect ? main.problems.findIndex((problem) => problem.id === suspect.problem) : -1;
     return {
@@ -320,6 +347,9 @@ function describeFindings({ verdict, suspect, slowdown, capacity, answerable, re
         suspect: main && suspect && suspected >= 0 ? { problem: problemIds(main)[suspected]!, text: mark(suspect.text) } : null,
         slowdown: slowdown && describeSlowdown(slowdown, main, mark),
         capacity: capacity && describeCapacity(capacity, mark),
+        nextStep: nextStep && { text: mark(nextStep.text), command: nextStep.command },
+        minutes: describeMinutes(minutes, main, mark),
+        rhythm: rhythm && { everyMs: round(rhythm.everyMs), times: rhythm.times, of: rhythm.of, usualMs: round(rhythm.usualMs), text: mark(rhythm.text) },
         answerable: {
             ok: answerable.ok,
             samples: roundOrNull(answerable.samples),
@@ -378,6 +408,12 @@ function describeRuntime(environment: Environment, mark: Mark): Result.Runtime {
         tickTimesLastMinute: describeTicks(environment.msptLast1m),
         playerCount: roundOrNull(environment.players),
         ping: ping && { medianMs: round(ping.median), p95Ms: round(ping.p95) },
+        network: environment.network && {
+            receivedBytesPerSecond: round(environment.network.receivedBytesPerSecond),
+            sentBytesPerSecond: round(environment.network.sentBytesPerSecond),
+            receivedPacketsPerSecond: round(environment.network.receivedPacketsPerSecond),
+            sentPacketsPerSecond: round(environment.network.sentPacketsPerSecond),
+        },
         uptimeMs: roundOrNull(environment.uptimeMs),
         collector: environment.collector,
         collections: environment.gc.map((stats) => ({
