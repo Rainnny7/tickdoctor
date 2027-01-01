@@ -148,6 +148,15 @@ test('thread-ownership rules need the failure path, not the check that passes', 
     assert.ok(firedOn(stack('java.lang.Throwable#<init>', 'org.spigotmc.AsyncCatcher#catchOp')).includes('bukkit-api-async'));
 });
 
+test('what a scan says about Folia holds for a plugin that runs on Paper', () => {
+    for (const id of ['folia-legacy-scheduler-unsupported', 'folia-sync-teleport']) {
+        const { fixes } = rulesOf('folia').get(id)!;
+        for (const text of [fixes.owner!, fixes.developer!]) {
+            assert.match(text, /^On Folia, /, id);
+        }
+    }
+});
+
 test('lock-contention matches a contended monitor and not an idle parked thread', () => {
     const holder = 'net.minecraft.world.entity.ai.village.poi.PoiManager#tick';
     assert.deepEqual(firedOn(stack('libjvm.so#ObjectMonitor::enter_internal', holder)), ['lock-contention']);

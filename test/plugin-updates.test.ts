@@ -164,3 +164,18 @@ test('a site that fails, answers too much or asks to wait is reported, not throw
         assert.match(result!.text, /not checked, /);
     }
 });
+
+test('a project with nothing for this server is not reported as missing', async () => {
+    const result = await check({ projects: [project('chunky')], versions: { 'id-chunky': [] } }, 'Chunky');
+    assert.equal(result.status, 'no suitable version');
+    assert.deepEqual(result.projects, ['https://modrinth.com/project/chunky']);
+    assert.match(result.text, /has no version for Minecraft 1\.21\.8/);
+});
+
+test('an answer says so when one of the sites failed', async () => {
+    const { request } = fake({ projects: [project('chunky')], versions: { 'id-chunky': [version('1.0.0')] } });
+    const failing = (async (input: string, init: RequestInit) => (new URL(input).host === 'hangar.papermc.io' ? new Response('', { status: 500 }) : request(input, init))) as typeof fetch;
+    const [result] = await checkUpdates({ Chunky: { name: 'Chunky', version: '1.0.0' } }, PAPER, { fetch: failing, hangarSpacingMs: 0 });
+    assert.equal(result!.status, 'none newer');
+    assert.match(result!.text, /Not every site was checked: hangar\.papermc\.io/);
+});

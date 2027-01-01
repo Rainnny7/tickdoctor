@@ -14,7 +14,7 @@ export async function openFile(bytes: Uint8Array, options: JudgeOptions = {}): P
         return judgeReport(bytes, null, options);
     }
     try {
-        return withoutPaths(readSaved(bytes));
+        return withoutPaths(readSaved(bytes), true);
     } catch (error) {
         throw new ReportError('saved', `this file looks like a saved result, but ${(error as Error).message}`, { cause: error });
     }

@@ -11,6 +11,9 @@ import type { Change, KnownSetting, ReportResult, ReportText } from '../result/t
 
 export type { Change };
 
+/** The name under which a change of the target tick rate is listed. */
+export const TARGET_TICK_RATE = 'target tick rate';
+
 type Value = Change['before'];
 
 const change = (what: Change['what'], before: Value, after: Value, more: Partial<Change> = {}): Change =>
@@ -19,6 +22,9 @@ const change = (what: Change['what'], before: Value, after: Value, more: Partial
 /** A change of one value, where both reports have it. */
 const differs = (what: Change['what'], before: Value | undefined, after: Value | undefined): Change[] =>
     before === null || before === undefined || after === null || after === undefined || before === after ? [] : [change(what, before, after)];
+
+/** Ticks a second the server aims for, which the game rules of the vanilla `/tick rate` and some forks can change. */
+const targetOf = ({ findings }: ReportResult): number | null => findings?.verdict.numbers.targetTps ?? null;
 
 function serverChanges(before: ReportResult, after: ReportResult): Change[] {
     const old = before.report.platform;
@@ -33,6 +39,7 @@ function serverChanges(before: ReportResult, after: ReportResult): Change[] {
         ...differs('java-version', before.runtime?.java?.version || null, after.runtime?.java?.version || null),
         ...differs('collector', reportTextOrNull(before.runtime?.collector), reportTextOrNull(after.runtime?.collector)),
         ...differs('maximum-heap', before.runtime?.heap?.maxBytes, after.runtime?.heap?.maxBytes),
+        ...differs('setting', targetOf(before), targetOf(after)).map((found) => ({ ...found, name: reportText(TARGET_TICK_RATE) })),
     ];
 }
 

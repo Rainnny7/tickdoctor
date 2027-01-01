@@ -11,9 +11,13 @@ const CLEAR_DIFFERENCE = 1;
 
 const amount = (value: number): string => (value >= 100 ? value.toFixed(0) : value >= 1 ? value.toFixed(1) : value.toFixed(2));
 
+/** A recording of slow ticks says nothing about the others. */
+/** What a time per tick is per, as a recording of only slow ticks has no normal ones. */
+export const tickName = (slowTicksOverMs: number | null): string => (slowTicksOverMs !== null ? 'recorded slow tick' : 'tick');
+
 /** What a problem costs beside its share. Empty when only the share is known. */
 export function costText(cost: Cost, slowTicksOverMs: number | null, measure: Measure): string {
-    const tick = slowTicksOverMs !== null ? 'recorded slow tick' : 'tick';
+    const tick = tickName(slowTicksOverMs);
     if (measure === 'allocation') {
         const rate = cost.megabytesPerSecond !== null ? `${amount(cost.megabytesPerSecond)} MB/s` : `${amount(cost.megabytes ?? 0)} MB`;
         return cost.megabytesPerTick !== null ? `${rate}, ${amount(cost.megabytesPerTick)} MB per ${tick}` : rate;
@@ -24,12 +28,12 @@ export function costText(cost: Cost, slowTicksOverMs: number | null, measure: Me
     return cost.msPerTick !== null ? `${amount(cost.msPerTick)} ms per ${tick}` : '';
 }
 
-/** What a plugin costs itself, beside what it costs with the server work it triggers. Null when that is about the same. */
-export function ownCostText({ percent, msPerTick }: Pick<Cost, 'percent' | 'msPerTick'>, own: Problem['ownCost'], host = 'server'): string | null {
+/** What a plugin costs itself, beside what it costs with the server work it triggers. Null when that is about the same. `host` is whose work it triggers: 'server', 'proxy' or 'game'. */
+export function ownCostText({ percent, msPerTick }: Pick<Cost, 'percent' | 'msPerTick'>, own: Problem['ownCost'], host = 'server', slowTicksOverMs: number | null = null): string | null {
     if (!own || percent - own.percent < Math.max(CLEAR_DIFFERENCE, percent / 10)) {
         return null;
     }
-    const figure = (share: number, ms: number | null): string => `${share.toFixed(1)}%${ms !== null ? ` (${amount(ms)} ms per tick)` : ''}`;
+    const figure = (share: number, ms: number | null): string => `${share.toFixed(1)}%${ms !== null ? ` (${amount(ms)} ms per ${tickName(slowTicksOverMs)})` : ''}`;
     return `own code ${figure(own.percent, own.msPerTick)}, with the ${host} work it triggers ${figure(percent, msPerTick)}`;
 }
 

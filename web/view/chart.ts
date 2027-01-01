@@ -7,6 +7,7 @@
 import type { Minute } from '../../src/core/result/types.ts';
 import { fold, h, s, table } from './dom.ts';
 import { clock, count, ms } from './format.ts';
+import { linePath } from './line.ts';
 
 interface Row {
     name: string;
@@ -46,10 +47,7 @@ export function minutesChart(minutes: Minute[], idealMs: number | null, targetTp
         // the limit belongs into the picture unless the values are far below it
         const top = (limit && limit.value <= highest * 4 ? Math.max(highest, limit.value) : highest) * 1.05 || 1;
         const y = (value: number): number => TOP + (1 - value / top) * (HEIGHT - TOP - BOTTOM);
-        let path = '';
-        points.forEach((value, i) => {
-            path += value === null ? '' : `${i === 0 || points[i - 1] === null ? 'M' : 'L'}${x(i).toFixed(1)} ${y(value).toFixed(1)}`;
-        });
+        const { line, dots } = linePath(points, x, y);
         const cursor = s('line', { class: 'cursor', y1: 0, y2: HEIGHT });
         const value = h('span', { class: 'value' });
         cursors.push(cursor);
@@ -60,7 +58,8 @@ export function minutesChart(minutes: Minute[], idealMs: number | null, targetTp
             s('svg', { viewBox: `0 0 ${WIDTH} ${HEIGHT}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
                 s('line', { class: 'base', x1: 0, x2: WIDTH, y1: HEIGHT - 0.5, y2: HEIGHT - 0.5 }),
                 limit && limit.value <= top && s('line', { class: 'limit', x1: 0, x2: WIDTH, y1: y(limit.value), y2: y(limit.value) }),
-                s('path', { d: path }),
+                s('path', { d: line }),
+                dots !== '' && s('path', { class: 'dots', d: dots }),
                 cursor));
     });
 
@@ -72,7 +71,7 @@ export function minutesChart(minutes: Minute[], idealMs: number | null, targetTp
     const chart = h('div', {
         class: 'chart', tabindex: 0, role: 'slider', 'aria-label': 'Minute of the recording',
         'aria-valuemin': 1, 'aria-valuemax': minutes.length, 'aria-orientation': 'horizontal',
-    }, h('div', { class: 'chart-head' }, time, h('small', {}, 'Point at the chart, or focus it and use the arrow keys')), drawings);
+    }, h('div', { class: 'chart-head' }, time, h('small', {}, 'Point at or tap the chart, or focus it and use the arrow keys')), drawings);
     const show = (i: number): void => {
         at = Math.max(0, Math.min(minutes.length - 1, i));
         time.textContent = `${nameOf(at)}${minutes[at]!.worst ? ', one of the slowest minutes' : ''}`;
@@ -96,10 +95,13 @@ export function minutesChart(minutes: Minute[], idealMs: number | null, targetTp
             show(step());
         }
     });
-    chart.addEventListener('pointermove', (event) => {
+    const follow = (event: PointerEvent): void => {
         const { left, width } = chart.querySelector('svg')!.getBoundingClientRect();
         show(Math.round(((event.clientX - left) / width) * (minutes.length - 1)));
-    });
+    };
+    chart.addEventListener('pointermove', follow);
+    // a tap moves nothing
+    chart.addEventListener('pointerdown', follow);
     const worst = minutes.findIndex((minute) => minute.worst);
     show(worst < 0 ? at : worst);
 

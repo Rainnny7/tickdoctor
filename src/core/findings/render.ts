@@ -85,10 +85,10 @@ function renderParts(parts: Part[], label: string, lines: number): string[] {
     return out;
 }
 
-function renderProblem(problem: Problem, group: ProblemGroup, rank: number, measure: Measure, detailed: boolean, host: string): string[] {
+function renderProblem(problem: Problem, group: ProblemGroup, rank: number, measure: Measure, detailed: boolean): string[] {
     const { evidence, confidence } = problem;
     const cost = costText(problem.cost, group.slowTicksOverMs, measure);
-    const own = ownCostText(problem.cost, problem.ownCost, host);
+    const own = ownCostText(problem.cost, problem.ownCost, group.host, group.slowTicksOverMs);
     const yours = problem.owner.type === 'yours' ? ' [your code]' : '';
     const out = [clean(` ${String(rank).padStart(2)}. ${problem.cost.percent.toFixed(1).padStart(4)}%  ${problem.title}${yours}${cost ? `  (${cost})` : ''}`)];
 
@@ -143,10 +143,10 @@ function renderProblem(problem: Problem, group: ProblemGroup, rank: number, meas
     return out;
 }
 
-function renderGroup(group: ProblemGroup, measure: Measure, detailed: number, proxy: boolean): string[] {
+function renderGroup(group: ProblemGroup, measure: Measure, detailed: number): string[] {
     const busy = group.averageBusyThreads !== null && group.role !== 'tick' ? `, ${group.averageBusyThreads < 0.05 ? 'less than 0.1' : group.averageBusyThreads.toFixed(1)} busy on average` : '';
-    const out = wrap(`${group.title}, in % ${unitText(group.role, group.threadCount, measure, proxy)}${busy}`, '');
-    group.problems.forEach((problem, i) => out.push(...renderProblem(problem, group, i + 1, measure, i < detailed, proxy ? 'proxy' : 'server')));
+    const out = wrap(`${group.title}, in % ${unitText(group.role, group.threadCount, measure, group.host === 'proxy')}${busy}`, '');
+    group.problems.forEach((problem, i) => out.push(...renderProblem(problem, group, i + 1, measure, i < detailed)));
     const largest = group.unexplained.largest.filter(({ percent }) => percent >= 0.5).map(({ name, percent }) => `${name} ${percent.toFixed(1)}%`);
     out.push(...wrap(`not listed: many small costs${largest.length ? `, the largest ${largest.join(', ')}` : ''}`, ' '.repeat(12), '')
         .map((line, i) => (i === 0 ? `     ${group.unexplained.percent.toFixed(1).padStart(4)}%  ${line.trimStart()}` : line)));
@@ -194,9 +194,9 @@ export function renderProblems(result: FindingsResult): string {
             out.push(...wrap(answerable.capture.why, '  '), `    ${answerable.capture.command}`);
         }
     } else if (main) {
-        out.push('', ...renderGroup(main, measure, DETAILED, verdict.proxy !== null));
+        out.push('', ...renderGroup(main, measure, DETAILED));
         for (const group of others) {
-            out.push('', ...renderGroup(group, measure, 0, verdict.proxy !== null));
+            out.push('', ...renderGroup(group, measure, 0));
         }
         out.push('', ...wrap('For everything about one of these, with its settings, a part for the developer and how to check the fix, add --explain and its number.', ''));
     }

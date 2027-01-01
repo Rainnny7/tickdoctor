@@ -210,7 +210,9 @@ test('the target takes chance into account', async () => {
     // the same share, but in one minute of five
     const uneven = await first({ ...LAGGING, minutes: 5, players: 40, stacks: [[SHOP, [20_000, 0, 0, 0, 0]], [ZOMBIE, [0, 5000, 5000, 5000, 5000]]] });
     assert.equal(uneven.check.clearlyBelowPercent, null);
-    assert.match(uneven.confirm, /too small or too uneven/);
+    assert.match(uneven.confirm, /too short, or this cost differs too much between its minutes/);
+    const small = (await problemsOf({ ...LAGGING, minutes: 5, players: 40, stacks: [[SHOP, 3500], [ZOMBIE, 96_500]] })).main!.problems.find(({ id }) => id === 'plugin:Shop');
+    assert.match(small!.confirm, /too small or too uneven/);
 
     const slow = await first({ ...LAGGING, stacks: [[ZOMBIE, 60_000]], ticksOver: { ms: 100, included: 100 } });
     // 100 a minute. The number differs by e^0.15 between recordings, and by its root: 10% of 100 and 27% of 14
@@ -232,4 +234,42 @@ test('a problem is found by number, id, or group and id', async () => {
     for (const wanted of ['0', '99', 'nothing', '']) {
         assert.equal(findProblem(result, wanted), null);
     }
+});
+
+test('a cost in a recording of slow ticks is per recorded slow tick, in the brief too', async () => {
+    const spawning = [...SHOP, 'net.minecraft.world.level.Level#getEntities'];
+    const { brief } = await first({ stacks: [[SHOP, 20_000], [spawning, 30_000], [ZOMBIE, 10_000]], ticksOver: { ms: 100, included: 100 } });
+    assert.match(brief, /Of that, 33\.3% \(\d+ ms per recorded slow tick\) is its own/);
+    assert.doesNotMatch(brief, /ms per tick/);
+});
+
+test('what a mod triggers in a game client is not called server work', async () => {
+    const run = ['net.minecraft.client.Minecraft#runTick', 'com.shop.PriceTask#run'];
+    const result = await problemsOf({ type: 'CLIENT', threads: { 'Render thread': [[run, 30_000], [[...run, 'net.minecraft.client.renderer.LevelRenderer#renderLevel'], 30_000]] } });
+    const problem = [result.main!, ...result.others].flatMap(({ problems }) => problems).find(({ id }) => id === 'plugin:Shop')!;
+    assert.match(problem.brief, /The rest is game work it triggers/);
+    assert.match(renderProblems(result), /with the game work it triggers/);
+});
+
+test('a game rule is only suggested on a version that has it', async () => {
+    const stacks: Stack[] = [[[...TICK, 'net.minecraft.server.level.ServerLevel#tickChunk'], 60_000]];
+    const adviceOn = async (minecraft: string): Promise<string> => (await first({ ...LAGGING, stacks, minecraft })).advice.map(({ text }) => text).join(' ');
+    assert.match(await adviceOn('1.8.8'), /randomTickSpeed/);
+    assert.match(await adviceOn('1.7.10'), /keep many chunks loaded/);
+    assert.doesNotMatch(await adviceOn('1.7.10'), /randomTickSpeed/);
+});
+
+test('advice on a recording of memory does not speak of time', async () => {
+    for (const frames of [[...ENTITIES, 'net.minecraft.server.level.ServerPlayer#tick'], [...TICK, 'net.minecraft.server.level.ServerLevel#save', 'net.minecraft.Odd#write']]) {
+        const problem = await first({ mode: 'ALLOCATION', interval: 524_287, stacks: [[frames, 1e9]] });
+        assert.match(problem.advice[0]!.text, /See which part is the largest/);
+    }
+});
+
+test('two rows with the same title are told apart by their method', async () => {
+    const waitIn = (method: string): string[] => [...TICK, method, 'java.util.concurrent.CompletableFuture#join', ...PARK];
+    const result = await problemsOf({ stacks: [[waitIn('net.minecraft.One#loadAll'), 30_000], [waitIn('net.minecraft.Two#saveAll'), 20_000], [ZOMBIE, 50_000]] });
+    const titles = result.main!.problems.map(({ title }) => title);
+    assert.equal(new Set(titles).size, titles.length, titles.join('; '));
+    assert.ok(titles.some((title) => /\((One#loadAll|Two#saveAll)\)$/.test(title)), titles.join('; '));
 });

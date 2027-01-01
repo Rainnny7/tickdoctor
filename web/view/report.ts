@@ -6,7 +6,9 @@
  */
 import { ONE_MOMENT, placeText, typesText } from '../../src/core/findings/places/index.ts';
 import { SUMS_RANK_LOWER, sumsRankLower, unitText } from '../../src/core/findings/wording.ts';
+import { isAverage, playersText } from '../../src/core/result/players.ts';
 import type { Capture, Findings, MachineCause, ProblemGroup, ReportResult, Verdict, VerdictNumbers } from '../../src/core/result/types.ts';
+import { SAVED_FILE_NOTICE } from '../../src/report/saved.ts';
 import { minutesChart } from './chart.ts';
 import { command, copyButton } from './copy.ts';
 import { detailsView, runtimeView } from './details.ts';
@@ -21,25 +23,18 @@ const KINDS: Record<ReportResult['report']['kind'], string> = {
     'time': 'Profile', 'lock-wait': 'Profile of waiting for locks', 'allocation': 'Profile of allocated memory', 'heap': 'Heap summary', 'health': 'Health report', 'unknown': 'Profile of an unknown kind',
 };
 
-/** The verdict in one or two words. */
-function levelOf({ level, pattern }: Verdict): { severity: Severity; word: string } {
+/** The verdict in a few words, and the rest of its headline. Where the headline starts with a name for it, such as "Overloaded earlier", that is the word. */
+function levelOf({ level, pattern, headline: text }: Verdict): { severity: Severity; word: string; rest: string } {
+    const [start, name] = /^([^:.`]{1,40}): /.exec(text) ?? ['', null];
+    const rest = `${text.charAt(start.length).toUpperCase()}${text.slice(start.length + 1)}`;
     switch (level) {
-        case 'healthy': return { severity: 'good', word: 'Healthy' };
-        case 'spikes': return { severity: 'warning', word: pattern?.kind === 'once' ? 'One freeze' : 'Lag spikes' };
-        case 'problem': return { severity: 'warning', word: 'Problem' };
-        case 'overloaded': return { severity: 'bad', word: 'Overloaded' };
-        case 'unknown': return { severity: 'unknown', word: 'Cannot tell' };
+        case 'healthy': return { severity: 'good', word: 'Healthy', rest: text };
+        case 'spikes': return name !== null ? { severity: 'warning', word: name, rest } : { severity: 'warning', word: pattern?.kind === 'once' ? 'One freeze' : 'A long tick', rest: text };
+        case 'problem': return { severity: 'warning', word: 'Problem', rest: text };
+        case 'overloaded': return { severity: 'bad', word: name ?? 'Overloaded', rest };
+        case 'unknown': return { severity: 'unknown', word: 'Cannot tell', rest: text };
     }
 }
-
-/** The headline without the word that already stands above it in large letters. */
-function withoutWord(text: string, word: string): string {
-    const rest = text.startsWith(`${word}: `) ? text.slice(word.length + 2) : text;
-    return `${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
-}
-
-/** Reasons that only say again what the row of figures shows. */
-const IN_FIGURES = /^[\d.]+ ticks per second, target \d+$|^a normal tick takes .* \(limit \d+ ms\)$/;
 
 const capture = (next: Capture | null): Child => next && h('div', { class: 'next' }, h('p', {}, prose(next.why)), command(next.command));
 
@@ -66,7 +61,7 @@ export function groupView(group: ProblemGroup, context: Context, openFirst: bool
     const { id, threadCount, problems, unexplained, notes, averageBusyThreads } = group;
     const largest = unexplained.largest.filter(({ percent: share }) => share >= 0.5);
     return [
-        h('p', { class: 'quiet' }, `In % ${unitText(id, threadCount, context.measure, context.proxy)}`,
+        h('p', { class: 'quiet' }, `In % ${unitText(id, threadCount, context.measure, context.host === 'proxy')}`,
             averageBusyThreads !== null && id !== 'tick' && `, ${averageBusyThreads < 0.05 ? 'less than 0.1' : averageBusyThreads.toFixed(1)} busy on average`, '.'),
         h('div', { class: 'problems' }, problems.map((problem, i) => problemView(problem, i + 1, group, context, openFirst && i === 0))),
         unexplained.percent >= 0.1 && h('p', { class: 'quiet' }, `${percent(unexplained.percent)} is not listed: many small costs`, largest.length > 0 && [', the largest ', largest.map(({ name, percent: share }, i) => [i > 0 && ', ', h('code', {}, name), ` ${percent(share)}`])], '.'),
@@ -83,13 +78,13 @@ function findingsView(findings: Findings, result: ReportResult, context: Context
     const { verdict, suspect, machine, answerable, main, others, capacity, limits } = findings;
     const likely = machine.filter(({ likelyCause }) => likelyCause);
     const possible = machine.filter(({ likelyCause }) => !likelyCause);
-    const { severity, word } = levelOf(verdict);
+    const { severity, word, rest } = levelOf(verdict);
     const chart = result.details && minutesChart(result.details.minutes, verdict.numbers.idealMs, verdict.numbers.targetTps);
     return [
         h('div', { class: 'verdict' },
-            headline(severity, word, withoutWord(verdict.headline, word)),
+            headline(severity, word, rest),
             numbers(verdict.numbers),
-            list(verdict.reasons.filter((reason) => !IN_FIGURES.test(reason)).map(sentence)),
+            list(verdict.reasons.map(sentence)),
             suspect && h('p', {}, prose(suspect.text)),
             capture(verdict.capture)),
         section(main?.problems.length ? 'More likely the cause than anything in the list below' : 'Likely the cause', causes(likely)),
@@ -132,15 +127,14 @@ function rulesView({ rules }: ReportResult): Child {
 }
 
 /** One line on what the report is of. */
-function aboutText({ report, runtime }: ReportResult): Child {
+function aboutText({ report }: ReportResult): Child {
     const { platform, players, durationMs, startedAt, kind } = report;
     const name = platform?.brand ?? platform?.name;
-    const people = players ?? runtime?.playerCount ?? null;
     return [
         KINDS[kind],
         name && [' of ', h('strong', {}, name), platform!.minecraftVersion !== null && platform!.type !== 'proxy' && ` ${platform!.minecraftVersion}`],
         durationMs !== null && durationMs > 0 && `, ${duration(durationMs)} long`,
-        people !== null && `, ${plural(Math.round(people), 'player')}`,
+        players !== null && `, ${playersText(players, isAverage(report))}`,
         startedAt !== null && `, ${moment(startedAt)}`,
         report.slowTicksOverMs !== null && `. Only ticks over ${report.slowTicksOverMs} ms were recorded${report.slowTicks !== null ? `: ${count(report.slowTicks)}` : ''}`,
     ];
@@ -152,18 +146,21 @@ export interface ReportSource {
     task: string;
     /** The link that opens it here. Null for a file. */
     link: string | null;
+    /** A result someone saved, so that its text is not TickDoctor's own. */
+    savedFile: boolean;
     pathsOf: Context['pathsOf'];
 }
 
 /** The page of one report. */
-export function reportView({ result, task, link, pathsOf }: ReportSource): HTMLElement {
+export function reportView({ result, task, link, savedFile, pathsOf }: ReportSource): HTMLElement {
     const { findings, heap, health, report } = result;
     const measure = report.kind === 'allocation' || report.kind === 'lock-wait' ? report.kind : 'time';
-    const context: Context = { measure, proxy: report.platform?.type === 'proxy', pathsOf };
+    const context: Context = { measure, host: report.platform?.type === 'proxy' ? 'proxy' : report.platform?.type === 'client' ? 'game' : 'server', notice: savedFile ? SAVED_FILE_NOTICE : null, pathsOf };
     const disk = health?.disk;
     return h('article', {},
         h('div', { class: 'about' },
             h('p', {}, aboutText(result)),
+            context.notice !== null && h('p', { class: 'notice' }, context.notice),
             h('div', { class: 'actions' }, link !== null && copyButton('Copy link to share', () => link), copyButton('Copy all for an AI agent', () => task)),
             h('p', { class: 'quiet' }, link !== null
                 ? `Whoever opens the link sees this page${heap ? '' : ', with world names and the coordinates of crowded places'}.`

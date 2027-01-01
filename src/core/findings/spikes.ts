@@ -26,6 +26,8 @@ const FREEZE = 5;
 const EXPLAINS = 0.5;
 /** ... and does so in this part of the slow minutes. */
 const MOST_MINUTES = 0.7;
+/** A wait that adds up to this many times the slowest tick lies mostly in other ticks, a little in each. */
+const SPREAD = 5;
 
 /** The slowest tick of one minute. */
 export interface Peak {
@@ -70,8 +72,9 @@ const WAITS: ReadonlySet<Problem['kind']> = new Set<Problem['kind']>(['lock', 'c
 
 /**
  * The largest listed wait that is long enough to be behind ticks that are slow
- * again and again. A wait comes in few long pieces where work is spread over all
- * ticks, so a small share of the time can still be a long stop.
+ * again and again. A wait often comes in few long pieces where work is spread over
+ * all ticks, so a small share of the time can still be a long stop. The samples of a
+ * minute do not show whether it did.
  */
 export function findSuspect(model: Model, forest: Forest, picks: Pick[], problems: Problem[], pattern: SpikePattern | null): Suspect | null {
     if (pattern?.kind !== 'repeating') {
@@ -85,12 +88,12 @@ export function findSuspect(model: Model, forest: Forest, picks: Pick[], problem
             continue;
         }
         const waited = costByWindow(forest, pick.samples, model.windowCount);
-        const enough = slow.filter(({ window, ms }) => waited[window]! >= ms * EXPLAINS).length;
+        const enough = slow.filter(({ window, ms }) => waited[window]! >= ms * EXPLAINS && waited[window]! < ms * SPREAD).length;
         if (enough >= slow.length * MOST_MINUTES) {
             return {
                 problem: problem.id,
-                text: `Look at this first: "${problem.title}". It is only ${problem.cost.percent.toFixed(1)}% of the time, but a wait stops the tick for its whole length,`
-                    + ` and in ${enough} of the ${slow.length} minutes with a long tick it waited long enough to explain it. That makes it a suspect, not a proven cause.`,
+                text: `Look at this first: "${problem.title}". It is only ${problem.cost.percent.toFixed(1)}% of the time, but one long wait holds up a whole tick.`
+                    + ` In ${enough} of the ${slow.length} minutes with a long tick, all of its waits together were long enough to explain that tick. The report does not show whether they came at once, so it is a suspect, not a proven cause.`,
             };
         }
     }

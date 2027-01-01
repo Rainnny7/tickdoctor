@@ -33,6 +33,8 @@ export interface WindowInfo {
      * time per tick exists over all windows together and for no subset of them.
      */
     wholeProfileTicks: { ticks: number; windows: number } | null;
+    /** Names of the threads that tick. Time on any other thread is no part of a tick. */
+    tickThreads: ReadonlySet<string>;
 }
 
 /**
@@ -66,24 +68,15 @@ function keptEveryTick({ start_time: start, end_time: end, platform_statistics: 
     return Boolean(start && end && tps && medianMs) && medianMs! < thresholdMs && includedTicks > (0.9 * tps! * (end! - start!)) / 1000;
 }
 
-/**
- * Whether more than one thread ticks, as on Folia. Time summed over several tick
- * threads divided by one tick counter is not the duration of any tick.
- */
-function hasSeveralTickThreads(model: Model): boolean {
-    let count = 0;
-    for (const thread of model.threads) {
-        if (threadRole(thread) === 'tick') {
-            // spark merges a pool into one entry labelled with its size
-            count += parseThreadLabel(thread.name).count;
-        }
-    }
-    return count > 1;
-}
 
 export function windowInfos(model: Model, split: TimeSplit): WindowInfo[] {
     const mode = aggregationMode(model.metadata);
-    const usable = !hasSeveralTickThreads(model);
+    const ticking = model.threads.filter((thread) => threadRole(thread) === 'tick');
+    // Time summed over several tick threads, as on Folia, divided by one tick counter
+    // is not the duration of any tick. spark merges a pool into one entry labelled
+    // with its size.
+    const usable = ticking.reduce((count, thread) => count + parseThreadLabel(thread.name).count, 0) <= 1;
+    const tickThreads = new Set(ticking.map((thread) => thread.name));
     // The two engines count differently when only slow ticks are kept. The Java
     // one counts a window's ticks as it keeps them. The async one counts every
     // tick per window and reports the kept ones only as one total.
@@ -104,6 +97,7 @@ export function windowInfos(model: Model, split: TimeSplit): WindowInfo[] {
             active: split.activeByWindow[index] ?? 0,
             tickCount: usable && windowCountsIncluded ? stats?.ticks || null : null,
             wholeProfileTicks,
+            tickThreads,
         };
     });
 }
@@ -171,22 +165,30 @@ export interface FrameRow {
     className: string;
     methodName: string;
     lines: number[];
-    /** Mean share of ACTIVE time over the windows, 0..1. */
+    /** Share of the ACTIVE time of the windows, 0..1. */
     share: number;
-    /** Self time per tick over the windows, in ms. Null without tick counts. */
+    /** Self time per tick over the windows, in ms. Null without tick counts, or with time on a thread that does not tick. */
     msPerTick: number | null;
     selfTotal: number;
     threads: string[];
 }
 
-function meanShare(frame: SelfSeries, windows: WindowInfo[]): number {
-    if (!windows.length) return 0;
-    let sum = 0;
-    for (const w of windows) sum += share(frame.selfByWindow[w.index] ?? 0, w.active);
-    return sum / windows.length;
+/** Time over time, so that a quiet minute counts for as little as it held. */
+function shareOf(frame: SelfSeries, windows: WindowInfo[]): number {
+    let self = 0;
+    let active = 0;
+    for (const window of windows) {
+        self += frame.selfByWindow[window.index] ?? 0;
+        active += window.active;
+    }
+    return share(self, active);
 }
 
 function meanMsPerTick(frame: SelfSeries, windows: WindowInfo[]): number | null {
+    // what another thread spends is not spent out of any tick
+    if ([...frame.threads].some((name) => !windows[0]?.tickThreads.has(name))) {
+        return null;
+    }
     const whole = windows[0]?.wholeProfileTicks;
     if (whole) {
         if (windows.length !== whole.windows) {
@@ -216,7 +218,7 @@ export function hottest(frames: Iterable<SelfSeries>, all: WindowInfo[], limit =
             className: frame.className,
             methodName: frame.methodName,
             lines: [...frame.lines].sort((a, b) => a - b),
-            share: meanShare(frame, all),
+            share: shareOf(frame, all),
             msPerTick: meanMsPerTick(frame, all),
             selfTotal: frame.selfTotal,
             threads: [...frame.threads],

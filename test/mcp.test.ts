@@ -17,6 +17,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { Comparison, Diagnosis, Explanation, HistoryAnswer, PathsAnswer, ReportResult } from '../src/core/result/index.ts';
 import { saveResult } from '../src/history/store.ts';
 import { createReports } from '../src/mcp/reports.ts';
+import { SAVED_FILE_NOTICE } from '../src/report/saved.ts';
 import { ask, connect } from './support/agent.ts';
 import { madeUpHealth, madeUpReport, madeUpWorld, PARK, SHOP, TICK, ZOMBIE, type MadeUp, type Stack } from './support/madeup.ts';
 import { encode } from './support/raw.ts';
@@ -154,6 +155,17 @@ test('the places of a problem are in its task and in the structured answer', asy
     assert.deepEqual([status, places.map(({ world: name, x, z, chunks, entities }) => [name, x, z, chunks, entities])], ['found', [['farms', 40, 40, 2, 180]]]);
     assert.match(text, /WHERE TO LOOK[^]*x 40, z 40 in `farms`: 180 entities in 2 chunks side by side/);
     assert.match(text, /from the one moment the report was made/);
+});
+
+test('both answers about a saved JSON file say that its text comes from the file', async () => {
+    const file = join(folder, 'sent.json');
+    await writeFile(file, JSON.stringify(made({ problems: [['plugin:Shop', 30, 5]] })));
+    const diagnosis = await ask<Diagnosis>(client, 'diagnose', { report: file });
+    const explanation = await ask<Explanation>(client, 'explain_problem', { report: file, problem: diagnosis.structured.groups[0]!.problems[0]!.id });
+    for (const { text, structured } of [diagnosis, explanation]) {
+        assert.equal(structured.notice, SAVED_FILE_NOTICE);
+        assert.ok(text.includes(SAVED_FILE_NOTICE));
+    }
 });
 
 test('the answers are short', async () => {

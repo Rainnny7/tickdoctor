@@ -23,11 +23,22 @@ const place = h('div', { id: 'place' });
 
 let job: Job | null = null;
 
+/** What happens to files that are dropped on the page that is open. */
+let receive: (files: FileList, event: DragEvent) => void = () => undefined;
+
+/** The address of this page without anything to open. */
+const startAddress = (): string => location.href.split('#')[0]!;
 /** The address of this page with something to open. */
-const linkTo = (hash: string): string => `${location.href.split('#')[0]}#${hash}`;
+const linkTo = (hash: string): string => `${startAddress()}#${hash}`;
+
+/** Puts a view under the form, or nothing. The title of the page above it steps back when the view has one of its own. */
+function fillPlace(view: HTMLElement | null): void {
+    place.replaceChildren(...(view ? [view] : []));
+    main.querySelector('.intro [role="heading"]')?.setAttribute('aria-level', view?.querySelector('h1') ? '2' : '1');
+}
 
 function show(view: HTMLElement, focus = true): void {
-    place.replaceChildren(view);
+    fillPlace(view);
     if (focus) {
         const title = view.querySelector<HTMLElement>('h1');
         title?.focus({ preventScroll: true });
@@ -83,7 +94,8 @@ function reportForm(code: string): HTMLElement {
     return form;
 }
 
-function setPage(page: 'report' | 'compare', ...children: Child[]): void {
+function setPage(page: 'report' | 'compare', onDrop: typeof receive, ...children: Child[]): void {
+    receive = onDrop;
     for (const name of ['report', 'compare']) {
         const link = document.querySelector(`#nav-${name}`)!;
         if (name === page) {
@@ -96,16 +108,28 @@ function setPage(page: 'report' | 'compare', ...children: Child[]): void {
     main.replaceChildren(...children.filter((child) => child instanceof Node), place);
 }
 
+/** Goes on at the field to fill in, since the button that had the focus is gone. */
+function cancelled(field: string): void {
+    main.querySelector<HTMLElement>(field)?.focus();
+    announce('Cancelled');
+}
+
 function openReport(source: Source): void {
     stopJob();
-    const progress = progressView('file' in source, () => go(''));
+    const progress = progressView('file' in source, () => {
+        if (location.hash) {
+            history.pushState(null, '', startAddress());
+        }
+        route();
+        cancelled('#report');
+    });
     show(progress.view);
     announce('Working on the report');
     const started = startJob({ kind: 'open', source }, {
         onStage: ({ stage, bytes, position }) => progress.update(stage, bytes, position),
         onFinished: (answer) => {
             if (answer.kind === 'opened') {
-                show(reportView({ result: answer.result, task: answer.task, link: 'code' in source ? linkTo(source.code) : null, pathsOf: started.pathsOf }));
+                show(reportView({ result: answer.result, task: answer.task, link: 'code' in source ? linkTo(source.code) : null, savedFile: answer.savedFile, pathsOf: started.pathsOf }));
                 document.title = `${place.querySelector('h1')?.textContent ?? 'Report'} · TickDoctor`;
                 announce('The report is ready');
             }
@@ -122,7 +146,8 @@ function compare(sides: Sides): void {
     const link = all.every((source) => 'code' in source) ? linkTo(writeAddress({ kind: 'compare', before: codes(sides.before), after: codes(sides.after) })) : null;
     const progress = progressView(all.every((source) => 'file' in source), () => {
         stopJob();
-        place.replaceChildren();
+        fillPlace(null);
+        cancelled('#side-before');
     });
     show(progress.view);
     announce('Working on the comparison');
@@ -141,30 +166,40 @@ function compare(sides: Sides): void {
     });
 }
 
+const setReportPage = (code: string): void => setPage('report', (files) => openFile(files[0]!), reportForm(code));
+
 function openFile(file: File): void {
     // the address of an earlier report must not stand over another one
-    history.pushState(null, '', location.href.split('#')[0]);
-    setPage('report', reportForm(''));
+    history.pushState(null, '', startAddress());
+    setReportPage('');
     openReport({ file });
 }
 
-const comparePage = (sides: Sides): void => setPage('compare', h('div', { class: 'intro' },
-    h('h2', {}, 'Did the fix work?'),
-    h('p', {}, 'Give reports from before and from after one change, recorded with about as many players. One on each side only proves that a cost is nearly gone. Three or more on each side prove smaller changes.')),
-compareForm(sides, (chosen) => {
-    const all = [...chosen.before, ...chosen.after];
-    if (all.every((source) => 'code' in source)) {
-        const codes = (sources: Source[]): string[] => sources.flatMap((source) => ('code' in source ? [source.code] : []));
-        go(writeAddress({ kind: 'compare', before: codes(chosen.before), after: codes(chosen.after) }));
-    } else {
+function comparePage(sides: Sides): void {
+    const form = compareForm(sides, (chosen) => {
+        const all = [...chosen.before, ...chosen.after];
+        if (all.every((source) => 'code' in source)) {
+            const codes = (sources: Source[]): string[] => sources.flatMap((source) => ('code' in source ? [source.code] : []));
+            go(writeAddress({ kind: 'compare', before: codes(chosen.before), after: codes(chosen.after) }));
+            return;
+        }
+        // files have no address, and that of an earlier comparison must not stand over this one
+        if (location.hash !== '#compare') {
+            history.pushState(null, '', '#compare');
+        }
         compare(chosen);
-    }
-}));
+    });
+    setPage('compare', (files, event) => form.drop(files, event.clientX, event.clientY),
+        h('div', { class: 'intro' },
+            h('p', { class: 'title', role: 'heading', 'aria-level': 1 }, 'Did the fix work?'),
+            h('p', {}, 'Give reports from before and from after one change, recorded with about as many players. One on each side only proves that a cost is nearly gone. Three or more on each side prove smaller changes.')),
+        form.view);
+}
 
 /** Shows what the address names. */
 function route(): void {
     stopJob();
-    place.replaceChildren();
+    fillPlace(null);
     try {
         const address = readAddress(location.hash);
         if (address.kind === 'compare') {
@@ -174,7 +209,7 @@ function route(): void {
                 compare(sides);
             }
         } else {
-            setPage('report', reportForm(address.kind === 'report' ? address.code : ''));
+            setReportPage(address.kind === 'report' ? address.code : '');
             if (address.kind === 'report') {
                 openReport({ code: address.code });
             } else {
@@ -182,7 +217,7 @@ function route(): void {
             }
         }
     } catch (error) {
-        setPage('report', reportForm(''));
+        setReportPage('');
         fail({ kind: error instanceof ReportError ? error.kind : 'unexpected', message: error instanceof Error ? error.message : String(error), position: null });
     }
 }
@@ -227,20 +262,28 @@ function start(): void {
         inside = Math.max(0, inside - (carriesFiles(event) ? 1 : 0));
         highlight(inside > 0);
     });
-    window.addEventListener('dragover', (event) => event.preventDefault());
+    // text that is dragged into a field is the business of the browser
+    window.addEventListener('dragover', (event) => {
+        if (carriesFiles(event)) {
+            event.preventDefault();
+        }
+    });
     window.addEventListener('drop', (event) => {
+        if (!carriesFiles(event)) {
+            return;
+        }
         event.preventDefault();
         inside = 0;
         highlight(false);
-        const file = event.dataTransfer?.files[0];
-        if (file) {
-            openFile(file);
+        const files = event.dataTransfer?.files;
+        if (files?.length) {
+            receive(files, event);
         }
     });
     route();
 }
 
 // without these the text that stands in the page says what to do
-if ('DecompressionStream' in window && 'timeout' in AbortSignal && 'canParse' in URL) {
+if ('DecompressionStream' in window && 'timeout' in AbortSignal) {
     start();
 }

@@ -11,8 +11,8 @@ import type { Verdict } from '../types.ts';
 import { heapLimit, heapSamples, keptAfterCollection, largerHeap } from './heap.ts';
 import type { MachineCause } from './types.ts';
 
-/** Mean ordinary pause that uses up a whole tick. */
-const LONG_PAUSE_MS = 50;
+/** Time a tick may take where the report does not say: a mean pause as long uses up a whole tick. */
+const USUAL_TICK_MS = 50;
 /** Judgement: a proxy has no tick that a stop could be longer than, and this is a delay players feel. */
 const LONG_PROXY_PAUSE_MS = 200;
 /** Part of all time spent paused. */
@@ -112,7 +112,7 @@ export function fullCollections({ model, environment, verdict, host, memoryShort
 /** The entry for all collectors whose ordinary stops cost too much, or null. One entry, because the way out is the same. */
 export function ordinaryPauses({ model, environment, verdict, host, memoryShort, proxy }: PauseContext): MachineCause | null {
     const pauses = environment.gc.filter((gc) => gc.kind === 'pause' && !isCostlyFullCollection(gc));
-    const long = pauses.filter((gc) => gc.generation !== 'old' && gc.total > 1 && latestPauseMs(gc) >= (proxy ? LONG_PROXY_PAUSE_MS : LONG_PAUSE_MS));
+    const long = pauses.filter((gc) => gc.generation !== 'old' && gc.total > 1 && latestPauseMs(gc) >= (proxy ? LONG_PROXY_PAUSE_MS : verdict.numbers.idealMs ?? USUAL_TICK_MS));
     const frequent = pauses.filter((gc) => !long.includes(gc) && shareOf(gc) >= PAUSED_SHARE);
     const paused = frequent.reduce((all, gc) => all + shareOf(gc), 0);
     const often = `Java spent ${percent(paused)} of the time since ${host} started stopped to clean memory`;

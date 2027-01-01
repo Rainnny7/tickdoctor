@@ -153,6 +153,8 @@ const DEAD_FLAGS: Record<string, DeadFlag> = {
     UseConcMarkSweepGC: { obsoleteIn: 14, expiredIn: 15, note: 'Java 14 removed this collector, and uses its default one instead.' },
     // https://openjdk.org/jeps/366
     UseParallelOldGC: { obsoleteIn: 15, expiredIn: 16, note: '-XX:+UseParallelGC alone does the same.' },
+    // https://github.com/openjdk/jdk/blob/jdk-26-ga/src/hotspot/share/runtime/arguments.cpp
+    ParallelRefProcEnabled: { obsoleteIn: 27, expiredIn: 28, note: 'G1 already switches this on by itself.' },
 };
 
 const MIB = 1024 ** 2;

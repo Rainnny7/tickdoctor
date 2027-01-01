@@ -76,7 +76,7 @@ async function answer(request: Request): Promise<Answer> {
     }
     if (request.kind === 'open') {
         opened = await open(request.source, null, true);
-        return { kind: 'opened', result: opened.result, task: wholeTask(opened.result) };
+        return { kind: 'opened', result: opened.result, task: wholeTask(opened), savedFile: opened.savedFile };
     }
     const results: Record<Position['side'], ReportResult[]> = { before: [], after: [] };
     // one after the other, since a large report takes a lot of memory while it is judged

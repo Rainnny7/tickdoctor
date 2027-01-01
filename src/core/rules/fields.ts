@@ -9,6 +9,15 @@ import { printable, RuleFileError, type Value } from './yaml.ts';
 const MAX_TEXT = 1_500;
 const MAX_LIST = 200;
 
+/** Without `URL.canParse`, which browsers learned only late in 2023. */
+function urlOf(text: string): URL | null {
+    try {
+        return new URL(text);
+    } catch {
+        return null;
+    }
+}
+
 /** One map of a file, with the place it came from. */
 export class Fields {
     readonly #values: Map<string, Value>;
@@ -91,7 +100,7 @@ export class Fields {
     /** A web address that may be shown to people. */
     link(field: string): string {
         const text = this.text(field, 400);
-        const url = URL.canParse(text) ? new URL(text) : null;
+        const url = urlOf(text);
         if (!url || url.protocol !== 'https:' || url.username || url.password || !/^https:\/\/[\x21-\x7e]+$/.test(text)) {
             this.fail(field, 'must be a link that starts with https://');
         }

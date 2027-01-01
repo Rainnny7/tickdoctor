@@ -75,6 +75,9 @@ function remaining({ kind, settings, developer }: CheckSubject): { part: number;
     return null;
 }
 
+/** A row of this percent, and of this many ms per tick, is too large to be lost for its size. */
+const NOT_SMALL = { percent: 5, msPerTick: 0.5 };
+
 /** Waits the Java sampler sees for what they are. */
 const CLEAR_WAITS: ReadonlySet<string> = new Set([...WAITS, 'other-wait']);
 
@@ -163,7 +166,8 @@ export function targetText({ now, clearlyBelowPercent, clearlyBelowMsPerTick, no
     const both = (share: number, ms: number | null): string => `${percent(share)}${ms === null ? '' : ` (${milliseconds(ms)} per ${tick})`}`;
     const out = [`The row "${title}" is at ${both(now.percent, now.msPerTick)} now.`];
     out.push(never ?? (clearlyBelowPercent === null
-        ? 'It is too small or too uneven for one new recording to prove a change. Compare several from before the fix with several from after it.'
+        ? `${now.percent >= NOT_SMALL.percent && (now.msPerTick ?? Infinity) >= NOT_SMALL.msPerTick
+            ? 'This recording is too short, or this cost differs too much between its minutes,' : 'It is too small or too uneven'} for one new recording to prove a change. Compare several from before the fix with several from after it.`
         : `With as many players, one new recording proves a fall only below ${both(clearlyBelowPercent, clearlyBelowMsPerTick)}. Anything above that can be chance. Several recordings from before and after the fix can prove a smaller one: see \`compare\`.`));
     if (method) {
         out.push(`${shortName(method.method)} alone ${method.waitsFor ? 'waits for' : 'is at'} ${both(method.now.percent, method.now.msPerTick)}. ${method.clearlyBelowPercent === null

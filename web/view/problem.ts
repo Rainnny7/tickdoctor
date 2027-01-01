@@ -14,7 +14,10 @@ import { ms, percent } from './format.ts';
 /** What a view needs to know about the report around it. */
 export interface Context {
     measure: 'time' | 'lock-wait' | 'allocation';
-    proxy: boolean;
+    /** What the report is from, as a word before "work". */
+    host: 'proxy' | 'game' | 'server';
+    /** What an agent has to know before trusting a task. Null for a report that was judged here. */
+    notice: string | null;
     pathsOf(problem: string): Promise<CallPaths | null>;
 }
 
@@ -114,9 +117,11 @@ function paths({ above, below, cut, insideLock }: CallPaths, onlyWaiting: boolea
 function developerPart({ id, developer, source }: Problem, { measure, pathsOf }: Context): Child {
     return fold('For developers: code and call paths', () => {
         const place = h('div', { class: 'paths' }, h('p', { class: 'quiet' }, 'Looking up the call paths…'));
-        void pathsOf(id).then((found) => {
-            place.replaceChildren(...(found ? [h('div', {}, paths(found, measure === 'lock-wait'))] : [h('p', { class: 'quiet' }, 'There are no call paths to show. A saved result does not hold any: open the spark report itself for them.')]));
-        });
+        const say = (...content: Child[]): void => place.replaceChildren(h('div', {}, ...content));
+        pathsOf(id).then(
+            (found) => say(found ? paths(found, measure === 'lock-wait') : h('p', { class: 'quiet' }, 'There are no call paths to show. A saved result does not hold any: open the spark report itself for them.')),
+            () => say(h('p', { class: 'quiet' }, 'The call paths could not be looked up, maybe because the browser ran out of memory. Open the report again to try once more.')),
+        );
         return [
             developer && [
                 developer.start && h('p', {}, 'Start reading at ', h('code', {}, developer.start.method), `, which has ${percent(developer.start.percentOfProblem)} of this cost`, developer.start.file !== null && [', in ', h('code', {}, `${developer.start.file}${developer.start.line !== null ? `:${developer.start.line}` : ''}`), developer.start.note !== null && ` (${developer.start.note})`], '.'),
@@ -161,8 +166,7 @@ const CERTAINTY = { high: 'Sure', medium: 'Fairly sure', low: 'Not sure' };
 /** A problem of the list. `rank` starts at 1. */
 export function problemView(problem: Problem, rank: number, group: ProblemGroup, context: Context, open: boolean): HTMLElement {
     const { cost, ownCost, owner, title, advice, explanation, places, confidence, limit, brief } = problem;
-    const host = context.proxy ? 'proxy' : 'server';
-    const own = ownCostText(cost, ownCost, host);
+    const own = ownCostText(cost, ownCost, context.host, group.slowTicksOverMs);
     const figures = costText(cost, group.slowTicksOverMs, context.measure);
     const bar = h('span', { class: 'bar', 'aria-hidden': 'true' }, h('span', { class: 'fill' }), own !== null && h('span', { class: 'own' }));
     // set as properties, since the policy of the page allows no style attributes
@@ -182,7 +186,7 @@ export function problemView(problem: Problem, rank: number, group: ProblemGroup,
             h('div', { class: 'lead' },
                 h('p', {}, prose(explanation)),
                 own !== null && h('p', {}, sentence(own)),
-                copyButton('Copy for an AI agent', () => brief)),
+                copyButton('Copy for an AI agent', () => (context.notice !== null ? `${context.notice}\n\n${brief}` : brief))),
             changes(problem),
             places && part('Where to look', h('p', {}, prose(places.text)), list(places.places.map((place) => placeText(place, place.typeCount))), places.status === 'found' && h('p', { class: 'quiet' }, ONE_MOMENT)),
             evidencePart(problem),

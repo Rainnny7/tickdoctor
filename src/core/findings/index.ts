@@ -32,7 +32,7 @@ import { estimateCapacity } from './slowdown/capacity.ts';
 import { findSlowdown } from './slowdown/index.ts';
 import { findSuspect } from './spikes.ts';
 import type { Answerable, FindingsResult, Measure, PlayerCapacity, Problem, ProblemGroup, Slowdown, Suspect, Verdict } from './types.ts';
-import { judge } from './verdict.ts';
+import { judge, MUCH_BETWEEN } from './verdict.ts';
 
 export type * from './types.ts';
 export { renderProblems } from './render.ts';
@@ -50,8 +50,6 @@ const HEAVY_THREADS = 0.5;
 const HEAVY_SHARE = 0.15;
 /** Busy time per tick this many times the measured tick time is more than rounding or a quieter minute. */
 const MISMATCH = 1.5;
-/** Part of the busy time between ticks that explains such a mismatch. */
-const MUCH_BETWEEN = 0.25;
 
 export interface FindingsInput {
     model: Model;
@@ -280,7 +278,9 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
     const built = groups.filter((group) => group.role !== 'jvm').map((group) => ({ group, forest: forestOf(group) }));
     const forestFor = (role: ThreadRole): Forest | null => built.find(({ group }) => group.role === role)?.forest ?? null;
     const load = proxy && measure === 'time' ? measureProxy(forestFor('network'), forestFor('plugin'), table) : null;
-    const verdict = judge(model, environment, severalTickThreads, load);
+    const ticking = measure === 'time' && durationMs ? forestFor('tick') : null;
+    const between = ticking && ticking.total > 0 ? { ofWork: ticking.betweenTotal / ticking.total, ofTime: ticking.betweenTotal / durationMs! } : null;
+    const verdict = judge(model, environment, severalTickThreads, load, between);
     // in a lock report the tick may not wait at all, and a proxy has no tick
     const busiest = [...built].sort((a, b) => b.forest.total - a.forest.total)[0] ?? null;
     const blamed = built.find(({ group }) => group.role === blamedThreads(verdict));
@@ -297,7 +297,7 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
         gameRules: metadata.platform_statistics?.world?.game_rules ?? [],
     } : null;
     const crowds = findCrowds(metadata.platform_statistics?.world);
-    const players = metadata.platform_statistics?.player_count || null;
+    const players = Math.round(averagePlayers(model) ?? 0) || null;
     const seconds = durationMs ? durationMs / 1000 : null;
     const platform = metadata.platform_metadata;
     // the ticks of a game client say nothing about how smoothly it draws
@@ -389,6 +389,7 @@ export async function findProblems(input: FindingsInput): Promise<FindingsResult
             id: group.render ? 'render' : group.role,
             role: group.role,
             label: group.label,
+            host: client ? 'game' : proxy ? 'proxy' : 'server',
             title: groupTitle(measure, group, verdict, (isTick || proxy) && group === main?.group),
             threadCount: group.threadCount,
             total: forest.total,

@@ -35,10 +35,12 @@ interface Setup {
     machine?: [used: number, total: number, swapped: number];
     args?: string;
     maxMs?: number;
+    /** Time a tick may take. */
+    idealMs?: number;
 }
 
 function causesOf(setup: Setup): MachineCause[] {
-    const { gc = {}, recentGc = {}, pools = {}, heap = 10, series, rate, uptimeHours = 5, machine, args = '', maxMs = 300 } = setup;
+    const { gc = {}, recentGc = {}, pools = {}, heap = 10, series, rate, uptimeHours = 5, machine, args = '', maxMs = 300, idealMs = 50 } = setup;
     const model = madeUp({ stacks: [[ZOMBIE, 60_000]], gc, recentGc, maxMs });
     const { metadata } = model;
     const system = metadata.system_statistics!;
@@ -62,7 +64,7 @@ function causesOf(setup: Setup): MachineCause[] {
         ...(series ? { memory_usage_heap: seriesOf(series.map((used) => ({ used: used * GIB }))) } : {}),
         ...(rate ? { memory_allocation: seriesOf([rate * MIB, rate * MIB, rate * MIB]) } : {}),
     };
-    const verdict = { level: 'spikes', numbers: { idealMs: 50, maxMs } } as Verdict;
+    const verdict = { level: 'spikes', numbers: { idealMs, maxMs } } as Verdict;
     return findMachineCauses(model, modelEnvironment(model), verdict);
 }
 
@@ -242,4 +244,10 @@ test('a machine short of memory is told what its heap has to do with it', () => 
     const [cause] = causesOf({ heap: 4, machine: [3.8, 4, 2], pools: { 'G1 Old Gen': [2, 1, 4] }, gc: { 'G1 Young Generation': { total: 1000, avg_time: 10, avg_frequency: 17_990 } } });
     assert.equal(cause!.id, 'memory-short');
     assert.match(cause!.detail, /may use 4\.0 GB for its heap, and more besides\. The whole machine has 4\.0 GB.*Only 1\.0 GB of the 4\.0 GB heap/);
+});
+
+test('a stop is long when it uses up a tick of this server', () => {
+    const gc = { 'G1 Young Generation': { total: 1000, avg_time: 70, avg_frequency: 30_000 } };
+    assert.deepEqual(ids(causesOf({ gc })), ['long-pauses']);
+    assert.deepEqual(causesOf({ gc, idealMs: 100 }), [], 'ten ticks a second leave room for it');
 });

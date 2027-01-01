@@ -91,6 +91,12 @@ function averagesOf({ was, is }: Subject, context: Context): Pick<Judged, 'perce
 const smallestOf = ({ before, after, scale }: Context): number =>
     scale.smallest ?? 0.01 * Math.max(...[before, after].map((side) => mean(side.results.map((result, i) => scale.of(result, side.groups[i]!)))));
 
+/** Why nothing is claimed about the cost of something only one side has. It may be the one server before and after, or two. */
+export const ONE_SIDE_ONLY = {
+    removed: 'It is not installed in the reports from after, so it costs nothing there. That is no sign that a problem was fixed, and what it did may cost time elsewhere.',
+    added: 'It is not installed in the reports from before, so it could cost nothing there. That is no sign that something got worse.',
+};
+
 /** The answer where nothing has to be tested. Null for a cost that has to be. */
 function knownWithoutTest({ was, is, installed, trusted }: Subject, larger: number, context: Context): Judgement | null {
     if (!was || !is) {
@@ -100,10 +106,10 @@ function knownWithoutTest({ was, is, installed, trusted }: Subject, larger: numb
         return cannotTell('small', 'It is too small on both sides to matter.');
     }
     if (installed === 'removed' && is.every(({ named }) => !named)) {
-        return { status: 'fixed', reason: null, text: 'Its plugin or mod is no longer installed, so its cost is gone whatever the load. What it did may now cost time elsewhere.' };
+        return cannotTell('not-found', ONE_SIDE_ONLY.removed);
     }
     if (installed === 'added' && was.every(({ named }) => !named)) {
-        return { status: 'new', reason: null, text: 'Its plugin or mod was not installed before, so this cost is new whatever the load.' };
+        return cannotTell('not-found', ONE_SIDE_ONLY.added);
     }
     if (!trusted) {
         return cannotTell('sampler', "spark's Java sampler puts time on the wrong methods of a thread, so a change of this number can come from the recording alone.");

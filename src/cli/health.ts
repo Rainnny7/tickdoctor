@@ -8,6 +8,7 @@ import { renderProblems } from '../core/findings/index.ts';
 import { ONE_MOMENT, placeText, typesText } from '../core/findings/places/index.ts';
 import type { HealthReport } from '../core/health/index.ts';
 import type { PluginUpdate } from '../core/plugins/updates.ts';
+import { playersText } from '../core/result/players.ts';
 import { runtime } from './report.ts';
 import { item, renderState } from './state.ts';
 import { bold, bytes, dim, wrap } from './style.ts';
@@ -40,7 +41,7 @@ export function renderHealth(report: HealthReport, updates: PluginUpdate[] | und
         ...entities(report),
         ...renderState(state, updates),
         '', dim('─'.repeat(96)),
-        ...runtime(environment),
+        ...runtime(environment, environment && environment.players !== null ? playersText(environment.players, false) : null),
         ...(disk ? [`  ${dim('disk'.padEnd(8))} ${bytes(disk.used)} of ${bytes(disk.total)} used`] : []),
     ].join('\n');
 }

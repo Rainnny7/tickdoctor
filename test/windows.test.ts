@@ -143,3 +143,25 @@ test('a window starts when spark recorded it, not where its id falls', () => {
     assert.equal(all[0]!.start.getTime(), 95_000);
     assert.equal(all[1]!.start.getTime(), 120_000, 'without a recorded time the id is all there is');
 });
+
+test('a share is time over time, so a quiet minute counts for what it held', () => {
+    const model = modelOf({
+        time_windows: [1, 2],
+        threads: [{
+            name: 'Server thread',
+            times: [10, 990],
+            children_refs: [0, 1],
+            children: [
+                { class_name: 'com.example.Slow', method_name: 'work', times: [10, 0] },
+                { class_name: 'com.example.Other', method_name: 'work', times: [0, 990] },
+            ],
+        }],
+    });
+    const rows = hottest(model.frames.values(), windowInfos(model, splitTime(model)));
+    assert.equal(rows.find((row) => row.className === 'com.example.Slow')!.share, 0.01);
+});
+
+test('time on a thread that does not tick has no time per tick', () => {
+    assert.equal(ticked({ engine: 'ASYNC', ticks: 1200, threads: ['Netty Server IO #1'] }).whole, null);
+    assert.equal(ticked({ engine: 'ASYNC', ticks: 1200, threads: ['Server thread', 'Netty Server IO #1'] }).whole, null);
+});

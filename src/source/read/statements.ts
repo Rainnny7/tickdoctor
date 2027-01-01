@@ -54,8 +54,8 @@ export function statementsOf(tokens: Tokens): Groups {
         if (sign === ';') {
             return true;
         }
-        const lineBreak = tokens.text.indexOf('\n', tokens.end[last]);
-        const isNewLine = lineBreak >= 0 && lineBreak < tokens.start[at]!;
+        // the numbers first: looking for a line break on a very long line would go over the rest of it for every token
+        const isNewLine = tokens.line[at]! > tokens.line[last]! && tokens.text.lastIndexOf('\n', tokens.start[at]) >= tokens.end[last]!;
         if (sign === '}' && (tokens.sign(at) === '' || '@<{'.includes(tokens.sign(at)) || (tokens.sign(at) === '(' && isNewLine))) {
             return true;
         }

@@ -161,10 +161,12 @@ test('a small wait that fits the slow minutes is a suspect, not proven', async (
     const result = await suspectOf(slow.map(() => 250));
     const wait = result.main!.problems.find(({ kind }) => kind === 'chunk')!;
     assert.equal(result.suspect!.problem, wait.id);
-    assert.match(result.suspect!.text, /in 10 of the 10 minutes.*a suspect, not a proven cause/);
+    assert.match(result.suspect!.text, /In 10 of the 10 minutes.*does not show whether they came at once.*a suspect, not a proven cause/);
     assert.match(renderProblems(result), /Look at this first/);
     // the same amount in one minute cannot explain the other nine
     assert.equal((await suspectOf(slow.map((_ms, minute) => (minute === 0 ? 2500 : 0)))).suspect, null);
+    // 5 seconds a minute beside ticks of 200 ms is a little in very many ticks
+    assert.equal((await suspectOf(slow.map(() => 5000))).suspect, null);
 });
 
 test('what a server fork added is one row, named as its feature', async () => {

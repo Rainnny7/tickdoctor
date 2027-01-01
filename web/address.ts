@@ -28,7 +28,8 @@ export function codeIn(pasted: string): string {
 
 /** Reads the address. Throws when it names no report. */
 export function readAddress(hash: string): Address {
-    const text = hash.replace(/^#/, '');
+    // some chats and forums write a comma in a link as %2C
+    const text = hash.replace(/^#/, '').replace(/%2c/gi, ',');
     if (!text) {
         return { kind: 'start' };
     }

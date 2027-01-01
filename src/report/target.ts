@@ -20,6 +20,15 @@ export const CONTENT_TYPES: Record<string, SparkType> = {
 /** Where a report is. */
 export type Target = { kind: 'url'; url: string; code: string } | { kind: 'file'; path: string; code: string };
 
+/** Without `URL.canParse`, which browsers learned only late in 2023. */
+function urlOf(text: string): URL | null {
+    try {
+        return new URL(text);
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Works out what the user named. With `sparkOnly`, for callers that pass on what
  * others wrote, links lead to spark's server alone.
@@ -29,7 +38,7 @@ export function parseTarget(target: string, { sparkOnly = false } = {}): Target 
         return { kind: 'url', url: `${BYTEBIN}/${target}`, code: target };
     }
     if (/^[a-z][a-z\d+.-]+:\/\//i.test(target)) {
-        const url = URL.canParse(target) ? new URL(target) : null;
+        const url = urlOf(target);
         const code = url?.pathname.replace(/^\/+|\/+$/g, '') ?? '';
         if (url && /^https?:$/.test(url.protocol)) {
             if (SPARK_HOSTS.includes(url.host) && CODE.test(code)) {

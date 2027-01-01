@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changesBetween, type Change } from '../src/core/compare/changes.ts';
+import { changesBetween, TARGET_TICK_RATE, type Change } from '../src/core/compare/changes.ts';
 import { made } from './support/results.ts';
 
 const brief = (changes: Change[]) => changes.map(({ what, kind, name, before, after }) => [what, kind, name, before, after]);
@@ -53,4 +53,15 @@ test('what a report does not hold is unknown, not removed', () => {
     const full = made({ java: '21', cpu: ['Old', 8], maxHeap: 100, flags: ['-Xmx4G'], plugins: [['A', '1']], settings: [['x', null, 1]] });
     assert.deepEqual(changesBetween(full, made({ kind: 'heap' })), []);
     assert.deepEqual(changesBetween(full, made()), []);
+});
+
+test('another target tick rate is a change of the setup', () => {
+    const at = (targetTps: number | null): ReturnType<typeof made> => {
+        const result = made({ problems: [] });
+        result.findings!.verdict.numbers.targetTps = targetTps;
+        return result;
+    };
+    assert.deepEqual(brief(changesBetween(at(20), at(10))), [['setting', 'changed', TARGET_TICK_RATE, 20, 10]]);
+    assert.deepEqual(changesBetween(at(20), at(20)), []);
+    assert.deepEqual(changesBetween(at(null), at(20)), [], 'an older result does not say');
 });

@@ -130,6 +130,8 @@ async function checkOne(get: GetJson, plugin: Installed, target: UpdateTarget, b
     const proxy = target.platform === 'velocity' || target.platform === 'bungeecord';
     const minecraft = /^\d+(?:\.\d+){1,2}/.exec(target.minecraft ?? '')?.[0] ?? null;
     const matches: Match[] = [];
+    /** Projects of the name that publish nothing this server software can load. */
+    const empty: Match[] = [];
     const several: Project[] = [];
     const failures: string[] = [];
 
@@ -139,9 +141,7 @@ async function checkOne(get: GetJson, plugin: Installed, target: UpdateTarget, b
             const projects = known && known.downloads >= WELL_KNOWN ? [known] : await searchProjects(get, site, plugin.name, target.platform);
             if (projects.length === 1) {
                 const versions = await publishedVersions(get, projects[0]!, target.platform);
-                if (versions.length) {
-                    matches.push(judge(projects[0]!, versions, plugin.current, proxy ? null : minecraft, proxy));
-                }
+                (versions.length ? matches : empty).push(judge(projects[0]!, versions, plugin.current, proxy ? null : minecraft, proxy));
             } else {
                 several.push(...projects);
             }
@@ -153,18 +153,23 @@ async function checkOne(get: GetJson, plugin: Installed, target: UpdateTarget, b
         }
     }
 
-    if (matches.length) {
-        const match = matches.reduce(better);
+    // a site that failed may know of a newer version than the one that answered
+    const missed = failures.length ? ` Not every site was checked: ${failures[0]}.` : '';
+
+    // an empty project is the answer only when neither site has more to say
+    const found = matches.length || several.length ? matches : empty;
+    if (found.length) {
+        const match = found.reduce(better);
         // the other site having several of this name leaves doubt about this one too
         const certainty: Certainty = several.length ? 'unsure' : match.certainty;
         const server = proxy ? 'this proxy' : `Minecraft ${minecraft}`;
         const text = !proxy && minecraft === null
             ? `${plugin.name}: found on ${match.project.site}, but the report does not say the Minecraft version, so no version is offered.`
             : describe(plugin, { ...match, certainty }, server);
-        return { ...none, status: match.status, certainty, newest: match.newest, projects: [match.project.url], text };
+        return { ...none, status: match.status, certainty, newest: match.newest, projects: [match.project.url], text: `${text}${missed}` };
     }
     if (several.length) {
-        return { ...none, status: 'several projects', projects: several.slice(0, 5).map((project) => project.url), text: `${plugin.name}: several projects have this name, so none is picked.` };
+        return { ...none, status: 'several projects', projects: several.slice(0, 5).map((project) => project.url), text: `${plugin.name}: several projects have this name, so none is picked.${missed}` };
     }
     if (failures.length) {
         return { ...none, status: 'not checked', text: `${plugin.name}: not checked, ${failures[0]}.` };

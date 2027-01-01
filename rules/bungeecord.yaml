@@ -16,7 +16,7 @@ rules:
     tags: [bungeecord]
     when:
       frame:
-        class: [net.md_5.bungee.netty.LengthPrependerAndCompressor, net.md_5.bungee.compress.PacketDecompressor]
+        class: net.md_5.bungee.netty.LengthPrependerAndCompressor
     why: The proxy compresses every packet above a certain size. For small ones that costs time and saves little data.
     fix:
       owner: Look at how much data the servers behind the proxy send, such as chunks at a high view distance.
@@ -31,3 +31,4 @@ rules:
         - [net.md_5.bungee.jni.zlib.NativeZlib#process, net.md_5.bungee.netty.LengthPrependerAndCompressor#encode, io.netty.handler.codec.MessageToMessageEncoder#write]
       miss:
         - [net.md_5.bungee.netty.cipher.CipherEncoder#encode, io.netty.handler.codec.MessageToMessageEncoder#write]
+        - [net.md_5.bungee.jni.zlib.NativeZlib#process, net.md_5.bungee.compress.PacketDecompressor#decode, io.netty.handler.codec.MessageToMessageDecoder#channelRead]

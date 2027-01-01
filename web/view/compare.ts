@@ -5,14 +5,14 @@
  */
 import { MAX_REPORTS } from '../../src/core/compare/comparable.ts';
 import { answerParts, changeText } from '../../src/core/compare/text.ts';
-import type { ComparedReport, Comparison, ServerChange } from '../../src/core/result/types.ts';
+import type { ComparedReport, Comparison } from '../../src/core/result/types.ts';
 import { codeIn } from '../address.ts';
 import type { Source } from '../worker/messages.ts';
-import { command, copyButton } from './copy.ts';
+import { announce, command, copyButton } from './copy.ts';
 import { fold, h, list, prose, section, table, type Child } from './dom.ts';
 import { count, duration, moment, ms, plural } from './format.ts';
 import { headline } from './headline.ts';
-import type { Severity } from './icons.ts';
+import { outcome } from './outcome.ts';
 
 export interface Sides {
     before: Source[];
@@ -21,17 +21,6 @@ export interface Sides {
 
 const mark = (text: string): string => `\`${text}\``;
 const CHANGES_SHOWN = 20;
-
-/** The answer in a few words. Methods count too: a plugin can be open as a whole while one of its methods is fixed. */
-function outcome({ server, problems }: Comparison): { severity: Severity; word: string } {
-    const statuses = [server!.status, ...problems.flatMap(({ status, methods }) => [status, ...methods.map((method) => method.status)])] as Array<ServerChange['status'] | 'fixed' | 'new'>;
-    const better = statuses.some((status) => status === 'better' || status === 'fixed');
-    const worse = statuses.some((status) => status === 'worse' || status === 'new');
-    return better && worse ? { severity: 'warning', word: 'Better and worse' }
-        : better ? { severity: 'good', word: 'It got better' }
-            : worse ? { severity: 'bad', word: 'It got worse' }
-                : { severity: 'unknown', word: 'No change is proven' };
-}
 
 function reportsTable({ before, after }: Comparison): Child {
     const row = (side: string) => (report: ComparedReport, i: number): Child[] => [
@@ -53,11 +42,11 @@ export function comparisonView(comparison: Comparison, link: string | null): HTM
     if (refused.length || !server) {
         return h('article', {}, h('div', { class: 'verdict' }, headline('unknown', 'These reports cannot be compared', 'Comparing them would only mislead:'), list(refused)));
     }
-    const { severity, word } = outcome(comparison);
+    const { severity, word, text } = outcome(comparison, server);
     const told = changes.slice(0, CHANGES_SHOWN).map((change) => changeText(change, mark));
     return h('article', {},
         h('div', { class: 'about' }, h('p', {}, `${plural(before.length, 'report')} from before against ${after.length} from after`), share),
-        h('div', { class: 'verdict' }, headline(severity, word, server.text)),
+        h('div', { class: 'verdict' }, headline(severity, word, text)),
         answerParts(comparison, mark).map(({ heading, lines }) => section(heading === 'Result' ? 'In short' : heading,
             h('ul', { class: 'answers' }, lines.map(({ text, under }) => h('li', {}, prose(text), list(under)))))),
         section('Record next', next && [h('p', {}, prose(next.why)), next.command !== null && command(next.command)]),
@@ -68,8 +57,15 @@ export function comparisonView(comparison: Comparison, link: string | null): HTM
         section('What this comparison cannot prove', list(limits)));
 }
 
+interface Side {
+    title: string;
+    view: HTMLElement;
+    read(): Source[];
+    add(files: Iterable<File>): void;
+}
+
 /** One side of the form: links in a field, and files beside it. */
-function sideOf(title: string, codes: string[], files: File[]): { view: HTMLElement; read: () => Source[] } {
+function sideOf(title: string, codes: string[], files: File[]): Side {
     const id = `side-${title.toLowerCase()}`;
     const field = h('textarea', { id, rows: 4, spellcheck: 'false', autocomplete: 'off', placeholder: 'https://spark.lucko.me/…' });
     field.value = codes.join('\n');
@@ -82,21 +78,32 @@ function sideOf(title: string, codes: string[], files: File[]): { view: HTMLElem
         },
     }, 'Remove'))));
     const picker = h('input', { type: 'file', multiple: true, class: 'hidden', tabindex: -1, 'aria-hidden': 'true' });
-    picker.addEventListener('change', () => {
-        files.push(...picker.files ?? []);
-        picker.value = '';
+    const add = (added: Iterable<File>): void => {
+        files.push(...added);
         show();
+    };
+    picker.addEventListener('change', () => {
+        add(picker.files ?? []);
+        picker.value = '';
     });
     show();
     return {
+        title,
+        add,
         view: h('div', { class: 'side' }, h('label', { for: id }, title), h('p', { class: 'quiet' }, 'One spark link or code on each line'), field, names, picker,
             h('button', { type: 'button', click: () => picker.click() }, 'Add files')),
         read: () => [...field.value.split(/[\s,]+/).filter(Boolean).map((text) => ({ code: codeIn(text) })), ...files.map((file) => ({ file }))],
     };
 }
 
+export interface CompareForm {
+    view: HTMLElement;
+    /** Adds files that were dropped at a point of the window to the side nearest to it. */
+    drop(files: Iterable<File>, x: number, y: number): void;
+}
+
 /** The form. `start` gets both sides once they are complete. */
-export function compareForm({ before, after }: Sides, start: (sides: Sides) => void): HTMLElement {
+export function compareForm({ before, after }: Sides, start: (sides: Sides) => void): CompareForm {
     const codes = (sources: Source[]): string[] => sources.flatMap((source) => ('code' in source ? [source.code] : []));
     const files = (sources: Source[]): File[] => sources.flatMap((source) => ('file' in source ? [source.file] : []));
     const sides = [sideOf('Before', codes(before), files(before)), sideOf('After', codes(after), files(after))] as const;
@@ -120,5 +127,17 @@ export function compareForm({ before, after }: Sides, start: (sides: Sides) => v
             problem.textContent = 'One of the lines is not a spark link or code. They look like https://spark.lucko.me/YOUR_CODE.';
         }
     });
-    return form;
+    return {
+        view: form,
+        drop: (dropped, x, y) => {
+            const distance = ({ view }: Side): number => {
+                const { left, right, top, bottom } = view.getBoundingClientRect();
+                return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
+            };
+            const side = distance(sides[0]) <= distance(sides[1]) ? sides[0] : sides[1];
+            const added = [...dropped];
+            side.add(added);
+            announce(`${plural(added.length, 'file')} added to ${side.title}`);
+        },
+    };
 }

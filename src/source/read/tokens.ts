@@ -64,6 +64,8 @@ export class Tokens {
      */
     pair = new Int32Array(1024);
     private readonly open: number[] = [];
+    /** The same brackets by their kind, as places in `open`, so that a closer finds its partner without looking at the others. */
+    private readonly openOfKind: Record<number, number[]> = { 40: [], 91: [], [OPEN_BRACE]: [] };
 
     constructor(text: string, language: Language) {
         this.text = text;
@@ -93,6 +95,10 @@ export class Tokens {
 
     /** The token after a bracket and all it holds, or the next token when it is not a bracket. Never beyond `limit`. */
     after(at: number, limit: number): number {
+        // the arrays hold 0 past the last token, which would send a reader back to the start of the file
+        if (at >= this.count) {
+            return limit;
+        }
         return Math.min(limit, this.pair[at]! >= 0 ? this.pair[at]! + (this.kind[at] === TEXT ? 0 : 1) : at + 1);
     }
 
@@ -148,20 +154,18 @@ export class Tokens {
     /** Brackets still open above `depth` end at this token. */
     private closeDownTo(depth: number, at: number): void {
         while (this.open.length > depth) {
-            this.pair[this.open.pop()!] = at;
+            const bracket = this.open.pop()!;
+            this.openOfKind[this.text.charCodeAt(this.start[bracket]!)]!.pop();
+            this.pair[bracket] = at;
         }
     }
 
-    /** Closes the nearest open bracket of the same kind. Returns false when there is none above `base`. */
-    private close(at: number, closer: number, base: number): boolean {
-        const opener = openerOf(closer);
-        for (let i = this.open.length - 1; i >= base; i--) {
-            if (this.text.charCodeAt(this.start[this.open[i]!]!) === opener) {
-                this.closeDownTo(i, at);
-                return true;
-            }
+    /** Closes the nearest open bracket of the same kind, when there is one above `base`. */
+    private close(at: number, closer: number, base: number): void {
+        const place = this.openOfKind[openerOf(closer)]!.at(-1);
+        if (place !== undefined && place >= base) {
+            this.closeDownTo(place, at);
         }
-        return false;
     }
 
     /** Reads code from a position. Code inside a string ends at the brace that closes it, and its position is returned. */
@@ -210,12 +214,12 @@ export class Tokens {
                 this.pair[this.count - 1] = this.count;
                 i = end + 1;
             } else {
-                if (nesting > 0 && code === CLOSE_BRACE && !this.open.slice(base).some((at) => text.charCodeAt(this.start[at]!) === OPEN_BRACE)) {
+                if (nesting > 0 && code === CLOSE_BRACE && (this.openOfKind[OPEN_BRACE]!.at(-1) ?? -1) < base) {
                     break;
                 }
                 const at = this.add(SIGN, i, i + 1);
                 if (code === 40 || code === 91 || code === OPEN_BRACE) {
-                    this.open.push(at);
+                    this.openOfKind[code]!.push(this.open.push(at) - 1);
                 } else if (code === 41 || code === 93 || code === CLOSE_BRACE) {
                     this.close(at, code, base);
                 }

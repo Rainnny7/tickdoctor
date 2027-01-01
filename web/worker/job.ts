@@ -8,6 +8,9 @@ import type { CallPaths } from '../../src/core/result/types.ts';
 import { WORKER_CODE } from './code.ts';
 import type { Answer, Failure, Request } from './messages.ts';
 
+/** Looking them up takes seconds at most. Some browsers end a worker that ran out of memory without a word. */
+const PATHS_TIMEOUT_MS = 60_000;
+
 type Finished = Extract<Answer, { kind: 'opened' | 'compared' }>;
 
 export interface JobEvents {
@@ -17,7 +20,7 @@ export interface JobEvents {
 }
 
 export interface Job {
-    /** The call paths of a problem. Null when there are none to show. */
+    /** The call paths of a problem. Null when there are none to show. Fails when the worker is gone or does not answer. */
     pathsOf(problem: string): Promise<CallPaths | null>;
     stop(): void;
 }
@@ -28,19 +31,26 @@ let workerUrl: string | undefined;
 export function startJob(request: Extract<Request, { kind: 'open' | 'compare' }>, events: JobEvents): Job {
     workerUrl ??= URL.createObjectURL(new Blob([WORKER_CODE], { type: 'text/javascript' }));
     const worker = new Worker(workerUrl);
-    const waiting = new Map<string, Array<(paths: CallPaths | null) => void>>();
+    const waiting = new Map<string, Array<{ resolve: (paths: CallPaths | null) => void; reject: (reason: Error) => void }>>();
     const giveUp = (): void => {
-        for (const resolve of [...waiting.values()].flat()) {
-            resolve(null);
+        for (const { reject } of [...waiting.values()].flat()) {
+            reject(new Error('the call paths could not be looked up'));
         }
         waiting.clear();
     };
     let finished = false;
-    const fail = (failure: Failure): void => {
+    let gone = false;
+    const end = (): void => {
+        gone = true;
+        worker.terminate();
         giveUp();
+    };
+    const fail = (failure: Failure): void => {
         // the report stays on screen when only its call paths could not be found
-        if (!finished) {
-            worker.terminate();
+        if (finished) {
+            giveUp();
+        } else {
+            end();
             events.onFailed(failure);
         }
     };
@@ -50,7 +60,7 @@ export function startJob(request: Extract<Request, { kind: 'open' | 'compare' }>
         } else if (data.kind === 'failed') {
             fail(data.failure);
         } else if (data.kind === 'paths') {
-            waiting.get(data.problem)?.forEach((resolve) => resolve(data.paths));
+            waiting.get(data.problem)?.forEach(({ resolve }) => resolve(data.paths));
             waiting.delete(data.problem);
         } else {
             finished = true;
@@ -60,17 +70,24 @@ export function startJob(request: Extract<Request, { kind: 'open' | 'compare' }>
     // for example when the browser has no memory left
     worker.addEventListener('error', (event) => {
         event.preventDefault();
+        end();
         fail({ kind: 'unexpected', message: event.message || 'the browser stopped the work, maybe because the memory was full', position: null });
     });
     worker.postMessage(request);
     return {
-        pathsOf: (problem) => new Promise((resolve) => {
-            waiting.set(problem, [...(waiting.get(problem) ?? []), resolve]);
+        pathsOf: (problem) => new Promise((resolve, reject) => {
+            waiting.set(problem, [...(waiting.get(problem) ?? []), { resolve, reject }]);
+            if (gone) {
+                giveUp();
+                return;
+            }
             worker.postMessage({ kind: 'paths', problem } satisfies Request);
+            setTimeout(() => {
+                if (waiting.has(problem)) {
+                    end();
+                }
+            }, PATHS_TIMEOUT_MS);
         }),
-        stop: () => {
-            worker.terminate();
-            giveUp();
-        },
+        stop: end,
     };
 }

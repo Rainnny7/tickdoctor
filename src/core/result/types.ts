@@ -1053,6 +1053,8 @@ export interface LockWork {
 export interface Diagnosis {
     format: 'tickdoctor';
     version: 1;
+    /** What to know before trusting this answer. Set for a result that someone saved as a file. */
+    notice: string | null;
     report: DiagnosisReport;
     verdict: Verdict | null;
     suspect: Suspect | null;
@@ -1077,9 +1079,11 @@ export interface Diagnosis {
 
 export interface DiagnosisReport {
     kind: 'time' | 'lock-wait' | 'allocation' | 'heap' | 'health' | 'unknown';
+    /** Only ticks longer than this were recorded. Null when all were. */
+    slowTicksOverMs: number | null;
     durationMs: number | null;
     platform: Platform | null;
-    /** When the report was made. */
+    /** The same count as `players` of `ReportInfo`. */
     playerCount: number | null;
     ping: Ping | null;
 }
@@ -1108,6 +1112,8 @@ export interface DiagnosisProblem {
 export interface Explanation {
     format: 'tickdoctor';
     version: 1;
+    /** As in `Diagnosis`. */
+    notice: string | null;
     group: Prose;
     problem: Problem;
 }

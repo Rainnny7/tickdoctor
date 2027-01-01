@@ -20,6 +20,7 @@ import { callPaths, heapResult, problemIds, profileResult, safeReport, type Call
 import { selectRules, targetOf } from '../src/core/rules/index.ts';
 import { modelEnvironment } from '../src/core/runtime/environment.ts';
 import { buildModel } from '../src/core/tree/tree.ts';
+import { diagnosisOf, diagnosisText } from '../src/report/diagnosis.ts';
 import { PACKS, readOverlapGroups, readSettings, resolveRules } from '../src/rules/builtin.ts';
 import { sourceLookup } from '../src/source/source.ts';
 import { madeUpReport, PARK, SHOP, TICK, ZOMBIE, type MadeUp, type Stack } from './support/madeup.ts';
@@ -215,4 +216,22 @@ test('call paths add up, leave library code out and say what was cut', async () 
     assert.equal(paths.cut.belowPercent, 20);
     assert.equal(paths.above[0]!.method, 'CraftScheduler#mainThreadHeartbeat');
     assert.equal(await pathsOf('tick/plugin:Nope'), null);
+});
+
+test('the -1 players of a game client are not known, in the result and in the text for an agent', async () => {
+    const report = madeUpReport({ type: 'CLIENT', platform: 'Fabric', players: -1, minutes: 2, stacks: [[ZOMBIE, 20_000]] });
+    for (const window of Object.values(report.time_window_statistics!)) {
+        Object.assign(window, { players: -1 });
+    }
+    const { result } = await open(report);
+    assert.deepEqual([result.report.players, result.runtime!.playerCount, result.details!.minutes.map(({ players }) => players)], [null, null, [null, null]]);
+    assert.doesNotMatch(diagnosisText(diagnosisOf(result)), /\d players?\b/);
+});
+
+test('the text for an agent gives the average of the players, like the page', async () => {
+    const report = madeUpReport({ players: 21, minutes: 2, stacks: [[SHOP, 20_000]] });
+    Object.values(report.time_window_statistics!).forEach((window, i) => Object.assign(window, { players: 10 + i * 8 }));
+    const { result } = await open(report);
+    assert.equal(result.report.players, 14);
+    assert.match(diagnosisText(diagnosisOf(result)).split('\n')[1]!, /, 14 players on average/);
 });

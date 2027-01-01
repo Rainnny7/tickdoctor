@@ -9,6 +9,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SourceLookup } from '../src/core/format/source.ts';
+import { readSource } from '../src/source/read/read.ts';
+import { Tokens } from '../src/source/read/tokens.ts';
 import { buildIndex, sourceLookup } from '../src/source/source.ts';
 import { sourceFrameAt } from '../src/core/tree/calltree.ts';
 import { treesOf, type RawNode } from './support/raw.ts';
@@ -253,4 +255,66 @@ test('the descriptor in a report gets as far as the lookup', () => {
     const [tree] = treesOf([{ name: 'Server thread', times: [2], children, children_refs: [0, 1] }]);
     const frames = [0, 1].map((node) => sourceFrameAt(tree!, node));
     assert.deepEqual(frames.map(({ descriptor, line }) => [descriptor, line]), [['([[I)I', 0], ['', 7]]);
+});
+
+const QUALIFIED = `package shop;
+
+public class Stall {
+    class Till {}
+
+    static void open(Stall stall) {
+        Object till = stall.new Till() {
+            public String toString() {
+                return "till"; // @till
+            }
+        };
+        Runnable bell = new Runnable() {
+            public void run() {
+                System.out.println(); // @bell
+            }
+        };
+    }
+}
+`;
+
+test('an anonymous class made with outer.new is counted', async () => {
+    const line = (mark: string): number => markOf(QUALIFIED, mark);
+    await check('shop/Stall.java', QUALIFIED, [
+        [`shop.Stall$1#toString:${line('till')}`, 'till'],
+        [`shop.Stall$2#run:${line('bell')}`, 'bell'],
+    ]);
+});
+
+test('a variable named record in a case guard declares no record', () => {
+    const source = readSource('class A { void f(Object o) { switch (o) { case Shop record when (record.open()) -> {} default -> {} } } }', 'A.java')!;
+    assert.deepEqual(source.types.map(({ name }) => name), ['A']);
+});
+
+test('no range of a half-written file ends before it starts', () => {
+    const source = readSource('enum Cause {\n/** why */\nREPLACED {', 'Cause.java')!;
+    for (const method of source.types.flatMap((type) => type.methods)) {
+        for (const range of [method, ...method.elsewhere]) {
+            assert.ok(range.end >= range.start, `${method.name} ${range.start}-${range.end}`);
+        }
+    }
+});
+
+test('thousands of brackets without a partner do not take seconds', () => {
+    const started = performance.now();
+    new Tokens('('.repeat(100_000) + ']'.repeat(100_000), 'java');
+    new Tokens(`val s = "\${ ${'('.repeat(50_000)}${'{}'.repeat(50_000)}`, 'kotlin');
+    assert.ok(performance.now() - started < 5000);
+});
+
+test('UTF-16 and lines that end in CR alone give the same lines', async () => {
+    const text = 'package shop;\nclass Wide {\n    void open() {\n        go(); // here\n    }\n}\n';
+    const little = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+    for (const bytes of [little, Buffer.from(little).swap16(), Buffer.from(text.replaceAll('\n', '\r'))]) {
+        await withProject({ 'shop/Wide.java': bytes }, async ({ config }) => {
+            const lookup = sourceLookup(config, await buildIndex(config));
+            const found = await locate(lookup, 'shop.Wide#open:4');
+            assert.deepEqual([found?.line, found?.note], [4, null]);
+            assert.deepEqual((await lookup.readAround(found!.file, 4, 0)).map(({ text: line }) => line), ['        go(); // here']);
+        });
+    }
 });

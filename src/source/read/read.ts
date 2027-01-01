@@ -12,8 +12,9 @@ import { TEXT, Tokens, type Language } from './tokens.ts';
 export const languageOf = (file: string): Language => (file.endsWith('.java') ? 'java' : /\.kts?$/.test(file) ? 'kotlin' : 'groovy');
 
 /** What a Java or Kotlin file declares. Null when it is too strange to read, which must not end a run. */
-export function readSource(text: string, file: string, tokens = new Tokens(text, languageOf(file))): SourceFile | null {
+export function readSource(text: string, file: string, known?: Tokens): SourceFile | null {
     try {
+        const tokens = known ?? new Tokens(text, languageOf(file));
         const types = tokens.language === 'java' ? readJava(tokens) : readKotlin(tokens, file);
         const code = new Uint8Array(tokens.lines + 2);
         for (let i = 0; i < tokens.count; i++) {
@@ -33,7 +34,10 @@ export function readSource(text: string, file: string, tokens = new Tokens(text,
 /** A text over several lines can be charged to its last one. */
 function markLines(tokens: Tokens, at: number, code: Uint8Array): void {
     let line = tokens.line[at]!;
-    for (let i = tokens.text.indexOf('\n', tokens.start[at]); i >= 0 && i < tokens.end[at]!; i = tokens.text.indexOf('\n', i + 1)) {
-        code[++line] = 1;
+    // not indexOf, which looks on to the next line break: on a very long line that is the rest of the file, for every text
+    for (let i = tokens.start[at]!; i < tokens.end[at]!; i++) {
+        if (tokens.text.charCodeAt(i) === 10) {
+            code[++line] = 1;
+        }
     }
 }

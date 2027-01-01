@@ -1,8 +1,6 @@
 # Remediation playbook
 
-The tool's `fix` line names the change; this is the long form. Every rule that
-touches a **systemic** cost (GC, syscalls, locks, the JIT) points its `per`
-line here. Read the section for the rule that fired, in order: **diagnose**
+The tool's `fix` line names the change; this is the long form. Read the section for the rule that fired, in order: **diagnose**
 (what number in the report proves it), **code** (the change that actually moves
 it), **flags** (the JVM baseline, equal-weight with the code), **verify** (the
 number that should drop afterwards).
@@ -43,8 +41,8 @@ rate. You allocate less. Flags buy headroom; they don't remove the cost.
 
 ### Diagnose
 
-- **`native:gc` share** in the report header is your GC tax as a fraction of
-  *active* time. Under ~5% on a tick thread is normal; 15%+ is a problem.
+- **The `native:gc` row** in the table of owners of a report is your GC tax as a
+  fraction of *active* time. Under ~5% on a tick thread is normal; 15%+ is a problem.
 - **Run an allocation profile** (`/spark profiler start --alloc`) and read
   **bytes/tick per method**. That is the number this whole section exists to
   lower. Young-gen GC frequency is a direct function of allocation rate: halve
@@ -97,6 +95,11 @@ report to see which flags have evidence behind them.
 -XX:SurvivorRatio=32 -XX:MaxTenuringThreshold=1
 -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200
 ```
+
+Java 26 deprecates `ParallelRefProcEnabled` and warns about it, Java 27 ignores
+it, and Java 28 is set not to start with it
+([arguments.cpp of JDK 26](https://github.com/openjdk/jdk/blob/jdk-26-ga/src/hotspot/share/runtime/arguments.cpp)).
+Leave it out from Java 26 on.
 
 Why these move the needle, in priority order:
 
@@ -274,8 +277,11 @@ rule does not match them.
 
 Contention is a code property; flags only nibble at the edges:
 
-- **`-XX:-UseBiasedLocking`** is already gone, removed in JDK 15+. Don't add
-  it, it does nothing on 21-26.
+- **`-XX:+UseBiasedLocking` and `-XX:-UseBiasedLocking`**: remove them from an
+  old start line. Java 15 turned biased locking off and deprecated the option
+  ([JEP 374](https://openjdk.org/jeps/374)), Java 18 ignores it, and from Java 19
+  the JVM does not start with it
+  ([arguments.cpp of JDK 18](https://github.com/openjdk/jdk/blob/jdk-18-ga/src/hotspot/share/runtime/arguments.cpp)).
 - **`-XX:+UseThreadPriorities`** and pinning are almost never worth it; fix the
   sharing instead.
 - Genuinely uncontended-but-inflated monitors are rare on modern JDKs. If you
@@ -416,14 +422,10 @@ drain that faster I/O won't help.
 
 The sections above are pure JVM and fire anywhere. The four below are
 **Paper/Folia server** costs: the CPU sinks that dominate a Minecraft tick.
-Their rules already name the right knob; here are the exact config keys, the
-values to start from, and the frame that should drop. Config-file note: up to
-Minecraft 26.3, Paper splits config across `server.properties`, `bukkit.yml`,
-`spigot.yml`, and `config/paper-world-defaults.yml` (per-world override in
-`<world>/paper-world.yml`). **From Paper 26.4 the settings of `bukkit.yml` and
-`spigot.yml` shown below live in `config/paper-world-defaults.yml` under other
-names.** [rules/settings.yaml](rules/settings.yaml) lists the file, key and default
-for each version. Re-profile after each change; one knob at a time.
+[rules/settings.yaml](rules/settings.yaml) lists the file, key and default of
+each setting named here, for each server software and version, and the report
+prints the ones that fit yours. Each setting costs players something, named next
+to it. Change one at a time and profile again.
 
 ## Entity population, AI & pathfinding  <a id="entities"></a>
 
@@ -446,68 +448,23 @@ cuts *population* and *active radius* moves all three at once, before any code.
 - `getNearbyEntities` / `EntityLookup` / `AABB` hot → a plugin scanning a large
   box per tick; cost scales with box *volume* (2x radius ≈ 8x work).
 
-### Config: the levers, in order of impact
+### Settings
 
-```properties
-# server.properties, the single biggest tick-cost lever:
-simulation-distance=4        # entities/mobs/redstone only tick within this many chunks
-                             # of a player. 4-6 is plenty; every step down is a large cut.
-view-distance=8              # chunks SENT to the client: network/chunk cost, not tick.
-                             # Keep it >= simulation-distance; lower it for bandwidth.
-```
-
-```yaml
-# spigot.yml → world-settings.<world> (or .default), for entity CPU.
-# From Paper 26.4: config/paper-world-defaults.yml, under entities.activation-range,
-# entities.behavior.merge-radius and entities.spawning.
-entity-activation-range:
-  animals: 16                # mobs beyond this range from a player tick minimally
-  monsters: 24               # (no AI/pathfinding). Lower = cheaper; too low = mobs
-  raiders: 48                # freeze visibly near players. Paper's defaults are higher.
-  misc: 8
-  water: 16
-  villagers: 16
-  flying-monsters: 32
-merge-radius:
-  item: 3.5                  # merge dropped items/xp orbs: fewer entities to tick+track
-  exp: 4.0
-mob-spawn-range: 6           # chunks around a player mobs spawn in (Paper's default is 8, Spigot's
-                             # is 6); keep it at or below simulation-distance
-ticks-per:
-  hopper-transfer: 8         # raise to move items less often; slows hoppers and sorters
-```
-
-```yaml
-# bukkit.yml → spawn-limits, the hard mob cap (per-player if Paper's
-# per-player-mob-spawns is on, which it is by default). From Paper 26.4:
-# config/paper-world-defaults.yml → entities.spawning.spawn-limits, with
-# monster, creature, water_creature and ambient as names:
-spawn-limits:
-  monsters: 70               # lower to cut the ceiling on how many can exist
-  animals: 10
-  water-animals: 5
-  ambient: 15
-```
-
-```yaml
-# config/paper-world-defaults.yml, Paper-specific:
-entities:
-  spawning:
-    per-player-mob-spawns: true      # cap is per-player, not per-world. Keep it on.
-    despawn-ranges:
-      monster: { soft: 32, hard: 128 }  # mobs past `hard` despawn immediately;
-                                         # lower `hard` to stop farms hoarding mobs
-tick-rates:
-  # villagers are the classic AI sink. Throttle their sensors and behaviors.
-  # (`tick-inactive-villagers`, next to the activation range, is a separate switch.)
-  sensor:
-    villager:
-      secondarypoisensor: 40
-      nearestbedsensor: 40
-  behavior:
-    villager:
-      validatenearbypoi: 60
-```
+- **Simulation distance**: crops, mobs and redstone further from players stop
+  working.
+- **Activation ranges**, one for each kind of entity. Animals, water animals,
+  monsters and flying monsters react late when players come closer, and some
+  farms slow down. Villagers away from players work, restock and breed more
+  slowly. Raids stall when the raiders are far from players. Other things away
+  from players move and fall late.
+- **Mob spawn range**: mobs appear closer together around players, and farms
+  further away stop working.
+- **Spawn limits**: fewer monsters and slower mob farms, or fewer animals in the
+  wild.
+- **Merge radius** of items and experience orbs: they jump together over a longer
+  distance.
+- **Per-player mob spawns**: leave it on. When it is off, mobs gather around a few
+  players and others see hardly any.
 
 ### Code
 
@@ -524,8 +481,8 @@ tick-rates:
 
 - `simulation-distance` down → `GoalSelector`/`PathFinder`/`getNearbyEntities`
   shares all drop together, and `mspt_max` in the bad windows falls.
-- The entity count in the report header or `/spark tps` should drop after
-  despawn-range and merge-radius changes.
+- The entity counts in the world statistics of the spark web viewer should drop
+  after spawn limit and merge radius changes.
 
 ---
 
@@ -545,33 +502,32 @@ areas *stay loaded*.
 
 - `ChunkSerializer#parse` / `SerializableChunkData#read` hot → deserialisation
   churn (chunks reloading).
-- `...#write` hot → save churn, often `max-auto-save-chunks-per-tick` too high
-  or chunks being unloaded and immediately re-saved.
+- `...#write` hot → save churn, often too many chunks saved in one tick or chunks being unloaded and immediately re-saved.
 - Cross-check: if `RegionFileStorage` (I/O section) is *also* hot, it's the same
   churn hitting the disk.
 
-### Config & code
+### Settings
 
-```yaml
-# config/paper-world-defaults.yml:
-chunks:
-  max-auto-save-chunks-per-tick: 8   # lower to spread save cost across more ticks
-  prevent-moving-into-unloaded-chunks: true
-  delay-chunk-unloads-by: 10s        # keep just-visited chunks resident briefly so a
-                                     # player pacing a border doesn't thrash load/unload
-```
+- **Chunks auto-saved per tick**: lower spreads a save over more ticks. Nobody
+  notices while playing, but a crash may lose a little more.
+- **Delay before chunks unload**: higher keeps just-left chunks loaded, so a
+  player pacing a border does not load them again and again. Players notice
+  nothing, and the server uses more memory.
+
+### Code
 
 1. **Match view and simulation distance to player spread.** Chunks churn when
    players are spread thin and distances are high, because each player keeps a
    large ring loaded and moving unloads and reloads the trailing edge. Lower
-   `view-distance` and `simulation-distance` (see [Entities](#entities)).
+   `view-distance` (players see less far) and `simulation-distance` (crops, mobs
+   and redstone further from players stop working).
 2. **Keep genuinely hot areas resident with a plugin ticket** (`chunk.addPluginChunkTicket`
    or `world.setChunkForceLoaded`) instead of relying on player presence, for a
    spawn hub or an always-running farm. A ticket stops the load, serialise and
    unload cycle dead.
 3. **Pre-generate terrain** to the world border with **Chunky** and cap the
    border, so play never forces generation (`chunk-generate-on-tick`, the most
-   expensive case) on a tick thread.
+   expensive case) on a tick thread. Players cannot go past the border.
 4. **Never touch coordinates you haven't proven resident.** Guard with
    `world.isChunkLoaded(x >> 4, z >> 4)` or use `getChunkAtAsync` (see the I/O
    section); a stray `getBlockAt` on an unloaded chunk forces a synchronous load.
@@ -580,7 +536,8 @@ chunks:
 
 - `ChunkSerializer` share drops; `RegionFileStorage` in the I/O section drops
   with it.
-- `/spark tps` chunk count stabilises instead of oscillating.
+- The chunk count in the world statistics of the spark web viewer stabilises
+  instead of oscillating.
 
 ---
 
@@ -605,22 +562,11 @@ the value it already has sends nothing, but a new text or transform always does.
   rebuilt per tick, multiplied by online players.
 - `updateInventory` / `broadcastFullState` hot → full menu redraws on a timer.
 
-### Config
+### Settings
 
-```yaml
-# spigot.yml → world-settings.<world>.entity-tracking-range. From Paper 26.4:
-# config/paper-world-defaults.yml → entities.tracking-range, where the keys are
-# player, animal, monster, misc, display and other.
-# How far each entity type is sent. Lower = fewer viewers per entity:
-entity-tracking-range:
-  players: 48
-  animals: 48
-  monsters: 48
-  misc: 32
-  display: 128        # display entities have their own range (added in 1.19.4);
-                      # lower it hard if you spawn many holograms
-  other: 64
-```
+- **Tracking ranges**, one for each kind of entity: how far away a player still
+  gets to see it. Lower means fewer viewers for each entity, and players,
+  animals, monsters, items or holograms appear only when closer.
 
 ### Code, which is most of the fix here
 
@@ -640,7 +586,7 @@ entity-tracking-range:
 ### Verify
 
 - `sendChanges`/`packDirty`/`broadcastAll` shares drop once less changes per tick.
-- Outbound packet rate (`/spark tps` or a packet meter) falls; the change-guard
+- Outbound packet rate, read with a packet meter, falls; the change-guard
   and refresh-rate cuts show up as fewer packets per second, not just less CPU.
 
 ---

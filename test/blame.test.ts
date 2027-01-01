@@ -23,8 +23,8 @@ test('rolls every contributing leaf frame into one row against buildLore', async
     assert.equal(top.state, 'running');
     assert.equal(top.wait, null);
 
-    // five windows where it is 5 of 105 and one where it is 60 of 160
-    const expected = (5 * (5 / 105) + 60 / 160) / 6;
+    // five windows where it is 5 of 105 and one where it is 60 of 160, so the long one counts for more
+    const expected = (5 * 5 + 60) / (5 * 105 + 160);
     assert.ok(Math.abs(top.share - expected) < 1e-6, `share ${top.share}`);
 
     // the whole point of grouping: buildLore appears once, not once per leaf

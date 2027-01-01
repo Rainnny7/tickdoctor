@@ -23,6 +23,8 @@ export type WaitSource =
 export type Marker =
     /** Only ever waits for the next thing to do. */
     | 'idle'
+    /** A library's own loop between two rounds of upkeep. Its sleep is idle, what it does in a round is not. */
+    | 'housekeeping'
     | 'lock'
     | 'permit'
     | 'future'
@@ -119,6 +121,9 @@ const WAIT_METHODS: Array<[WaitSource, RegExp]> = [
     ['park', /^jdk\.internal\.vm\.Continuation#(yield|yield0|doYield)$/],
     ['sleep', /^java\.lang\.(Thread|VirtualThread)#sleep(0|Nanos|Nanos0|Impl)?$/],
     ['listen', /^java\.lang\.ref\.Reference#waitForReferencePendingList$/],
+    // the JDK's own threads that wait for the system to report a change, in native methods that name no wait
+    ['listen', /^java\.lang\.VirtualThread#takeVirtualThreadListToUnblock$|^sun\.net\.dns\.ResolverConfigurationImpl#notifyAddrChange0$/],
+    ['listen', /^sun\.nio\.fs\.(LinuxWatchService#poll|MacOSXWatchService#CFRunLoopRun|WindowsNativeDispatcher#GetQueuedCompletionStatus0?)$/],
     ['listen', /^java\.lang\.(ProcessHandleImpl#waitForProcessExit0|ProcessReaper#)/],
     ['listen', /^sun\.nio\.ch\.(Net|ServerSocketChannelImpl|UnixDomainSockets)#accept0?$/],
     ['listen', /^java\.net\.(PlainSocketImpl#socketAccept|DualStackPlainSocketImpl#accept0|TwoStacksPlainSocketImpl#socketAccept)$/],
@@ -157,11 +162,22 @@ const MARKERS: Array<[Marker, RegExp]> = [
     ['idle', /(^|\.)netty\..*#(epollWait\w*|epollBusyWait|kqueueWait|select|takeTask|waitForWork)$|(^|\.)netty\.util\.HashedWheelTimer\$Worker#waitForNextTick$/],
     ['idle', /(^|\.)coroutines\.scheduling\.CoroutineScheduler\$Worker#(park|tryPark)$|(^|\.)kotlinx\.coroutines\.DefaultExecutor#run$/],
     ['idle', /(^|\.)(disruptor\..*WaitStrategy#waitFor|okhttp3\.internal\.concurrent\.TaskRunner(\$RealBackend)?#(awaitTaskToRun|coordinatorWait))$/],
+    ['idle', /(^|\.)netty\.channel\.local\.LocalIoHandler#run$|(^|\.)jboss\.threads\.EnhancedQueueExecutor\$PoolThreadNode#park$/],
+    // a game client between two frames, and its workers without a sound to play or a chunk to build
+    ['idle', /(^|\.)(FramerateLimiter|RenderSystem)#limitDisplayFPS$|(^|\.)sodium\..*\.ChunkJobQueue#waitForNextJob$/],
+    ['idle', /^net\.minecraft\.(client\.sounds\.SoundEngineExecutor#waitForTasks|class_4238#method_20813)$/],
+    // before the markers for databases and requests, which these loops belong to
+    ['housekeeping', /^sun\.net\.www\.http\.KeepAliveCache#run$|(^|\.)h2\.mvstore\.MVStore\$BackgroundWriterThread#run$/],
+    ['housekeeping', /(^|\.)mongodb\.internal\.connection\.AsynchronousClusterEventListener#publishEvents$/],
+    ['housekeeping', /(^|\.)okhttp3\.ConnectionPool(\$[$\w]*)?#(run|lambda\$new\$\d+)$/],
     // a person typing, or a peer that speaks when it wants to
     ['idle', /^org\.jline\.|^java\.io\.Console#|^jdk\.internal\.io\.JdkConsole|^java\.lang\.System\$In#/],
     ['idle', /^net\.minecrell\.terminalconsole\.SimpleTerminalConsole#readCommands$/],
     ['idle', /(^|\.)(redis\.clients\.jedis\.|jedis\.)\w*PubSub\w*#|(^|\.)mongodb\.internal\.connection\.DefaultServerMonitor/],
     ['idle', /(^|\.)(neovisionaries\.ws\.client\.\w+|java_websocket\..*|okhttp3\.internal\.(ws\.\w+|http2\.Http2Reader)|rabbitmq\.client\.impl\.AMQConnection\$MainLoop|nats\.client\.impl\.NatsConnection\w+)#/],
+
+    // shading drops the library's name, so only the two places that wait: events run on the reading thread too
+    ['idle', /(^|\.)ws\.client\.(WritingThread#waitForFrames|WebSocketInputStream#read\w*)$/],
 
     ['lock', /^java\.util\.concurrent\.locks\.(ReentrantLock(\$\w+)?#(lock|lockInterruptibly|tryLock|tryLockNanos|initialTryLock)|ReentrantReadWriteLock\$\w+#(lock|lockInterruptibly|tryLock)|StampedLock#(acquire\w*|readLock\w*|writeLock\w*|try\w*Lock))$/],
     // Notifier is a signal and not a lock: workers without a task wait on it

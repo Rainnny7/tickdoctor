@@ -26,6 +26,8 @@ export interface OpenReport {
     result: ReportResult;
     /** The call paths of a problem of this report. Null for an id it does not have, and for a saved result. */
     pathsOf(id: string): Promise<CallPaths | null>;
+    /** It was saved as JSON and came as a file, so anyone can have written its text and its commands. */
+    savedFile: boolean;
     /** Roughly how much memory it takes. */
     bytes: number;
 }
@@ -35,7 +37,7 @@ const weigh = (model: Model): number =>
     model.threads.flatMap((thread) => Object.values(thread)).reduce((sum, value) => (ArrayBuffer.isView(value) ? sum + value.byteLength : sum), 0);
 
 /** What holds no call paths: a saved result, a heap summary or a health report. */
-export const withoutPaths = (result: ReportResult): OpenReport => ({ result, pathsOf: async () => null, bytes: JSON.stringify(result).length * 2 });
+export const withoutPaths = (result: ReportResult, savedFile = false): OpenReport => ({ result, savedFile, pathsOf: async () => null, bytes: JSON.stringify(result).length * 2 });
 
 /** As many rows as the command line shows when it is not told otherwise. */
 const METHODS = 12;
@@ -103,6 +105,7 @@ export async function judgeReport(buffer: Uint8Array, type: SparkType | null, { 
             });
             return paths;
         },
+        savedFile: false,
         bytes: weigh(model),
     };
 }

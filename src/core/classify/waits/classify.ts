@@ -192,6 +192,11 @@ function classifyWait(tree: CallTree, index: number): WaitVerdict {
         switch (traits.marker) {
             case 'idle':
                 return IS_IDLE;
+            case 'housekeeping':
+                if (strength === 'bare' || strength === 'quiet') {
+                    return IS_IDLE;
+                }
+                break;
             case 'nonblocking':
                 // a Java file method is a real file, such as a log written from a network thread
                 if (strength !== 'quiet' && (kind === 'network' || top.wait === null)) {

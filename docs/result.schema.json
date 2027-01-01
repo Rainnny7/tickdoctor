@@ -4113,6 +4113,7 @@
       "required": [
         "format",
         "version",
+        "notice",
         "report",
         "verdict",
         "suspect",
@@ -4135,6 +4136,13 @@
         },
         "version": {
           "const": 1
+        },
+        "notice": {
+          "description": "What to know before trusting this answer. Set for a result that someone saved as a file.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "report": {
           "$ref": "#/$defs/DiagnosisReport"
@@ -4260,6 +4268,7 @@
       "additionalProperties": false,
       "required": [
         "kind",
+        "slowTicksOverMs",
         "durationMs",
         "platform",
         "playerCount",
@@ -4274,6 +4283,13 @@
             "heap",
             "health",
             "unknown"
+          ]
+        },
+        "slowTicksOverMs": {
+          "description": "Only ticks longer than this were recorded. Null when all were.",
+          "type": [
+            "number",
+            "null"
           ]
         },
         "durationMs": {
@@ -4293,7 +4309,7 @@
           ]
         },
         "playerCount": {
-          "description": "When the report was made.",
+          "description": "The same count as `players` of `ReportInfo`.",
           "type": [
             "number",
             "null"
@@ -4410,6 +4426,7 @@
       "required": [
         "format",
         "version",
+        "notice",
         "group",
         "problem"
       ],
@@ -4419,6 +4436,13 @@
         },
         "version": {
           "const": 1
+        },
+        "notice": {
+          "description": "As in `Diagnosis`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "group": {
           "$ref": "#/$defs/Prose"

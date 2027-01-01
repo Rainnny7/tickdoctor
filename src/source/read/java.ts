@@ -34,7 +34,8 @@ export function readJava(tokens: Tokens): SourceType[] {
     const { line, count } = tokens;
     const isType = (at: number): boolean =>
         ((tokens.is(at, 'class') || tokens.is(at, 'interface') || tokens.is(at, 'enum')) && tokens.isName(at + 1)) ||
-        (tokens.is(at, 'record') && tokens.isName(at + 1) && '(<'.includes(tokens.sign(at + 2) || ' '));
+        // `case Shop record when (…)` names a variable, and no record can have these names
+        (tokens.is(at, 'record') && tokens.isName(at + 1) && !tokens.is(at + 1, 'when') && !tokens.is(at + 1, 'instanceof') && '(<'.includes(tokens.sign(at + 2) || ' '));
 
     function afterAnnotation(at: number, limit: number): number {
         let i = at + 2;
@@ -368,14 +369,16 @@ export function readJava(tokens: Tokens): SourceType[] {
         const close = Math.min(tokens.pair[open]!, limit);
         readMembers(open + 1, close, inner, []);
         addImplied(inner, []);
-        return close + 1;
+        // never past the end, where there is no line
+        return Math.min(close + 1, limit);
     }
 
     /** Looks for classes inside statements. */
     function readCode(from: number, limit: number, scope: Scope): void {
         let i = from;
         while (i < limit) {
-            if (!tokens.isName(i) || tokens.sign(i - 1) === '.') {
+            // `.class` declares nothing, while `outer.new Inner() {}` makes a class
+            if (!tokens.isName(i) || (tokens.sign(i - 1) === '.' && !tokens.is(i, 'new'))) {
                 i++;
             } else if (tokens.is(i, 'new')) {
                 i = readNew(i, limit, scope);

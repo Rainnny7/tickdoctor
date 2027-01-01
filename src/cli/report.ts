@@ -10,7 +10,8 @@ import type { ServerState } from '../core/health/index.ts';
 import type { PluginUpdate } from '../core/plugins/updates.ts';
 import type { Model, SamplerMetadata } from '../core/format/types.ts';
 import type { WaitKind } from '../core/classify/waits/classify.ts';
-import { aggregationMode, profileDurationMs } from '../core/tree/windows.ts';
+import { playersText } from '../core/result/players.ts';
+import { aggregationMode, averagePlayers, profileDurationMs } from '../core/tree/windows.ts';
 import { renderState } from './state.ts';
 import { bold, bytes, cyan, dim, red, wrap, yellow } from './style.ts';
 
@@ -118,13 +119,13 @@ const interval = (v: number) => (v < 90_000 ? `${(v / 1000).toFixed(1)}s` : `${(
  * here: pause length against tick percentiles. Burying it under the hotspots
  * means the reader finds the wrong answer first.
  */
-export function runtime(env: Environment | null): string[] {
+export function runtime(env: Environment | null, players: string | null): string[] {
     if (!env) return [];
     const out: string[] = [bold('Runtime and GC')];
     const row = (label: string, value: string) => out.push(`  ${dim(label.padEnd(8))} ${value}`);
 
     const server: string[] = [];
-    if (env.players !== null) server.push(`${env.players} players`);
+    if (players !== null) server.push(players);
     // a proxy has no ticks and reports 0
     if (env.tps && env.tps.last1m > 0) server.push(`${env.tps.last1m.toFixed(2)} tps${env.tps.target ? ` of ${env.tps.target}` : ''}`);
     if (env.uptimeMs !== null) server.push(`up ${hours(env.uptimeMs)}`);
@@ -419,7 +420,11 @@ export function renderSampler(
     if (opts.summary) {
         push(summary(opts.summary));
     }
-    if (analysis.environment) push(runtime(analysis.environment));
+    if (analysis.environment) {
+        const { model } = analysis;
+        const players = averagePlayers(model);
+        push(runtime(analysis.environment, players === null ? null : playersText(players, model.metadata.platform_metadata?.type !== 'PROXY')));
+    }
     push(denominator(analysis, opts.autoScoped ?? false));
     push(timeline(analysis));
     push(ownership(analysis, classifier));

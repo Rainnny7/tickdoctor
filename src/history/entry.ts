@@ -9,13 +9,21 @@
 import { cleanText } from '../core/result/clean.ts';
 import type { ReportResult } from '../core/result/types.ts';
 import { readShipped } from '../files/shipped.ts';
+import { decodeText } from '../files/text.ts';
 
 /** Marks a file as one the store wrote. */
 export const FORMAT = 'tickdoctor-history';
 /** Many times the size of the largest result seen. */
 const MAX_BYTES = 32 * 1024 * 1024;
-/** Longer than any text of a result. */
-const LONGEST_LINE = 20_000;
+/**
+ * Each several times longer than the longest that TickDoctor writes, so a made-up file cannot make a huge answer.
+ * Names from a report are cut where the report cleaner cuts them.
+ */
+const LONGEST_NAME = 700;
+const LONGEST_TEXT = 4000;
+const LONGEST_BRIEF = 40_000;
+/** The only field of a result that holds several lines. In all others a line break could pass for a new part of an answer. */
+const SEVERAL_LINES = 'brief';
 /** Far more than TickDoctor ever lists, so that a made-up file cannot keep it busy. */
 const MAX_GROUPS = 20;
 const MAX_ROWS = 200;
@@ -54,14 +62,20 @@ function absent(schema: Schema, definitions: Definitions): unknown {
     return empty === WRONG ? fit([], schema, definitions) : empty;
 }
 
+function cleanLines(text: string): string {
+    const cleaned = text.slice(0, LONGEST_BRIEF).split('\n').map((line) => cleanText(line, LONGEST_TEXT)).join('\n');
+    return cleaned.length <= LONGEST_BRIEF ? cleaned : `${cleaned.slice(0, LONGEST_BRIEF - 1)}…`;
+}
+
 /** A copy with only the fields of the schema and cleaned text. It knows the few words the published schema uses. */
-function fit(value: unknown, schema: Schema, definitions: Definitions): unknown {
+function fit(value: unknown, schema: Schema, definitions: Definitions, field = '', longest = LONGEST_TEXT): unknown {
     if (schema.$ref !== undefined) {
-        return fit(value, definitions[schema.$ref.replace('#/$defs/', '')]!, definitions);
+        const type = schema.$ref.replace('#/$defs/', '');
+        return fit(value, definitions[type]!, definitions, field, type === 'ReportText' ? LONGEST_NAME : longest);
     }
     if (schema.anyOf) {
         for (const option of schema.anyOf) {
-            const fitted = fit(value, option, definitions);
+            const fitted = fit(value, option, definitions, field, longest);
             if (fitted !== WRONG) {
                 return fitted;
             }
@@ -75,16 +89,16 @@ function fit(value: unknown, schema: Schema, definitions: Definitions): unknown 
         return WRONG;
     }
     if (typeof value === 'string') {
-        return value.split('\n').map((line) => cleanText(line, LONGEST_LINE)).join('\n');
+        return field === SEVERAL_LINES ? cleanLines(value) : cleanText(value, longest);
     }
     if (Array.isArray(value)) {
-        const items = value.map((item) => fit(item, schema.items!, definitions));
+        const items = value.map((item) => fit(item, schema.items!, definitions, field, longest));
         return items.includes(WRONG) ? WRONG : items;
     }
     if (typeof value === 'object' && value !== null) {
         const out: Record<string, unknown> = {};
         for (const [name, inner] of Object.entries(schema.properties!)) {
-            const fitted = Object.hasOwn(value, name) ? fit((value as Record<string, unknown>)[name], inner, definitions) : absent(inner, definitions);
+            const fitted = Object.hasOwn(value, name) ? fit((value as Record<string, unknown>)[name], inner, definitions, name) : absent(inner, definitions);
             if (fitted === WRONG) {
                 return WRONG;
             }
@@ -94,9 +108,6 @@ function fit(value: unknown, schema: Schema, definitions: Definitions): unknown 
     }
     return value;
 }
-
-/** A shell on Windows can save text in two bytes for each character. */
-const textOf = (buffer: Uint8Array): string => new TextDecoder(buffer[0] === 0xff && buffer[1] === 0xfe ? 'utf-16le' : 'utf-8').decode(buffer);
 
 interface Parsed {
     format?: unknown;
@@ -111,7 +122,7 @@ function parse(buffer: Uint8Array): Parsed {
     }
     try {
         // anything but an object has none of the fields asked for below
-        return Object(JSON.parse(textOf(buffer))) as Parsed;
+        return Object(JSON.parse(decodeText(buffer))) as Parsed;
     } catch {
         throw new Error('it is not valid JSON');
     }
@@ -137,7 +148,7 @@ function resultIn(saved: Parsed): ReportResult {
 }
 
 /** Whether a file is text that starts like JSON. No report of spark does. */
-export const looksSaved = (buffer: Uint8Array): boolean => textOf(buffer.subarray(0, 200)).trimStart().startsWith('{');
+export const looksSaved = (buffer: Uint8Array): boolean => decodeText(buffer.subarray(0, 200)).trimStart().startsWith('{');
 
 /** Whether the store wrote a file, which is what allows it to be deleted. */
 export function isOwnFile(buffer: Uint8Array): boolean {

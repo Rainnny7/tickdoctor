@@ -67,7 +67,7 @@ export const AREAS = {
     players: {
         title: 'Updating the players themselves',
         explanation: 'Movement, effects, hunger and the inventory of each player, every tick. The cost follows the number of players.',
-        advice: [safe('See which part takes the time. An effect, enchantment or attribute added by a plugin or mod is the usual surprise.')],
+        advice: [safe('See which part is the largest. An effect, enchantment or attribute added by a plugin or mod is the usual surprise.')],
     },
     'item-comparison': {
         title: 'Comparing items to see whether they changed',
@@ -98,7 +98,7 @@ export const AREAS = {
     saving: {
         title: 'Saving the world and players',
         explanation: 'Worlds, players and mod data are written during the tick, so everything stops until it is done.',
-        advice: [safe('See which part takes the time. Large data files written in one go are the usual reason, and a slow disk makes it worse.')],
+        advice: [safe('See which part is the largest. Large data files written in one go are the usual reason. On a slow disk they take longer.')],
     },
     'command-list': {
         title: 'Building the command list for players',

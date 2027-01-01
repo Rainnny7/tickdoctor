@@ -324,6 +324,8 @@ export interface ProblemGroup {
     id: ThreadRole | 'render';
     role: ThreadRole;
     label: string;
+    /** What runs on them beside plugins and mods. */
+    host: 'server' | 'proxy' | 'game';
     title: string;
     threadCount: number;
     /** Busy ms, bytes, or ms of lock waiting: the 100% of this group. */

@@ -144,7 +144,8 @@ async function toHotspot(lookup: SourceLookup, g: Group): Promise<Hotspot> {
         wait: g.wait,
         share: g.share,
         selfTotal: sum((row) => row.selfTotal),
-        msPerTick: perTick.length ? perTick.reduce((total, value) => total + value, 0) : null,
+        // a sum that leaves rows out would pass for the whole
+        msPerTick: perTick.length === g.rows.length ? perTick.reduce((total, value) => total + value, 0) : null,
         lines: [...g.lines].sort((a, b) => a - b),
         threads: [...g.threads],
         contributors: g.rows

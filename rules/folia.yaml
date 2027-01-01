@@ -22,9 +22,9 @@ rules:
     tags: [folia, paper]
     why: On Folia every method of the old Bukkit scheduler throws an error, including BukkitRunnable.
     fix:
-      owner: This plugin does not support Folia. Use a version that does, or ask its developers.
+      owner: On Folia, this part of the plugin fails. There, use a version that supports Folia, or ask its developers.
       developer: >-
-        Use entity.getScheduler() for work on an entity, Bukkit.getRegionScheduler() for work at a
+        On Folia, use entity.getScheduler() for work on an entity, Bukkit.getRegionScheduler() for work at a
         place, Bukkit.getGlobalRegionScheduler() for the whole server, and Bukkit.getAsyncScheduler()
         for files, databases and the network.
     scan:
@@ -40,8 +40,8 @@ rules:
     tags: [folia, paper]
     why: The place a player goes to may belong to another thread, so on Folia the direct teleport call throws an error.
     fix:
-      owner: This plugin does not support Folia. Use a version that does, or ask its developers.
-      developer: Use entity.teleportAsync(location), and do what comes after in its callback. Check there that the player is still online.
+      owner: On Folia, this part of the plugin fails. There, use a version that supports Folia, or ask its developers.
+      developer: On Folia, use entity.teleportAsync(location), and do what comes after in its callback. Check there that the player is still online.
     scan:
       match: [".teleport("]
       examples:

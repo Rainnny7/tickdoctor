@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22.1.0
-      - run: node dist/tickdoctor.mjs test/support/fixture.sparkprofile
+      - run: node build/smoke.mjs
 
   page:
     needs: test

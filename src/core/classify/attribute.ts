@@ -142,6 +142,8 @@ export function isShadedLibrary(className: string): boolean {
 
 const PACKAGE_GUESS_SEGMENTS = 3;
 
+const PRIMITIVE_ARRAY = /^(boolean|byte|char|short|int|long|float|double)(\[\])+$/;
+
 /**
  * package prefix -> the one plugin it belongs to, where that is unambiguous.
  *
@@ -215,6 +217,11 @@ export function buildClassifier(config: Config, classSources: Record<string, str
 
         if (NATIVE_CLASS.test(base)) {
             return null;
+        }
+
+        // a heap summary names them by their element, which has no package
+        if (PRIMITIVE_ARRAY.test(base)) {
+            return 'jdk';
         }
 
         for (const { owner, prefixes } of PLATFORM_OWNERS) {

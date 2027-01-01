@@ -5,7 +5,8 @@
  */
 import type { BeforeAfter, Change, Comparison, MethodChange, ProblemChange } from '../result/types.ts';
 import { shortName } from '../tree/names.ts';
-import { amount } from './judge.ts';
+import { TARGET_TICK_RATE } from './changes.ts';
+import { amount, ONE_SIDE_ONLY } from './judge.ts';
 
 /** One line of the answer. */
 export interface AnswerLine {
@@ -103,6 +104,19 @@ function openLines(problems: ProblemChange[], short: boolean, quote: Quote): Ans
     return out;
 }
 
+/** Whether the software or the machine differs, which a move explains as well as a second server. */
+function otherServer({ changes }: Comparison): AnswerLine[] {
+    const differing = changes.flatMap(({ what }) => (what === 'server-software' || what === 'processor' ? [WHAT[what]] : []));
+    return differing.length ? [line(`The ${differing.join(' and the ')} ${differing.length > 1 ? 'are' : 'is'} not the same on both sides. If these are two servers, this shows how they differ, and not what a change did.`)] : [];
+}
+
+const onOneSide = ({ text }: ProblemChange): boolean => text === ONE_SIDE_ONLY.removed || text === ONE_SIDE_ONLY.added;
+
+/** What only one side has installed. Its cost is told, and nothing is claimed about it. */
+function oneSideLines(problems: ProblemChange[]): AnswerLine[] {
+    return problems.map((problem) => line(`${problem.title} (${movedText(problem, problem.unit)}): not installed in the reports from ${problem.text === ONE_SIDE_ONLY.removed ? 'after' : 'before'}`, problem.id));
+}
+
 /** The answer in the order an owner needs it: what is proven, then the figures, then what is open. */
 export function answerParts(comparison: Comparison, quote: Quote): AnswerPart[] {
     const { server, problems } = comparison;
@@ -112,14 +126,17 @@ export function answerParts(comparison: Comparison, quote: Quote): AnswerPart[] 
     const serverProven = server.status === 'better' || server.status === 'worse';
     const proven = problems.filter((problem) => isProven(problem) || problem.methods.some(isProven));
     const same = problems.filter((problem) => problem.status === 'unchanged' && !proven.includes(problem));
-    const open = problems.filter((problem) => problem.status === 'cannot-tell' && !proven.includes(problem));
+    const oneSide = problems.filter(onOneSide);
+    const open = problems.filter((problem) => problem.status === 'cannot-tell' && !proven.includes(problem) && !oneSide.includes(problem));
     const some = serverProven || proven.length > 0;
     const parts: AnswerPart[] = [
+        { heading: 'These may be different servers', lines: otherServer(comparison) },
         some
             ? { heading: 'Proven', lines: [...(serverProven ? [line(`Server: ${server.text}`)] : []), ...proven.map((problem) => provenLine(problem, quote))] }
             : { heading: 'Result', lines: [line(same.length || server.status === 'unchanged' ? 'Nothing got better or worse by more than chance explains.' : 'These reports prove no change, for better or worse.')] },
         { heading: 'The server as a whole', lines: [...(serverProven ? [] : [line(server.text)]), ...figuresText(comparison).map((text) => line(text))] },
         { heading: 'About the same', lines: same.map((problem) => line(`${problem.title} (${movedText(problem, problem.unit)})`, problem.id)) },
+        { heading: 'Installed on one side only, which proves nothing', lines: oneSideLines(oneSide) },
         { heading: proven.length ? 'Cannot be told' : 'How far the largest costs moved, which can be chance', lines: openLines(open, proven.length > 0, quote) },
     ];
     return parts.filter(({ lines }) => lines.length);
@@ -129,11 +146,11 @@ const both = ({ before, after }: BeforeAfter, show: (value: number) => string): 
     `${before === null ? 'unknown' : show(before)} before, ${after === null ? 'unknown' : show(after)} after`;
 
 /** The figures of the server beside the one that was judged. */
-function figuresText({ server, load }: Comparison): string[] {
+function figuresText({ server, load, changes }: Comparison): string[] {
+    const target = changes.find(({ what, name }) => what === 'setting' && name === TARGET_TICK_RATE);
     const known = ({ before, after }: BeforeAfter): boolean => before !== null || after !== null;
     const count = (value: number): string => value.toFixed(value < 10 && !Number.isInteger(value) ? 1 : 0);
     const figures: Array<[name: string, figure: BeforeAfter | undefined, show: (value: number) => string]> = [
-        ['TPS', server?.tps, (value) => value.toFixed(1)],
         ['95% of ticks took less than', server?.p95Ms, (value) => `${amount(value)} ms`],
         ['Slow ticks per 10 minutes', server?.judgedBy === 'slow-ticks' ? undefined : server?.slowTicksPer10Minutes, count],
         ['Threads waited for locks, each second', server?.lockWaitMsPerSecond, (value) => `${amount(value)} ms`],
@@ -141,7 +158,10 @@ function figuresText({ server, load }: Comparison): string[] {
         ['Entities on average', load?.entities, count],
         ['Loaded chunks on average', load?.chunks, count],
     ];
-    return figures.flatMap(([name, figure, show]) => (figure && known(figure) ? [`${name}: ${both(figure, show)}`] : []));
+    const tps = server && known(server.tps) ? [`TPS in the last minute: ${target
+        ? `${server.tps.before?.toFixed(1) ?? 'unknown'} of ${String(target.before)} before, ${server.tps.after?.toFixed(1) ?? 'unknown'} of ${String(target.after)} after`
+        : both(server.tps, (value) => value.toFixed(1))}`] : [];
+    return [...tps, ...figures.flatMap(([name, figure, show]) => (figure && known(figure) ? [`${name}: ${both(figure, show)}`] : []))];
 }
 
 const WHAT: Record<Change['what'], string> = {

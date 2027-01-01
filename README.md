@@ -96,7 +96,7 @@ Lag that comes from a server behind the proxy never shows here: record that serv
 
 `tickdoctor --help` lists the rest.
 
-The longer explanation of each fix is in [REMEDIATION.md](REMEDIATION.md).
+The longer explanation of each fix is in [REMEDIATION.md](https://github.com/Rainnny7/tickdoctor/blob/master/REMEDIATION.md).
 
 ## Did the fix work?
 
@@ -151,8 +151,9 @@ Copy [config.json.example](config.json.example) to `.tickdoctor/config.json` in 
 home folder and edit the paths.
 
 `config.json` lists your projects and the package names that belong to them. The
-comments in [config.json.example](config.json.example) explain each field. Use
-`--config <path>` or `$TICKDOCTOR_CONFIG` to keep it elsewhere.
+comments in [config.json.example](config.json.example) explain each field. A relative
+`path` or rule file starts at the folder of the config. Use `--config <path>` or
+`$TICKDOCTOR_CONFIG` to keep it elsewhere.
 
 You can also search source for known problem patterns without any report:
 
@@ -161,7 +162,8 @@ tickdoctor scan ./src
 ```
 
 A match is a place to look, not proof it is slow. Put `tickdoctor:ignore` in a
-comment on the line, or the line above, to silence one.
+comment on the line, or the line above, to silence one. Rule ids directly after it
+silence only those rules. Any other words are your reason.
 
 ## Use it from an AI agent
 

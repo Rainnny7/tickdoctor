@@ -5,6 +5,7 @@
  * @author Braydon (Rainnny)
  */
 import type { LoadChange, MethodChange, Problem, ProblemChange, ProblemGroup, ReportResult } from '../result/types.ts';
+import { shortName } from '../tree/names.ts';
 import { groupsOf, isPart, kindOf, locate, locatePart, locatePlugin, scaleFor, type Located, type PluginPart, type Scale } from './costs.ts';
 import { judgeAll, type Context, type Judged, type Side, type Subject } from './judge.ts';
 
@@ -157,8 +158,47 @@ function judgeGroup(groupId: string, before: ReportResult[], after: ReportResult
 
 const largest = ({ percent }: Pick<Judged, 'percent'>): number => Math.max(percent.before ?? 0, percent.after ?? 0);
 
+/** Kinds of rows named after one method of the server. */
+const METHOD_ROWS: ReadonlySet<string> = new Set(['method', 'shared']);
+
+const idsOf = (results: ReportResult[]): Set<string> =>
+    new Set(results.flatMap(groupsOf).flatMap(({ problems, unlisted }) => [...problems, ...unlisted].map(({ id }) => id as string)));
+
+/** Methods that each side has under one other package, as forks of a server do with what they share: the old id to the new one. */
+function movedMethods(before: ReportResult[], after: ReportResult[]): Map<string, string> {
+    const [old, now] = [idsOf(before), idsOf(after)];
+    const byName = (ids: Set<string>, others: Set<string>): Map<string, string[]> => {
+        const found = new Map<string, string[]>();
+        for (const id of ids) {
+            if (METHOD_ROWS.has(kindOf(id)) && !others.has(id)) {
+                const name = id.slice(0, id.indexOf(':') + 1) + shortName(id);
+                found.set(name, [...(found.get(name) ?? []), id]);
+            }
+        }
+        return found;
+    };
+    const renamed = byName(now, old);
+    return new Map([...byName(old, now)].flatMap(([name, ids]) => {
+        const others = renamed.get(name) ?? [];
+        return ids.length === 1 && others.length === 1 ? [[ids[0]!, others[0]!] as const] : [];
+    }));
+}
+
+/** The results with other ids for some of their problems. */
+function withIds(results: ReportResult[], ids: Map<string, string>): ReportResult[] {
+    const idOf = <Id extends string>(id: Id): Id => (ids.get(id) ?? id) as Id;
+    const renamed = (group: ProblemGroup): ProblemGroup => ({
+        ...group,
+        problems: group.problems.map((problem) => ({ ...problem, id: idOf(problem.id) })),
+        unlisted: group.unlisted.map((cost) => ({ ...cost, id: idOf(cost.id), within: cost.within.map((part) => ({ ...part, problem: idOf(part.problem) })) })),
+    });
+    return ids.size === 0 ? results : results.map((result) => (result.findings
+        ? { ...result, findings: { ...result.findings, main: result.findings.main && renamed(result.findings.main), others: result.findings.others.map(renamed) } } : result));
+}
+
 /** Judges everything that a report on either side lists. */
-export function problemChanges(before: ReportResult[], after: ReportResult[], load: LoadChange, sameSoftware: boolean): ProblemChange[] {
+export function problemChanges(from: ReportResult[], after: ReportResult[], load: LoadChange, sameSoftware: boolean): ProblemChange[] {
+    const before = sameSoftware ? from : withIds(from, movedMethods(from, after));
     const groupIds = [...new Set([...before, ...after].flatMap((result) => groupsOf(result).map(({ id }) => id)))];
     const main = before[0]!.findings?.main?.id;
     return groupIds.flatMap((groupId) => judgeGroup(groupId, before, after, groupIds.length, load, sameSoftware).map((one) => ({ ...one, main: groupId === main })))

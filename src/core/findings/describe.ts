@@ -438,13 +438,31 @@ function adviceOf(kind: Pick['kind'], rule: Rule | null, guide: Advice[], owner:
     return [...safe.filter(({ gameplay }) => !gameplay), ...safe.filter(({ gameplay }) => gameplay), ...felt];
 }
 
+/** What tells a row from others with the same title, to follow it: the method it starts at, or else the one that calls that. */
+function difference(pick: Pick, alike: Pick[], context: GroupContext): string {
+    const { forest, table } = context;
+    const start = (one: Pick): string => shortMethod(factsOfAnchor(one, context));
+    const caller = (one: Pick): string | null => {
+        const facts = callerOf(forest, table, one.anchors[0]!);
+        return facts && shortMethod(facts);
+    };
+    const names = [start, caller].map((nameOf) => alike.map(nameOf)).find((all) => new Set(all).size === all.length);
+    const name = names?.[alike.indexOf(pick)];
+    return name ? ` (${name})` : '';
+}
+
 /** Describes the problems of one group, largest first. */
 export async function describeProblems(picks: Pick[], context: GroupContext): Promise<Problem[]> {
     const { inspector } = context;
     const problems: Problem[] = [];
-    for (const pick of picks) {
-        const { deepest, parts, frames } = inspector.breakdown(pick);
+    const named = picks.map((pick) => {
+        const breakdown = inspector.breakdown(pick);
         const owner = ownerOf(pick, context);
+        return { pick, breakdown, owner, title: titleOf(pick, owner, context, breakdown.deepest ? shortMethod(breakdown.deepest) : null) };
+    });
+    const alike = (title: string): Pick[] => named.filter((other) => other.title === title).map(({ pick }) => pick);
+    for (const { pick, breakdown: { parts, frames }, owner, title: shared } of named) {
+        const title = shared + (alike(shared).length > 1 ? difference(pick, alike(shared), context) : '');
         const rule = chooseRule(pick, context, inspector, frames);
         const subject: GuideSubject = {
             pick, owner,
@@ -455,10 +473,10 @@ export async function describeProblems(picks: Pick[], context: GroupContext): Pr
             version: context.versions.get(owner.name) ?? null,
             measure: context.measure,
             onTick: context.onTick,
+            minecraft: context.check.metadata.platform_metadata?.minecraft_version ?? null,
             block: /^net\.minecraft\.world\.level\.block\./.test(factsOfAnchor(pick, context).className),
         };
         const guide = guideFor(subject);
-        const title = titleOf(pick, owner, context, deepest ? shortMethod(deepest) : null);
         const evidence = evidenceOf(pick, context, inspector, parts.filter((part) => part.name !== title));
         const cost = costOf(pick, context);
         const settings = settingsOf(pick, rule, evidence, cost.percent, context);

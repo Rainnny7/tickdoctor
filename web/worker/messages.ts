@@ -36,8 +36,8 @@ export interface Failure {
 
 export type Answer =
     | { kind: 'stage'; stage: Stage; bytes: number; position: Position | null }
-    /** `task` is everything the report says, as one text for an agent. */
-    | { kind: 'opened'; result: ReportResult; task: string }
+    /** `task` is everything the report says, as one text for an agent. `savedFile` as in `OpenReport`. */
+    | { kind: 'opened'; result: ReportResult; task: string; savedFile: boolean }
     | { kind: 'compared'; comparison: Comparison }
     | { kind: 'paths'; problem: string; paths: CallPaths | null }
     | { kind: 'failed'; failure: Failure };

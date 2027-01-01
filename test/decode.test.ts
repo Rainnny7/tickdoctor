@@ -163,3 +163,31 @@ test('a report with more minutes than anyone records is refused by name', () => 
     assert.throws(() => decode(minutes(10_001), null), /holds 10001 minutes/);
     assert.equal(decode(minutes(10_000), null).type, 'sampler');
 });
+
+test('a profile from before spark kept times per minute is refused, not read as empty', () => {
+    // ThreadNode { name = "a", time (field 2, a double) = 5 }
+    const thread = [0x0a, 0x01, 0x61, 0x11, 0, 0, 0, 0, 0, 0, 0x14, 0x40];
+    const old = Uint8Array.from([0x12, thread.length, ...thread]);
+    assert.throws(() => decode(old, null), /too old to read/);
+});
+
+test('more threads, frames in one stack or entries than any real report holds are refused by name', () => {
+    const profile = (threads: object[]): Uint8Array => encode('spark.SamplerData', { time_windows: [1], threads });
+    assert.throws(() => decode(profile(new Array(20_001).fill({ name: 'a' })), null), /holds 20001 threads/);
+    assert.equal(decode(profile(new Array(20_000).fill({ name: 'a' })), null).type, 'sampler');
+
+    const chain = (depth: number) => profile([{
+        name: 'a',
+        children_refs: [0],
+        children: Array.from({ length: depth }, (_, i) => ({ times: [1], children_refs: i + 1 < depth ? [i + 1] : [] })),
+    }]);
+    assert.throws(() => decode(chain(4097), null), /more than 4096 frames deep/);
+    assert.equal(decode(chain(4096), null).type, 'sampler');
+
+    // field 2 holding an empty heap entry, over and over
+    const entries = new Uint8Array(2 * 500_001);
+    for (let i = 0; i < entries.length; i += 2) {
+        entries[i] = 0x12;
+    }
+    assert.throws(() => decode(entries, 'heap'), /more than 500000 entries/);
+});

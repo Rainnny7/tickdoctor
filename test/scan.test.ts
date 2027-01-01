@@ -149,3 +149,35 @@ fun apart(shops: List<Shop>) {
         assert.deepEqual(placesOf(report, 'kotlin-defensive-copy-hot'), ['10 apart', '11 apart'], 'the code inside a string template counts, its text does not');
     });
 });
+
+test('only known ids after tickdoctor:ignore narrow it, and other words are the reason', async () => {
+    const text = `class Till {
+    void open(String text) {
+        // tickdoctor:ignore one-off startup code
+        text.matches("a");
+        text.matches("b"); // tickdoctor:ignore - re-used rarely
+        // tickdoctor:ignore shared-random-contention, made-up-id
+        text.matches("c");
+        // tickdoctor:ignore atomic-contention
+        text.matches("d");
+        // tickdoctor:ignore shared-random-contention, regex-recompile: once at startup
+        text.matches("e");
+    }
+}
+`;
+    await withProject({ 'Till.java': text }, async ({ config }) => {
+        const report = await scanCodebase(config, resolveRules(['jvm']), ['jvm']);
+        assert.deepEqual(placesOf(report, 'regex-recompile').map((place) => place.split(' ')[0]), ['7', '9']);
+        assert.equal(report.suppressed, 3);
+    });
+});
+
+test('a very long line does not make the scan slow', async () => {
+    const table = `class Table {\n    String[] names = {${'"x",'.repeat(250_000)}};\n    boolean odd = ${'text.matches("a") && '.repeat(5_000)}true;\n}\n`;
+    await withProject({ 'Table.java': table }, async ({ config }) => {
+        const started = performance.now();
+        const report = await scanCodebase(config, resolveRules(['jvm']), ['jvm']);
+        assert.equal(report.filesScanned, 1);
+        assert.ok(performance.now() - started < 8000);
+    });
+});

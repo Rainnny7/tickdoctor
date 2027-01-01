@@ -149,13 +149,16 @@ test('a server that just started is not compared with one that ran for hours', a
     assert.equal(outcome(await compared([{ day: 0, up: 6 }], [{ day: 1, shop: 0.5, up: 6 }]), SHOP_ID), 'fixed', 'both sides started alike');
 });
 
-test('a plugin that was taken out costs nothing whatever the load', async () => {
+test('a plugin that only one side has proves nothing, as it may be another server', async () => {
     const removed = await compared([{ day: 0, players: 20 }], [{ day: 1, players: 80, shop: 0, withoutShop: true }]);
-    assert.equal(outcome(removed, SHOP_ID), 'fixed');
+    assert.equal(outcome(removed, SHOP_ID), 'cannot-tell: not-found');
     assert.equal(outcome(removed, ZOMBIE_ID), 'cannot-tell: load');
+    const text = renderComparison(removed).replace(/\s+/g, ' ');
+    assert.match(text, /Installed on one side only, which proves nothing/);
+    assert.doesNotMatch(text, /Proven|is fixed/);
     assert.deepEqual(removed.changes.map(({ what, kind, name }) => [what, kind, name]), [['plugin', 'added', 'Other'], ['plugin', 'removed', 'Shop']]);
     assert.match(removed.limits.join(' '), /does not prove that one caused the other/);
-    assert.equal(outcome(await compared([{ day: 0, shop: 0, withoutShop: true }], [{ day: 1 }]), SHOP_ID), 'new');
+    assert.equal(outcome(await compared([{ day: 0, shop: 0, withoutShop: true }], [{ day: 1 }]), SHOP_ID), 'cannot-tell: not-found');
 });
 
 test('a cost that one side does not name is not taken for gone', async () => {
@@ -400,4 +403,36 @@ test('the command explains itself', async () => {
     }
     const { stdout } = await promisify(execFile)(process.execPath, [CLI, 'compare', await fileOf({ day: 0 }), await fileOf({ day: 1, shop: 0.5 })]);
     assert.match(stdout, /Proven[^]*is fixed[^]*A normal tick took 20\.0 ms before and 20\.0 ms after[^]*Cannot be told[^]*Record next[^]*What was set up differently[^]*Limits/);
+});
+
+const plain = (comparison: Comparison): string => renderComparison(comparison).replace(/\s+/g, ' ');
+
+test('reports that may be of two servers say so first', async () => {
+    assert.match(plain(await compared([{ day: 0 }], [{ day: 1, platform: 'Purpur' }])), /These may be different servers.*server software.*not what a change did.*(Proven|Result)/);
+    assert.doesNotMatch(plain(await compared([{ day: 0 }], [{ day: 1 }])), /different servers/);
+});
+
+test('a tick rate stands beside its target when that changed', async () => {
+    const [before, after] = await all([{ day: 0 }, { day: 1, tps: 10 }]) as [ReportResult, ReportResult];
+    after.findings!.verdict.numbers.targetTps = 10;
+    assert.match(plain(compareResults([before], [after])), /TPS in the last minute: 20\.0 of 20 before, 10\.0 of 10 after/);
+});
+
+test('a method that a fork keeps in another package is still the same one', async () => {
+    const sweep = (holder: string): Stack => [[...TICK, `${holder}#sweepEverything`], 10 * TICKS];
+    const named = ({ problems }: Comparison): ProblemChange[] => problems.filter(({ id }) => id.includes('sweepEverything'));
+    const moved = named(await compared([{ day: 0, more: [sweep('net.minecraft.one.Odd')] }], [{ day: 1, platform: 'Purpur', more: [sweep('net.minecraft.two.Odd')] }]));
+    assert.equal(moved.length, 1);
+    assert.ok(moved[0]!.percent.before !== null && moved[0]!.percent.after !== null);
+    // two of the same name on one side leave it open which is meant
+    const unclear = named(await compared([{ day: 0, more: [sweep('net.minecraft.one.Odd')] }], [{ day: 1, platform: 'Purpur', more: [sweep('net.minecraft.two.Odd'), sweep('net.minecraft.three.Odd')] }]));
+    assert.equal(unclear.length, 3);
+});
+
+test('the tick times of a long recording are those of its end', async () => {
+    const limit = /The tick times here are those of the last 5 minutes/;
+    const reports = await all([{ day: 0 }, { day: 1 }]) as [ReportResult, ReportResult];
+    assert.doesNotMatch(compareResults([reports[0]], [reports[1]]).limits.join(' '), limit);
+    reports[1].report.durationMs = 60 * 60_000;
+    assert.match(compareResults([reports[0]], [reports[1]]).limits.join(' '), limit);
 });

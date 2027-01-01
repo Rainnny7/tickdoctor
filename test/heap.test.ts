@@ -29,3 +29,10 @@ test('flags the planted heap suspect', async () => {
     assert.ok(report.ours.some((r) => r.type.includes('MenuUtils')));
     assert.ok(report.ours.some((r) => r.type.includes('SpawnedMob')));
 });
+
+test('arrays of primitives belong to Java, not to nobody', () => {
+    const classifier = buildClassifier(projectConfig());
+    for (const type of ['byte[]', 'long[][]', 'boolean[]']) {
+        assert.equal(classifier.ownerOf(type), 'jdk', type);
+    }
+});

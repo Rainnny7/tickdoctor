@@ -18,7 +18,7 @@ import { groovyTypes, linesOf } from './read/groovy.ts';
 import { languageOf, readSource } from './read/read.ts';
 
 /** Raise this whenever the reader names other classes than before, or the saved list changes its shape. */
-const INDEX_VERSION = 2;
+const INDEX_VERSION = 3;
 
 /** The files that declare each class, in the order of the config. */
 export type SourceIndex = Map<string, string[]>;
@@ -64,7 +64,7 @@ async function indexOf(files: Found[]): Promise<SourceIndex> {
             const known = index.get(name);
             if (!known) {
                 index.set(name, [file]);
-            } else if (!known.includes(file)) {
+            } else {
                 known.push(file);
             }
         }

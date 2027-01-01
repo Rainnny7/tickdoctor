@@ -12,6 +12,8 @@ import { serverChange } from './server.ts';
 
 /** How many recordings of each side tell a lot more than one. */
 const ENOUGH = 3;
+/** The averages of the last 5 minutes speak for a recording up to this long. */
+const AVERAGED_MS = 6 * 60_000;
 /** More entities or chunks than this apart are worth a word. */
 const MUCH = 0.25;
 
@@ -42,6 +44,9 @@ const softwareOf = ({ report: { platform } }: ReportResult): string => JSON.stri
 function limitsOf(before: ReportResult[], after: ReportResult[], load: LoadChange, server: ServerChange, judged: boolean): string[] {
     const out = weaknesses(before, after);
     const slowTicks = before[0]!.report.slowTicksOverMs !== null;
+    if (server.judgedBy === 'median-tick' && [...before, ...after].some(({ report }) => (report.durationMs ?? 0) > AVERAGED_MS)) {
+        out.push('The tick times here are those of the last 5 minutes of each recording, so they say nothing about what the server did before that. The costs of plugins and other problems cover whole recordings.');
+    }
     if (before[0]!.report.kind === 'health') {
         out.push('Health reports record no code, so no problem can be compared. Record a profile before and after the change for that.');
     } else if (!judged) {

@@ -1,6 +1,6 @@
 /**
- * Collects the licences of the packages inside a bundle, which have to come with
- * every copy of them.
+ * Collects the licences that have to come with every copy of a bundle: TickDoctor's
+ * own, and those of the packages inside.
  *
  * @author Braydon (Rainnny)
  */
@@ -8,6 +8,12 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Metafile } from 'esbuild';
 import { ROOT } from './shipped.ts';
+
+/** The notice and the full licence of TickDoctor itself, which have to come with every copy of it. */
+export async function ownLicence(): Promise<string> {
+    const texts = await Promise.all(['NOTICE', 'LICENSE'].map(async (name) => (await readFile(join(ROOT, name), 'utf8')).replaceAll('\r\n', '\n').trimEnd()));
+    return texts.join(`\n\n${'-'.repeat(72)}\n\n`);
+}
 
 /** The licence texts of all packages that ended up in the bundle. Throws if one has none. */
 export async function bundledLicences(metafile: Metafile): Promise<string> {

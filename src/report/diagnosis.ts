@@ -7,9 +7,12 @@
  * @author Braydon (Rainnny)
  */
 import { groupsOf } from '../core/compare/costs.ts';
-import { ownCostText } from '../core/findings/wording.ts';
+import { ownCostText, tickName } from '../core/findings/wording.ts';
 import { placeText, typesText } from '../core/findings/places/index.ts';
+import { isAverage, playersText } from '../core/result/players.ts';
 import type { Capture, Diagnosis, DiagnosisReport, MachineCause, Owner, ReportResult, ReportText, SettingAdvice } from '../core/result/index.ts';
+import type { OpenReport } from './judge.ts';
+import { SAVED_FILE_NOTICE } from './saved.ts';
 
 const HEAP_TYPES = 15;
 
@@ -29,18 +32,20 @@ export const KINDS = { time: 'time profile', 'lock-wait': 'profile of waiting fo
 const setting = ({ key, file, world, now, reason }: SettingAdvice): string =>
     `- ${key ? quote(key) : ''} is ${now} in ${file}${world ? ` for ${quote(world)}` : ''}. ${reason}`;
 
-function describeReport({ kind, durationMs, platform, playerCount, ping }: DiagnosisReport): string {
+function describeReport(report: DiagnosisReport): string {
+    const { kind, durationMs, slowTicksOverMs, platform, playerCount, ping } = report;
     const length = durationMs ? `, ${durationMs >= 120_000 ? `${Math.round(durationMs / 60_000)} minutes` : `${Math.round(durationMs / 1000)} seconds`}` : '';
     const name = platform?.brand ?? platform?.name;
     const minecraft = platform?.minecraftVersion ? `, Minecraft ${quote(platform.minecraftVersion)}` : '';
-    const players = playerCount !== null ? `, ${playerCount} player${playerCount === 1 ? '' : 's'}` : '';
+    const players = playerCount !== null ? `, ${playersText(playerCount, isAverage(report))}` : '';
     const latency = ping ? `, ping ${amount(ping.medianMs)} ms median and ${amount(ping.p95Ms)} ms p95` : '';
-    return `Report: ${KINDS[kind]}${length}${name ? `, ${platform!.type} ${quote(name)}` : ''}${minecraft}${players}${latency}`;
+    const only = slowTicksOverMs !== null ? `, only ticks over ${slowTicksOverMs} ms` : '';
+    return `Report: ${KINDS[kind]}${length}${only}${name ? `, ${platform!.type} ${quote(name)}` : ''}${minecraft}${players}${latency}`;
 }
 
 /** The short result as text. */
-export function diagnosisText({ report, verdict, suspect, slowdown, capacity, answerable, health, entities, worthChecking, overlaps, machine, groups, heapTypes, uncheckedRules, limits }: Diagnosis): string {
-    const out = [CAUTION, describeReport(report)];
+export function diagnosisText({ notice, report, verdict, suspect, slowdown, capacity, answerable, health, entities, worthChecking, overlaps, machine, groups, heapTypes, uncheckedRules, limits }: Diagnosis): string {
+    const out = [CAUTION, ...(notice !== null ? [notice] : []), describeReport(report)];
     if (verdict) {
         out.push('', `Verdict [${verdict.level}]: ${verdict.headline}`, ...verdict.reasons.map((reason) => `- ${reason}`), ...capture(verdict.capture));
     }
@@ -57,9 +62,9 @@ export function diagnosisText({ report, verdict, suspect, slowdown, capacity, an
     for (const group of groups) {
         out.push('', `${group.title}:`);
         group.problems.forEach((problem, i) => {
-            const perTick = problem.msPerTick !== null ? `, ${amount(problem.msPerTick)} ms per tick` : '';
+            const perTick = problem.msPerTick !== null ? `, ${amount(problem.msPerTick)} ms per ${tickName(report.slowTicksOverMs)}` : '';
             out.push(`${i + 1}. ${percent(problem.percent)}${perTick}: ${problem.title} (${ownerOf(problem.owner)}, ${problem.confidence} confidence)`, `   id ${quote(problem.id)}`);
-            const own = ownCostText(problem, problem.ownCost, report.platform?.type === 'proxy' ? 'proxy' : 'server');
+            const own = ownCostText(problem, problem.ownCost, report.platform?.type === 'proxy' ? 'proxy' : report.platform?.type === 'client' ? 'game' : 'server', report.slowTicksOverMs);
             if (own) {
                 out.push(`   ${own}`);
             }
@@ -103,13 +108,14 @@ export function diagnosisText({ report, verdict, suspect, slowdown, capacity, an
     return out.join('\n');
 }
 
-/** The result without its details. */
-export function diagnosisOf(result: ReportResult): Diagnosis {
+/** The result without its details. `savedFile` as in `OpenReport`. */
+export function diagnosisOf(result: ReportResult, savedFile = false): Diagnosis {
     const { report, findings, rules, heap, runtime } = result;
     return {
         format: 'tickdoctor',
         version: 1,
-        report: { kind: report.kind, durationMs: report.durationMs, platform: report.platform, playerCount: runtime?.playerCount ?? null, ping: runtime?.ping ?? null },
+        notice: savedFile ? SAVED_FILE_NOTICE : null,
+        report: { kind: report.kind, durationMs: report.durationMs, slowTicksOverMs: report.slowTicksOverMs, platform: report.platform, playerCount: report.players, ping: runtime?.ping ?? null },
         verdict: findings?.verdict ?? null,
         suspect: findings?.suspect ?? null,
         slowdown: findings?.slowdown ?? null,
@@ -142,7 +148,7 @@ export function diagnosisOf(result: ReportResult): Diagnosis {
 }
 
 /** Everything a report says in one text: the short result, and the whole task of each problem. */
-export const wholeTask = (result: ReportResult): string => [
-    diagnosisText(diagnosisOf(result)),
+export const wholeTask = ({ result, savedFile }: Pick<OpenReport, 'result' | 'savedFile'>): string => [
+    diagnosisText(diagnosisOf(result, savedFile)),
     ...groupsOf(result).flatMap(({ problems }) => problems.map(({ brief }) => brief)),
 ].join(`\n\n${'-'.repeat(40)}\n\n`);

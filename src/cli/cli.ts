@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { basename, join, resolve as resolvePath } from 'node:path';
+import { basename, resolve as resolvePath } from 'node:path';
 
 import { analyse } from '../core/details/analyze.ts';
 import { analyseAllocations } from '../core/details/alloc.ts';
@@ -13,7 +13,7 @@ import { judgeHealth, modelWithoutThreads, stateOf, type StateSettings } from '.
 import type { PluginUpdate } from '../core/plugins/updates.ts';
 import { healthResult, heapResult, problemIds, profileResult, safeReport, type ReportResult } from '../core/result/index.ts';
 import { load } from './fetch.ts';
-import { homeFolder } from '../files/home.ts';
+import { loadConfig } from '../files/config.ts';
 import { readShipped } from '../files/shipped.ts';
 import { parseTarget } from '../report/target.ts';
 import { recommendFlags } from '../core/runtime/flags.ts';
@@ -104,6 +104,7 @@ Options:
   --config <path>   codebase config. Resolution order: --config, then
                     $TICKDOCTOR_CONFIG, then config.json in ~/.tickdoctor.
                     Optional: without one, frames are not mapped to your source.
+                    Relative paths in it start at its own folder.
   --refresh-index   rebuild the class-to-file index from disk
   --version         print the version
   --help
@@ -116,30 +117,6 @@ Examples:
   tickdoctor ./dump.sparkprofile --rules jvm,paper --no-micro
 `;
 
-/**
- * Loads the source config, most specific first: --config, then
- * $TICKDOCTOR_CONFIG, then config.json in ~/.tickdoctor. Only a file the
- * user named has to exist; without the default one, no source is configured.
- */
-async function loadConfig(explicit?: string): Promise<{ config: Config; path: string | null }> {
-    const named = explicit || process.env['TICKDOCTOR_CONFIG'];
-    const path = named ? resolvePath(named) : join(homeFolder(), 'config.json');
-    let text: string;
-    try {
-        text = await readFile(path, 'utf8');
-    } catch (error) {
-        if (!named && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-            return { config: { codebases: [] }, path: null };
-        }
-        throw new Error(`cannot read config at ${path}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    try {
-        return { config: JSON.parse(text) as Config, path };
-    } catch (error) {
-        throw new Error(`config at ${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
-    }
-}
-
 /** Options whose output is not the whole result in its safe form, which is all that a history keeps. */
 const NOT_SAVED = [
     ['thread', 'the result would hold only some of the threads'],
@@ -148,7 +125,35 @@ const NOT_SAVED = [
     ['explain', 'it prints one problem and not the result'],
     ['flags', 'it prints only advice on flags and not the result'],
     ['scan', 'it reads source code and no report'],
+    ['limit', 'the result would hold as many rows as the limit says'],
+    ['ours', 'the result would hold only your own code'],
 ] as const;
+
+/** The number given to an option that counts rows or minutes. */
+function countOf(option: string, value: string | undefined): number | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (!/^[1-9]\d*$/.test(value)) {
+        throw new Error(`--${option} needs a whole number of 1 or more, not "${value}"`);
+    }
+    return Number(value);
+}
+
+/** A reader such as `head` may close the pipe before everything is written, which is no failure. */
+function ignoreClosedPipes(): void {
+    for (const stream of [process.stdout, process.stderr]) {
+        stream.on('error', (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'EPIPE') {
+                throw error;
+            }
+            // with the notes gone the result can still be written, but without the result nothing is left to do
+            if (stream === process.stdout) {
+                process.exit();
+            }
+        });
+    }
+}
 
 /** Looks for newer versions. Only for `--check-updates`, because it sends the names of the plugins away. */
 async function lookUpUpdates(model: Model): Promise<PluginUpdate[]> {
@@ -167,6 +172,7 @@ function reportAdded(packs: RulePack[]): void {
 }
 
 async function main(): Promise<void> {
+    ignoreClosedPipes();
     if (process.argv[2] === 'compare') {
         const { runCompare } = await import('./compare.ts');
         process.stdout.write(`${await runCompare(process.argv.slice(3))}\n`);
@@ -216,6 +222,10 @@ async function main(): Promise<void> {
         return;
     }
 
+    // all of these are refused before anything is fetched
+    const limit = countOf('limit', values.limit);
+    const badCount = countOf('bad', values.bad);
+
     if (values.save !== undefined) {
         // before anything is fetched, so that no wait ends in a refusal
         checkServerName(values.save);
@@ -227,6 +237,12 @@ async function main(): Promise<void> {
     }
     if (positionals[0] !== undefined && isReference(positionals[0])) {
         throw new Error('a saved result can be compared, or read by an AI agent over MCP. To see everything about a report, open the report itself');
+    }
+
+    if (values.explain !== undefined && (values.flags || values.json)) {
+        throw new Error(values.flags
+            ? '--explain and --flags each print one thing only, so use one of them'
+            : '--explain prints one problem as text. With --json leave it out: the task of each problem is in its "brief"');
     }
 
     const requestedPacks = values.rules?.split(',').map((name) => name.trim());
@@ -249,12 +265,18 @@ async function main(): Promise<void> {
     }
 
     if (doScan) {
+        if (values.flags || values.explain !== undefined) {
+            throw new Error(`scan reads source code and no report, so it cannot be used with ${values.flags ? '--flags' : '--explain'}`);
+        }
         // an explicit directory synthesises a one-file-set codebase so you can
         // point scan at anything without writing a config.json first
         let config: Config;
         let addedRules = namedRules;
         if (scanPath) {
             const abs = resolvePath(scanPath);
+            if (!(await stat(abs).catch(() => null))?.isDirectory()) {
+                throw new Error(`scan needs a folder of source, and there is none at ${abs}`);
+            }
             config = {
                 rulePacks: 'auto',
                 codebases: [{ name: basename(abs) || 'scan', path: abs, sourceRoots: ['.'], packages: [], extensions: ['.java', '.kt', '.kts', '.groovy'] }],
@@ -269,9 +291,9 @@ async function main(): Promise<void> {
             addedRules = [...configuredRuleFiles(config.rulesFiles, loaded.path), ...namedRules];
             process.stderr.write(`· config ${loaded.path} · scanning source\n`);
         }
-        const packs = requestedPacks ?? PACKS;
+        const packs = requestedPacks ?? (config.rulePacks && config.rulePacks !== 'auto' ? config.rulePacks : PACKS);
         reportAdded(addedRules);
-        const report = await scanCodebase(config, resolveRules(packs, addedRules), packs, values.limit ? { limitPerRule: Number(values.limit) } : {});
+        const report = await scanCodebase(config, resolveRules(packs, addedRules), packs, limit === undefined ? {} : { limitPerRule: limit });
         if (values.json) {
             process.stdout.write(
                 `${JSON.stringify(
@@ -361,6 +383,11 @@ async function main(): Promise<void> {
     };
 
     if (decoded.type === 'heap') {
+        if (values.flags || values.explain !== undefined) {
+            throw new Error(values.flags
+                ? 'a heap summary holds no runtime statistics to read flags from. Use --flags with a profile or a health report'
+                : 'a heap summary has no problems to explain. Run TickDoctor without --explain to see what is in memory');
+        }
         const classifier = buildClassifier(config);
         const report = analyseHeap(decoded.data, classifier);
         const updates = await updatesFor(modelWithoutThreads({ metadata: decoded.data.metadata ?? {} }));
@@ -486,15 +513,15 @@ async function main(): Promise<void> {
     // and need per-node attribution, not the execution self-time model.
     if (model.mode === 'ALLOCATION') {
         const alloc = await analyseAllocations(model, lookup, classifier, {
-            limit: values.limit ? Number(values.limit) : 25,
+            limit: limit ?? 25,
         });
         await finish(() => profileResult({ ...judged, allocation: alloc }), () => renderAllocation(alloc, classifier, { stacks: values.stacks, summary }));
         return;
     }
 
     const analysis = await analyse(model, config, lookup, {
-        limit: values.limit ? Number(values.limit) : 12,
-        ...(values.bad ? { badCount: Number(values.bad) } : {}),
+        limit: limit ?? 12,
+        ...(badCount === undefined ? {} : { badCount }),
         onlyOurs,
         micro,
     });

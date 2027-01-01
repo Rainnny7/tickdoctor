@@ -11,6 +11,7 @@
  * @author Braydon (Rainnny)
  */
 import protobuf from 'protobufjs/light.js';
+import { Refused } from './refused.ts';
 import { SCHEMA } from './schema.ts';
 import { decodeThreads } from './threads.ts';
 import type { HealthData, HeapData, PlatformMetadata, SamplerData, SparkType } from './types.ts';
@@ -32,6 +33,13 @@ export type Decoded =
 
 /** A week of minutes. A longer list was made to keep this tool busy, and no comparison of minutes is quick on it. */
 const MAX_WINDOWS = 10_000;
+
+/**
+ * Nearly all top-level fields are heap entries, or the classes a profile names.
+ * The largest reports hold some 40,000. A small file can unpack to millions of
+ * tiny ones, which would take all the memory before anything could be said.
+ */
+const MAX_ENTRIES = 500_000;
 
 const UNREADABLE = 'could not read this spark report: the data is damaged, truncated or not a spark report';
 
@@ -55,6 +63,9 @@ function topLevelFields(reader: WireReader): WireField[] {
     eachField(reader, 0, reader.bytes.length, (id, wireType, start, end) => {
         if (wireType === DELIMITED) {
             reader.fieldEnd(end);
+        }
+        if (fields.length === MAX_ENTRIES) {
+            throw new Refused(`this spark report holds more than ${MAX_ENTRIES} entries, and cannot be read`);
         }
         fields.push({ id, wireType, start, value: reader.position, end });
     });
@@ -171,6 +182,9 @@ export function decode(bytes: Uint8Array, type: SparkType | null): Decoded {
             decoded = { type: 'health', data: decodeWithSchema(MESSAGES.health, bytes, fields) };
         }
     } catch (error) {
+        if (error instanceof Refused) {
+            throw error;
+        }
         cause = error;
     }
     if (!decoded || !hasContent(decoded, type !== null)) {

@@ -1,5 +1,6 @@
 import type { Config } from '../core/format/types.ts';
 import type { CodeRange, CodeToken, Rule } from '../core/rules/index.ts';
+import { PACKS, resolveRules } from '../rules/builtin.ts';
 import { eachOf, repoRelative, sourceFiles, textOf } from './files.ts';
 import { languageOf, readSource } from './read/read.ts';
 import { linesOfCode, statementsOf } from './read/statements.ts';
@@ -54,12 +55,13 @@ export interface ScanReport {
 
 /**
  * A comment that silences patterns which are meant to be there, such as a wrapper that
- * exists to hold them. `tickdoctor:ignore` silences all rules, and with ids after it
- * only those: `// tickdoctor:ignore atomic-contention, regex-recompile`. It covers the
+ * exists to hold them. `tickdoctor:ignore` silences all rules, and with ids directly after
+ * it only those: `// tickdoctor:ignore atomic-contention, regex-recompile`. It covers the
  * comment's own lines, the next line, and the statement that starts there.
  */
-const IGNORE_DIRECTIVE = /tickdoctor:ignore\b[ \t]*([a-z0-9,\- \t]*)/i;
-const RULE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/;
+const IGNORE_DIRECTIVE = /tickdoctor:ignore\b/i;
+/** One more word after the directive, on the same line. */
+const NEXT_WORD = /[ \t,]*([a-z0-9-]+)/iy;
 /** Longer lines are generated or minified code, which nobody reads advice about. */
 const MAX_LINE = 2_000;
 const FILES_AT_ONCE = 256;
@@ -90,13 +92,24 @@ function appliesTo(rule: Rule, file: string): boolean {
     return !rule.tags.includes('kotlin') || file.endsWith('.kt') || file.endsWith('.kts');
 }
 
-function ignoresOf(tokens: Tokens, statementOf: Int32Array): Ignore[] {
+/** The ids directly after a directive. The first word that is no id of a rule starts the reason. */
+function ignoredIds(comment: string, from: number, known: Set<string>): string[] {
+    const ids: string[] = [];
+    NEXT_WORD.lastIndex = from;
+    for (let word = NEXT_WORD.exec(comment); word && known.has(word[1]!); word = NEXT_WORD.exec(comment)) {
+        ids.push(word[1]!);
+    }
+    return ids;
+}
+
+function ignoresOf(tokens: Tokens, statementOf: Int32Array, known: Set<string>): Ignore[] {
     return tokens.comments.flatMap(({ start, end, line, endLine }): Ignore[] => {
-        const directive = IGNORE_DIRECTIVE.exec(tokens.text.slice(start, end));
+        const comment = tokens.text.slice(start, end);
+        const directive = IGNORE_DIRECTIVE.exec(comment);
         if (!directive) {
             return [];
         }
-        const rules = directive[1]!.split(/[\s,]+/).filter((id) => RULE_ID.test(id));
+        const rules = ignoredIds(comment, directive.index + directive[0].length, known);
         const next = tokens.start.subarray(0, tokens.count).findIndex((position) => position >= end);
         const startsBelow = next >= 0 && tokens.line[next]! <= endLine + 1 && (next === 0 || statementOf[next] !== statementOf[next - 1]);
         const isAlone = next <= 0 || tokens.line[next - 1]! < line;
@@ -130,6 +143,13 @@ function hitsIn(tokens: Tokens, rules: Rule[], statements: ReturnType<typeof sta
         statementCode.forEach((statement, i) => {
             matcher.inStatement(statement).forEach((range) => add(statements.lists[i]!, range));
         });
+        // asked once for each line and statement: one long line can hold thousands of hits
+        const answers = new Map<CodeToken[], boolean>();
+        const excused = (code: CodeToken[]): boolean => {
+            const answer = answers.get(code) ?? matcher.excuses(code);
+            answers.set(code, answer);
+            return answer;
+        };
         const kept: Hit[] = [];
         for (const hit of found.sort((a, b) => a.at - b.at || b.end - a.end)) {
             const last = kept.at(-1);
@@ -137,7 +157,7 @@ function hitsIn(tokens: Tokens, rules: Rule[], statements: ReturnType<typeof sta
             if (last && (hit.at <= last.end || tokens.line[hit.at] === tokens.line[last.at])) {
                 continue;
             }
-            if (!matcher.excuses(lineCode[lines.of[hit.at]!]!) && !matcher.excuses(statementCode[statements.of[hit.at]!]!)) {
+            if (!excused(lineCode[lines.of[hit.at]!]!) && !excused(statementCode[statements.of[hit.at]!]!)) {
                 kept.push(hit);
             }
         }
@@ -167,6 +187,8 @@ function methodAt({ types }: SourceFile, line: number): string | null {
 export async function scanCodebase(config: Config, rules: Rule[], packs: readonly string[], opts: { limitPerRule?: number } = {}): Promise<ScanReport> {
     const scannable = rules.filter((rule) => rule.scan);
     const results = new Map(scannable.map((rule) => [rule.id, { rule, matches: [] as ScanMatch[], files: new Set<string>() }]));
+    // also the ids of packs that this scan leaves out, so that naming one does not silence all the others
+    const known = new Set([...resolveRules(PACKS), ...rules].map(({ id }) => id));
     let filesScanned = 0;
     let suppressed = 0;
 
@@ -181,7 +203,7 @@ export async function scanCodebase(config: Config, rules: Rule[], packs: readonl
         if (hits.length === 0) {
             return;
         }
-        const ignores = ignoresOf(tokens, statements.of);
+        const ignores = ignoresOf(tokens, statements.of, known);
         const source = tokens.language === 'groovy' ? null : readSource(text, file, tokens);
         const repoPath = repoRelative(config, file);
         const lines = text.split('\n');
@@ -207,9 +229,14 @@ export async function scanCodebase(config: Config, rules: Rule[], packs: readonl
         const part = files.slice(from, from + FILES_AT_ONCE);
         const texts = await eachOf(part, ({ file }) => textOf(file));
         texts.forEach((text, i) => {
-            if (text !== null) {
-                filesScanned++;
+            if (text === null) {
+                return;
+            }
+            try {
                 scanFile(part[i]!.file, text);
+                filesScanned++;
+            } catch {
+                // one file that is too strange to read must not end the scan of all others
             }
         });
     }

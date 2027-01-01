@@ -359,3 +359,39 @@ test('collector and compiler frames are told apart on every collector', () => {
     assert.equal(nativeWorkKind('libjvm.so', 'CompiledMethod::oop_at'), 'vm', 'reads a constant, compiles nothing');
     assert.equal(nativeWorkKind('java.lang.Compiler', 'compile'), null, 'a Java class is not JVM work');
 });
+
+test('a library that sleeps between rounds or waits for a peer is idle', () => {
+    const thread = ['java.lang.Thread#run'];
+    const napping = ['java.lang.Object#wait', 'java.lang.Object#wait0'];
+    const cases: Array<[string, string[]]> = [
+        ['local netty loop', ['io.netty.channel.local.LocalIoHandler#run', ...PARK]],
+        ['file watcher', ['sun.nio.fs.WindowsWatchService$Poller#run', 'sun.nio.fs.WindowsNativeDispatcher#GetQueuedCompletionStatus0']],
+        ['file watcher on Linux', ['sun.nio.fs.LinuxWatchService$Poller#run', 'sun.nio.fs.LinuxWatchService#poll']],
+        ['address listener', ['sun.net.dns.ResolverConfigurationImpl$AddressChangeListener#run', 'sun.net.dns.ResolverConfigurationImpl#notifyAddrChange0']],
+        ['virtual thread unblocker', ['java.lang.VirtualThread#unblockVirtualThreads', 'java.lang.VirtualThread#takeVirtualThreadListToUnblock']],
+        ['HTTP connections kept open', ['sun.net.www.http.KeepAliveCache#run', 'java.lang.Thread#sleep']],
+        ['H2 writer', ['org.h2.mvstore.MVStore$BackgroundWriterThread#run', ...napping]],
+        ['MongoDB events', ['com.mongodb.internal.connection.AsynchronousClusterEventListener#publishEvents', 'java.util.concurrent.LinkedBlockingQueue#take', ...PARK]],
+        ['shaded OkHttp pool', ['com.example.shaded.okhttp3.ConnectionPool#lambda$new$0', ...napping]],
+        ['shaded websocket writer', ['com.example.shaded.ws.client.WritingThread#waitForFrames', ...napping]],
+        ['shaded websocket reader', ['com.example.shaded.ws.client.ReadingThread#main', 'com.example.shaded.ws.client.WebSocketInputStream#readBytes', 'sun.nio.ch.Net#poll']],
+        ['XNIO pool', ['org.jboss.threads.EnhancedQueueExecutor$PoolThreadNode#park', ...PARK]],
+        ['frame limit', ['net.minecraft.client.FramerateLimiter#limitDisplayFPS', ...PARK]],
+        ['chunk builder', ['net.caffeinemc.mods.sodium.client.render.chunk.compile.executor.ChunkJobQueue#waitForNextJob', 'java.util.concurrent.Semaphore#acquire', ...PARK]],
+        ['sound engine', ['net.minecraft.client.sounds.SoundEngineExecutor#waitForTasks', ...PARK]],
+    ];
+    for (const [name, frames] of cases) {
+        assert.equal(read([...thread, ...frames]), 'idle', name);
+    }
+
+    assert.match(
+        read([...thread, 'org.h2.mvstore.MVStore$BackgroundWriterThread#run', 'org.h2.mvstore.MVStore#commit', 'sun.nio.ch.FileDispatcherImpl#write0']),
+        /^blocked: database/,
+        'what a round does is no sleep',
+    );
+    assert.match(
+        read([...TICK, 'org.h2.mvstore.MVStore#commit', ...napping]),
+        /^blocked: database/,
+        'a tick that waits for the database',
+    );
+});

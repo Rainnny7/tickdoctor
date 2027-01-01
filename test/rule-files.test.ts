@@ -176,7 +176,9 @@ test('a report says what can be checked in it', () => {
 test('a setting is found in the file its server version keeps it in', () => {
     const settings = readSettings();
     const place = (platform: Platform, minecraft: string | null) => findSetting(settings, 'activation-range-monsters', { platform, minecraft });
-    assert.equal(place('paper', '26.3').place?.file, 'spigot.yml');
+    for (const minecraft of ['1.21', '26.3']) {
+        assert.equal(place('paper', minecraft).place?.file, 'spigot.yml', minecraft);
+    }
     assert.equal(place('paper', '26.4').place?.file, 'config/paper-world-defaults.yml');
     assert.equal(place('spigot', '26.4').place?.file, 'spigot.yml');
     assert.deepEqual({ ...place('folia', '26.4'), setting: null }, { setting: null, place: null, reason: 'version not covered' });

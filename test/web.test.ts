@@ -15,11 +15,15 @@ import { promisify } from 'node:util';
 import { createContext, runInContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import { buildPage, buildWorker } from '../build/web.ts';
-import type { ReportResult } from '../src/core/result/types.ts';
+import type { Comparison, MethodChange, ProblemChange, ReportResult, ServerChange } from '../src/core/result/types.ts';
+import { SAVED_FILE_NOTICE } from '../src/report/saved.ts';
 import { codeIn, readAddress, writeAddress } from '../web/address.ts';
+import { linePath } from '../web/view/line.ts';
+import { outcome } from '../web/view/outcome.ts';
 import type { Answer, Request } from '../web/worker/messages.ts';
 import { IDLE, madeUpHealth, madeUpReport, SHOP, ZOMBIE, type MadeUp } from './support/madeup.ts';
 import { encode } from './support/raw.ts';
+import { made } from './support/results.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const HEAP = join(ROOT, 'test', 'support', 'fixture.sparkheap');
@@ -34,6 +38,11 @@ after(() => rm(folder, { recursive: true, force: true }));
 
 const profile = (options: MadeUp): Uint8Array => encode('spark.SamplerData', madeUpReport({ players: 30, minutes: 4, ...options }));
 
+/** As browsers had it until late in 2023, which the page still supports. */
+class OldUrl extends URL {
+    static override canParse = undefined as never;
+}
+
 /** The worker of the page, without `eval` and with the given network. */
 function startWorker(fetchReport: typeof fetch): (request: Request) => Promise<Answer[]> {
     let receive: (event: { data: Request }) => void = () => assert.fail('the worker listens to nothing');
@@ -44,7 +53,7 @@ function startWorker(fetchReport: typeof fetch): (request: Request) => Promise<A
         },
         postMessage: (answer: Answer) => hear(answer),
     };
-    const context = createContext({ self, fetch: fetchReport, Blob, Response, DecompressionStream, TextDecoder, TextEncoder, URL, AbortSignal, performance, setTimeout, clearTimeout }, { codeGeneration: { strings: false, wasm: false } });
+    const context = createContext({ self, fetch: fetchReport, Blob, Response, DecompressionStream, TextDecoder, TextEncoder, URL: OldUrl, AbortSignal, performance, setTimeout, clearTimeout }, { codeGeneration: { strings: false, wasm: false } });
     runInContext(worker, context);
     return (request) => new Promise((resolve) => {
         const answers: Answer[] = [];
@@ -153,5 +162,47 @@ test('an address holds codes only, and is read back as it was written', () => {
     assert.deepEqual(readAddress(`#${address}`), comparison);
     assert.deepEqual(readAddress('#abcdef1234'), { kind: 'report', code: 'abcdef1234' });
     assert.deepEqual(readAddress(''), { kind: 'start' });
+    assert.deepEqual(readAddress(`#${address.replace(',', '%2C')}`), comparison, 'some programs change the commas of a link');
     assert.throws(() => readAddress('#<img src=x>'));
+    assert.throws(() => readAddress('#%2'));
+});
+
+test('a saved result is marked as one, and a report is not', async () => {
+    const open = async (content: string | Uint8Array): Promise<Extract<Answer, { kind: 'opened' }>> => {
+        const last = (await startWorker(noNetwork)({ kind: 'open', source: { file: new File([content as Uint8Array<ArrayBuffer>], 'x') } })).at(-1)!;
+        assert.equal(last.kind, 'opened', JSON.stringify(last));
+        return last as Extract<Answer, { kind: 'opened' }>;
+    };
+    const saved = await open(JSON.stringify(made({ problems: [['tick/plugin:Shop', 40, 4]] })));
+    assert.equal(saved.savedFile, true);
+    assert.equal(saved.task.split('\n')[1], SAVED_FILE_NOTICE);
+    const report = await open(profile({ stacks: [[SHOP, 90_000]] }));
+    assert.equal(report.savedFile, false);
+    assert.ok(!report.task.includes(SAVED_FILE_NOTICE));
+});
+
+test('the headline of a comparison claims no more than is proven', () => {
+    const say = (server: ServerChange['status'], ...statuses: Array<ProblemChange['status']>): [string, string, string] => {
+        const change = { status: server, text: 'About the server.', tps: { before: null, after: null } } as ServerChange;
+        const problems = statuses.map((status, i) => ({
+            id: `tick/${i}`, title: `Cost ${i}`, status, unit: 'ms per tick', cost: { before: 3, after: 1 }, methods: [] as MethodChange[], reason: null,
+        }) as unknown as ProblemChange);
+        const { severity, word, text } = outcome({ server: change, problems, changes: [], load: null } as unknown as Comparison, change);
+        return [severity, word, text];
+    };
+    assert.deepEqual(say('better', 'fixed').slice(0, 2), ['good', 'It got better']);
+    assert.deepEqual(say('worse').slice(0, 2), ['bad', 'It got worse']);
+    assert.deepEqual(say('better', 'new').slice(0, 2), ['warning', 'Better and worse']);
+    assert.deepEqual(say('cannot-tell', 'cannot-tell'), ['unknown', 'No change is proven', 'About the server.']);
+    const [severity, word, text] = say('cannot-tell', 'better', 'cannot-tell');
+    assert.deepEqual([severity, word], ['good', 'A cost went down']);
+    assert.match(text, /^Cost 0 costs less \(.*\)\. For the server as a whole no change is proven\.$/);
+    assert.deepEqual(say('unchanged', 'new', 'worse').slice(0, 2), ['bad', 'Some costs went up']);
+    assert.deepEqual(say('cannot-tell', 'fixed', 'new').slice(0, 2), ['warning', 'Costs went down and up']);
+});
+
+test('a chart leaves gaps where a minute is unknown and still shows a minute between two gaps', () => {
+    const draw = (...values: Array<number | null>) => linePath(values, (i) => i, (value) => value);
+    assert.deepEqual(draw(1, 2, null, 3, null, 4, 5), { line: 'M0.0 1.0L1.0 2.0M5.0 4.0L6.0 5.0', dots: 'M3.0 3.0h0' });
+    assert.deepEqual(draw(7, null), { line: '', dots: 'M0.0 7.0h0' });
 });

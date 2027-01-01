@@ -6,6 +6,7 @@
  *
  * @author Braydon (Rainnny)
  */
+import { compareVersions, parseVersion } from '../plugins/versions.ts';
 import { AREAS, CONTEXTS } from './areas.ts';
 import type { Pick } from './pick.ts';
 import { proxyGuide } from './proxy/texts.ts';
@@ -36,6 +37,17 @@ export interface GuideSubject {
     block: boolean;
     /** Name of the server fork, or null on the common servers. */
     fork: string | null;
+    /** Minecraft version, or null when the report does not say. */
+    minecraft: string | null;
+}
+
+/** The first Minecraft version with the randomTickSpeed game rule. */
+const RANDOM_TICK_SPEED_SINCE = parseVersion('1.8')!;
+
+/** Whether this version is older than the game rule. An unknown one counts as newer, like nearly all servers. */
+function withoutRandomTickSpeed(minecraft: string | null): boolean {
+    const version = minecraft === null ? null : parseVersion(minecraft);
+    return version !== null && (compareVersions(version, RANDOM_TICK_SPEED_SINCE) ?? 0) < 0;
 }
 
 const safe = (...texts: string[]): Advice[] => texts.map((text) => ({ text, gameplay: null, from: null }));
@@ -140,6 +152,9 @@ function guideForServer(subject: GuideSubject): Guide {
                     explanation: 'What one kind of block does when it is used or updated.',
                     advice: safe('Find where many of these blocks are active, such as farms and redstone machines. This report does not say where they are.'),
                 };
+            }
+            if (pick.area === 'random-ticks' && withoutRandomTickSpeed(subject.minecraft)) {
+                return { explanation: AREAS[pick.area].explanation, advice: safe('Check whether farms, chunk loaders or a large view distance keep many chunks loaded. Every loaded chunk adds to this cost.') };
             }
             const guide = pick.area ? AREAS[pick.area] : pick.context ? CONTEXTS[pick.context] : null;
             return guide

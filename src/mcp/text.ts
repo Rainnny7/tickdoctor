@@ -18,7 +18,7 @@ export const diagnoseText = (diagnosis: Diagnosis): string => (diagnosis.groups.
     : diagnosisText(diagnosis));
 
 /** The answer of `explain_problem`: the task, and the evidence that is not in it. */
-export function explanationText({ group, problem }: Explanation): string {
+export function explanationText({ notice, group, problem }: Explanation): string {
     const { evidence, developer } = problem;
     const more: string[] = [];
     // the developer's part names them already
@@ -32,7 +32,7 @@ export function explanationText({ group, problem }: Explanation): string {
         const { present, of, lowestPercent, highestPercent } = evidence.minutes;
         more.push(`- present in ${present} of ${of} minutes, ${percent(lowestPercent)} to ${percent(highestPercent)} of the group`);
     }
-    return [`Problem ${quote(problem.id)} in the group "${group}"`, '', problem.brief, ...(more.length ? ['', 'MORE EVIDENCE', ...more] : [])].join('\n');
+    return [...(notice !== null ? [notice, ''] : []), `Problem ${quote(problem.id)} in the group "${group}"`, '', problem.brief, ...(more.length ? ['', 'MORE EVIDENCE', ...more] : [])].join('\n');
 }
 
 function tree(nodes: PathNode[], depth = 0): string[] {

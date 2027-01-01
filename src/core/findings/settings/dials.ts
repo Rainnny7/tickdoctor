@@ -97,19 +97,31 @@ const AREA_SETTINGS: Partial<Record<AreaId | ContextId, SettingUse>> = {
 const ITEMS = use(['merge-radius-item', 'item-despawn-rate'], ['activation-range-misc']);
 
 /** Kinds of entities and blocks that have settings of their own, by class. The first match counts. */
+/** What stops helping once mobs are packed into one place. */
+const CROWDING: string[] = ['max-entity-collisions', 'max-entity-cramming'];
+
 const CLASS_SETTINGS: Array<[RegExp, SettingUse]> = [
     [/\.world\.entity\.item\.ItemEntity\b/, ITEMS],
     [/\.world\.entity\.ExperienceOrb\b/, use(['merge-radius-experience'], ['activation-range-misc'])],
     [/\.world\.entity\.projectile\.(\w+\.)*\w*Arrow\b/, use(['arrow-despawn-rate'], ['activation-range-misc'])],
-    [/\.world\.entity\.(raid\.|monster\.(\w+\.)*(Pillager|Vindicator|Evoker|Ravager|Witch|Illusioner)\b)/, use(['activation-range-raiders'], ['max-entity-collisions', 'max-entity-cramming'])],
+    // these have no activation range to lower: Paper ticks them however far away the players are
+    [/\.world\.entity\.(item\.(PrimedTnt|FallingBlockEntity)|LightningBolt)\b/, NONE],
+    // from here on the order of Paper's ActivationType, which goes by what a class is and not by the package it is in
+    [/\.world\.entity\.animal\.(\w+\.)*(Squid|GlowSquid|Dolphin|AbstractFish|AbstractSchoolingFish|Cod|Salmon|Pufferfish|TropicalFish|Tadpole|AbstractNautilus|Nautilus|ZombieNautilus|WaterAnimal|AgeableWaterCreature)\b/, use(['activation-range-water'])],
+    [/\.world\.entity\.npc\.(\w+\.)*Villager\b/, use(['activation-range-villagers'], CROWDING)],
+    // the base class of villagers and wandering traders
+    [/\.world\.entity\.npc\.(\w+\.)*AbstractVillager\b/, use(['activation-range-villagers', 'activation-range-animals'], CROWDING)],
     [/\.world\.entity\.monster\.(Phantom|Ghast)\b/, use(['activation-range-flying-monsters'])],
-    [/\.world\.entity\.monster\./, use(['activation-range-monsters'], ['max-entity-collisions', 'max-entity-cramming'])],
-    [/\.world\.entity\.npc\./, use(['activation-range-villagers'], ['max-entity-collisions', 'max-entity-cramming'])],
-    [/\.world\.entity\.animal\.(\w+\.)*(Squid|GlowSquid|Dolphin|Cod|Salmon|Pufferfish|TropicalFish|WaterAnimal)\b/, use(['activation-range-water'])],
-    [/\.world\.entity\.animal\./, use(['activation-range-animals'], ['max-entity-collisions', 'max-entity-cramming'])],
+    [/\.world\.entity\.(raid\.|monster\.(\w+\.)*(AbstractIllager|SpellcasterIllager|Pillager|Vindicator|Evoker|Ravager|Witch|Illusioner)\b)/, use(['activation-range-raiders'], CROWDING)],
+    // not Enemy, so Paper counts them as animals
+    [/\.world\.entity\.(ambient\.|TamableAnimal\b|monster\.(\w+\.)*(Strider|SulfurCube)\b|npc\.(\w+\.)*WanderingTrader\b)/, use(['activation-range-animals'], CROWDING)],
+    // the base class of slimes, which are monsters, and sulfur cubes, which are not
+    [/\.world\.entity\.monster\.(\w+\.)*AbstractCubeMob\b/, use(['activation-range-monsters', 'activation-range-animals'], CROWDING)],
+    [/\.world\.entity\.monster\./, use(['activation-range-monsters'], CROWDING)],
+    [/\.world\.entity\.animal\./, use(['activation-range-animals'], CROWDING)],
     [/\.HopperBlockEntity\b/, use(['hopper-check', 'hopper-transfer'])],
     // another block or entity has nothing in common with the usual ones
-    [/\.world\.(entity\.(decoration|vehicle|projectile|player|boss|Display)|level\.block\.entity)\b/, NONE],
+    [/\.world\.(entity\.(decoration|vehicle|projectile|player|boss|Display)|entity\.npc|level\.block\.entity)\b/, NONE],
 ];
 
 /** Rules of this tool that speak of a setting, for costs that belong to no area. */

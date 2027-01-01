@@ -15,6 +15,7 @@ import { readShipped } from '../files/shipped.ts';
 import { historyAnswer } from '../history/answer.ts';
 import { diagnosisOf } from '../report/diagnosis.ts';
 import type { OpenReport } from '../report/judge.ts';
+import { SAVED_FILE_NOTICE } from '../report/saved.ts';
 import { createReports } from './reports.ts';
 import { comparisonText, diagnoseText, explanationText, historyText, pathsText } from './text.ts';
 
@@ -25,6 +26,9 @@ const MAX_SKIPPED = 10;
 const MAX_INPUT = 1000;
 
 const MAX_SERVER_NAME = 40;
+/** Text and data of one answer together, in characters. Many times the largest that a real report gives. */
+const MAX_ANSWER = 600_000;
+const MAX_ERROR = 20_000;
 
 type Json = Record<string, unknown>;
 
@@ -136,12 +140,12 @@ export function createServer(): Server {
     const answer = async (name: string, report: string, id: string | null): Promise<{ text: string; structured: Diagnosis | Explanation | PathsAnswer }> => {
         const opened = await openReport(report);
         if (id === null) {
-            const structured = diagnosisOf(opened.result);
+            const structured = diagnosisOf(opened.result, opened.savedFile);
             return { text: diagnoseText(structured), structured };
         }
         const { group, problem } = find(opened, id);
         if (name === 'explain_problem') {
-            const structured: Explanation = { format: 'tickdoctor', version: 1, group: group.title, problem };
+            const structured: Explanation = { format: 'tickdoctor', version: 1, notice: opened.savedFile ? SAVED_FILE_NOTICE : null, group: group.title, problem };
             return { text: explanationText(structured), structured };
         }
         const paths = await opened.pathsOf(id);
@@ -176,7 +180,11 @@ export function createServer(): Server {
 
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }): Promise<CallToolResult> => {
-        const failed = (text: string): CallToolResult => ({ isError: true, content: [{ type: 'text', text }] });
+        const failed = (text: string): CallToolResult => ({ isError: true, content: [{ type: 'text', text: text.slice(0, MAX_ERROR) }] });
+        // each text of a saved result is cut, but a made-up file can still hold very many of them
+        const answered = (text: string, structured: object): CallToolResult => (text.length + JSON.stringify(structured).length > MAX_ANSWER
+            ? failed('the answer would be far larger than any real report gives, so it is not sent')
+            : { content: [{ type: 'text', text }], structuredContent: structured as Json });
         const tool = tools.find(({ name }) => name === params.name);
         if (!tool) {
             return failed(`there is no such tool. Tools: ${tools.map(({ name }) => name).join(', ')}`);
@@ -194,7 +202,7 @@ export function createServer(): Server {
             }
             try {
                 const comparison = await compare(before, after);
-                return { content: [{ type: 'text', text: comparisonText(comparison) }], structuredContent: comparison as unknown as Json };
+                return answered(comparisonText(comparison), comparison);
             } catch (error) {
                 return failed(error instanceof Error ? error.message : 'something went wrong');
             }
@@ -206,7 +214,7 @@ export function createServer(): Server {
             }
             try {
                 const structured = await history(text('server'));
-                return { content: [{ type: 'text', text: historyText(structured) }], structuredContent: structured as unknown as Json };
+                return answered(historyText(structured), structured);
             } catch (error) {
                 return failed(error instanceof Error ? error.message : 'something went wrong');
             }
@@ -217,7 +225,7 @@ export function createServer(): Server {
         }
         try {
             const { text: content, structured } = await answer(tool.name, text('report')!, tool.name === 'diagnose' ? null : text('problem'));
-            return { content: [{ type: 'text', text: content }], structuredContent: structured as unknown as Json };
+            return answered(content, structured);
         } catch (error) {
             return failed(error instanceof Error ? error.message : 'something went wrong');
         }

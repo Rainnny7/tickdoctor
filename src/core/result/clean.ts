@@ -215,6 +215,9 @@ function cleanWorlds({ total_entities, entity_counts, worlds = [], game_rules = 
     };
 }
 
+/** A game client writes -1 for players, since it does not know them. */
+const isCount = (players: number | undefined): players is number => players !== undefined && players >= 0;
+
 /** The value of a game rule when it is a number or a switch, and otherwise nothing. */
 const plainRule = (value: string): string => (/^(?:true|false)$/.test(value) || typeof plainValue(value, 0) === 'number' ? value : '');
 
@@ -233,7 +236,7 @@ function cleanStatistics(from: PlatformStatistics): PlatformStatistics {
         ...(tps ? { tps } : {}),
         ...(mspt ? { mspt } : {}),
         ...(ping ? { ping } : {}),
-        ...(player_count !== undefined ? { player_count } : {}),
+        ...(isCount(player_count) ? { player_count } : {}),
         ...(world ? { world: cleanWorlds(world) } : {}),
     };
 }
@@ -244,7 +247,7 @@ function cleanStatistics(from: PlatformStatistics): PlatformStatistics {
  */
 function cleanWindows(windows: Record<string, WindowStatistics>, platform: PlatformMetadata | undefined): Record<string, WindowStatistics> {
     if (platform?.type !== 'PROXY') {
-        return windows;
+        return Object.fromEntries(Object.entries(windows).map(([id, { players, ...measured }]) => [id, { ...measured, ...(isCount(players) ? { players } : {}) }]));
     }
     return Object.fromEntries(Object.entries(windows).map(([id, { ticks, tps, mspt_median, mspt_max, players, entities, tile_entities, chunks, ...measured }]) => [id, measured]));
 }

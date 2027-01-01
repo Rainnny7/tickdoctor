@@ -8,6 +8,7 @@
  *
  * @author Braydon (Rainnny)
  */
+import { playersText } from '../../result/players.ts';
 import { ONE_MOMENT, placeText } from '../places/index.ts';
 import { show } from '../settings/advice.ts';
 import type { Measure, Part, Problem, SettingAdvice } from '../types.ts';
@@ -41,27 +42,27 @@ const sentence = (text: string): string => (/[.!?:]$/.test(text) ? text : `${tex
 
 function costLine({ cost }: Problem, { threads, measure, slowTicksOverMs }: BriefContext): string {
     const of = measure === 'allocation' ? `of the memory allocated on ${threads}` : measure === 'lock-wait' ? `of the time spent waiting for locks on ${threads}` : `of the busy time of ${threads}`;
-    const tick = slowTicksOverMs === null ? 'tick' : `recorded tick (only ticks over ${Math.round(slowTicksOverMs)} ms were recorded)`;
+    const tick = slowTicksOverMs === null ? 'tick' : `recorded slow tick (only ticks over ${Math.round(slowTicksOverMs)} ms were recorded)`;
     const each = cost.msPerTick !== null ? `, ${cost.msPerTick.toFixed(cost.msPerTick < 10 ? 2 : 0)} ms per ${tick}`
         : cost.megabytesPerSecond !== null ? `, ${cost.megabytesPerSecond.toFixed(1)} MB per second` : '';
     return `${cost.percent.toFixed(1)}% ${of}${each}`;
 }
 
 /** What a plugin costs without the server work it triggers. */
-function ownLine({ cost, ownCost }: Problem, { proxy }: BriefContext): string[] {
+function ownLine({ cost, ownCost }: Problem, { proxy, client, slowTicksOverMs }: BriefContext): string[] {
     if (!ownCost) {
         return [];
     }
     if (cost.percent - ownCost.percent < 0.1) {
         return ['All of that is its own: its methods and the libraries they call.'];
     }
-    const each = ownCost.msPerTick !== null ? ` (${ownCost.msPerTick.toFixed(ownCost.msPerTick < 10 ? 2 : 0)} ms per tick)` : '';
-    return [`Of that, ${ownCost.percent.toFixed(1)}%${each} is its own: its methods and the libraries they call. The rest is ${proxy ? 'proxy' : 'server'} work it triggers.`];
+    const each = ownCost.msPerTick !== null ? ` (${ownCost.msPerTick.toFixed(ownCost.msPerTick < 10 ? 2 : 0)} ms per ${slowTicksOverMs === null ? 'tick' : 'recorded slow tick'})` : '';
+    return [`Of that, ${ownCost.percent.toFixed(1)}%${each} is its own: its methods and the libraries they call. The rest is ${client ? 'game' : proxy ? 'proxy' : 'server'} work it triggers.`];
 }
 
 function reportLine({ platform, players, seconds, client, proxy }: BriefContext): string {
     const length = seconds === null ? '' : seconds < 120 ? `, recorded for ${Math.round(seconds)} seconds` : `, recorded for ${Math.round(seconds / 60)} minutes`;
-    return `a spark report of ${platform ? quote(platform) : client ? 'a game client' : proxy ? 'a proxy' : 'a server'}${players ? ` with ${players} player${players === 1 ? '' : 's'} on` : ''}${length}`;
+    return `a spark report of ${platform ? quote(platform) : client ? 'a game client' : proxy ? 'a proxy' : 'a server'}${players ? ` with ${playersText(players, !proxy)}` : ''}${length}`;
 }
 
 /** What one setting is set to, and what to do with it. */

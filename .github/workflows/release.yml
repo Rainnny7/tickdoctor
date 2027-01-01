@@ -29,6 +29,11 @@ jobs:
       - run: npm pack && mv tickdoctor-*.tgz dist/tickdoctor.tgz
       - run: sha256sum tickdoctor.mjs tickdoctor.tgz > sha256sums.txt
         working-directory: dist
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "TickDoctor $GITHUB_REF_NAME" --generate-notes dist/tickdoctor.mjs dist/tickdoctor.tgz dist/sha256sums.txt
+      # a version such as 1.1.0-beta.1 must not be what the address of the latest release gives
+      - name: Publish the release
+        run: |
+          prerelease=
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=--prerelease; fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag $prerelease --title "TickDoctor $GITHUB_REF_NAME" --generate-notes dist/tickdoctor.mjs dist/tickdoctor.tgz dist/sha256sums.txt
         env:
           GH_TOKEN: ${{ github.token }}

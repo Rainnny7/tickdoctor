@@ -10,11 +10,11 @@ import { join, sep } from 'node:path';
 import { build, type BuildOptions, type Plugin } from 'esbuild';
 import protobuf from 'protobufjs/light.js';
 import { SCHEMA } from '../src/core/format/schema.ts';
-import { bundledLicences } from './licences.ts';
+import { bundledLicences, ownLicence } from './licences.ts';
 import { packageVersion, ROOT, shippedFiles } from './shipped.ts';
 
 const OUTPUT = join(ROOT, 'dist', 'web');
-/** Browsers from 2023. The page says so to older ones. */
+/** Browsers from mid-2023. The page says so to older ones. */
 const TARGET = ['chrome111', 'firefox114', 'safari16.4'];
 
 /** FNV-1a. It only has to tell the few hundred functions of one build apart, and the build checks that it does. */
@@ -149,7 +149,7 @@ export async function buildPage(): Promise<Record<string, string>> {
         'page.js': page.text,
         'theme.js': theme.text,
         'favicon.svg': favicon,
-        'licences.txt': `TickDoctor ${packageVersion()} is GPL-3.0-or-later. Its source: https://github.com/Rainnny7/tickdoctor\n\nPackages inside this page\n\n${licences}\n`,
+        'licences.txt': `TickDoctor ${packageVersion()} is GPL-3.0-or-later. Its source: https://github.com/Rainnny7/tickdoctor\n\n${await ownLicence()}\n\nPackages inside this page\n\n${licences}\n`,
     };
 }
 

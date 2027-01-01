@@ -16,7 +16,7 @@ rules:
     tags: [velocity]
     when:
       frame:
-        class: [com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder, com.velocitypowered.proxy.protocol.netty.MinecraftCompressDecoder]
+        class: com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder
     why: >-
       The proxy compresses everything above a certain size that it sends. A higher level takes more
       time for each packet and saves less and less data.
@@ -35,6 +35,8 @@ rules:
         - [com.velocitypowered.natives.compression.LibdeflateVelocityCompressor#deflate, com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder#handleCompressed, com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder#encode, io.netty.handler.codec.MessageToByteEncoder#write]
       miss:
         - [com.velocitypowered.proxy.protocol.netty.MinecraftCipherEncoder#encode, io.netty.handler.codec.MessageToMessageEncoder#write]
+        # unpacking what arrives is no matter of the level
+        - [com.velocitypowered.natives.compression.LibdeflateVelocityCompressor#inflate, com.velocitypowered.proxy.protocol.netty.MinecraftCompressDecoder#decode, io.netty.handler.codec.MessageToMessageDecoder#channelRead]
 
   - id: velocity-pings
     title: Many pings of the server list

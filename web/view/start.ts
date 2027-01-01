@@ -10,9 +10,9 @@ import { h } from './dom.ts';
 
 /** How to record a report. */
 export function startView(): HTMLElement {
-    const way = (title: string, text: string, line: string): HTMLElement => h('div', {}, h('h3', {}, title), h('p', {}, text), command(line));
+    const way = (title: string, text: string, line: string): HTMLElement => h('div', {}, h('h2', {}, title), h('p', {}, text), command(line));
     return h('article', { class: 'start' },
-        h('h2', {}, 'No report yet?'),
+        h('h1', {}, 'No report yet?'),
         h('p', {}, 'spark is built into newer Paper servers. For others, get it from ', h('a', { href: 'https://spark.lucko.me/download' }, 'spark.lucko.me'), '. Run one of these in the game or the console while the problem is happening, with your players on. spark prints a link when the time is up.'),
         h('div', { class: 'ways' },
             way('The server lags', 'Records ten minutes.', '/spark profiler start --timeout 600'),

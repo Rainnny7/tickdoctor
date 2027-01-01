@@ -19,8 +19,8 @@ when it was made cannot be saved.
 
 The normal output stays as it is, and the note that it was saved goes to the error output,
 so `--json --save survival` still prints clean JSON. `--save` is refused together with
-`--thread`, `--tick-threads`, `--include-private`, `--explain`, `--flags` and `scan`: what
-they make is not the whole result, or not the safe one.
+`--thread`, `--tick-threads`, `--limit`, `--ours`, `--include-private`, `--explain`, `--flags`
+and `scan`: what they make is not the whole result, or not the safe one.
 
 ## Look
 

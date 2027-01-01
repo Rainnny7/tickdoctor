@@ -58,6 +58,13 @@ These fields are there for [comparisons](#comparing-reports):
 | `verdict.numbers.medianDeviationMs` | The same for the normal tick time |
 | `check`, in each problem | How low the cost has to come before a comparison calls it a fall. `check.method` says it for the method to start with, and `check.notJudged` why a comparison leaves the row alone |
 
+## The verdict
+
+`verdict.level` covers the whole recording. `overloaded` also stands for a server that was
+behind for part of it and keeps up now, and for one with too few ticks although its ticks are
+short. The headline says which it is. The tick rate and tick times in `verdict.numbers` cover the
+last minutes only, as spark keeps them, and the reasons name the period.
+
 ## Health reports
 
 A health report (`/spark health upload`) holds the figures of the server and no code. So
@@ -239,6 +246,10 @@ Anyone can write a spark report, so its text is untrusted. The schema marks it:
 Terminal sequences, control characters and characters that hide or reorder text are
 removed, spaces in class and method names become `_`, and long names are cut. The
 text output goes through the same step.
+
+A result read from a file is cleaned again: only `brief` keeps its line breaks, and every
+text is cut to a length far above what TickDoctor writes. The MCP server sends no answer
+that is many times larger than a real report gives.
 
 ## What is left out
 

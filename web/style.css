@@ -56,8 +56,9 @@ body.dropping { outline: 3px dashed var(--accent); outline-offset: -8px; }
 
 h1, h2, h3, h4, h5, p, ul, ol, dl, dd { margin: 0; }
 h1 { font-size: 1.75rem; line-height: 1.2; letter-spacing: -.01em; }
-h2 { font-size: 1.2rem; line-height: 1.35; }
-h3 { font-size: 1rem; line-height: 1.4; }
+h2, .start h1 { font-size: 1.2rem; line-height: 1.35; letter-spacing: normal; }
+.intro .title { font-size: 1.2rem; line-height: 1.35; font-weight: 700; }
+h3, .ways h2 { font-size: 1rem; line-height: 1.4; }
 h4 { font-size: .95rem; }
 h5 { font-size: .875rem; font-weight: 600; color: var(--quiet); }
 h1:focus, main:focus { outline: none; }
@@ -113,6 +114,7 @@ section > .quiet + .quiet { margin-top: .35rem; }
 article > * + .verdict { margin-top: 1.75rem; }
 .about { font-size: .95rem; }
 .about .quiet { margin-top: .4rem; }
+.notice { margin-top: .6rem; padding: .5rem .85rem; background: var(--raised); border-left: 3px solid var(--warning); }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 .actions:empty { display: none; }
 .headline { display: flex; gap: .85rem; }
@@ -213,6 +215,7 @@ th:last-child, td:last-child { padding-right: 0; }
 .chart .value { font-weight: 650; }
 .chart svg { width: 100%; height: 72px; display: block; overflow: visible; }
 .chart path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.chart .dots { stroke-width: 6; stroke-linecap: round; }
 .chart line { vector-effect: non-scaling-stroke; }
 .chart .base { stroke: var(--line); }
 .chart .limit { stroke: var(--quiet); stroke-dasharray: 5 4; }
@@ -258,6 +261,33 @@ th:last-child, td:last-child { padding-right: 0; }
     .chart-row { grid-template-columns: 1fr; gap: .35rem; }
     .setting dl, .facts { grid-template-columns: 1fr; gap: 0; }
     .setting dd + dt, .facts dd + dt { margin-top: .4rem; }
+}
+/* phones 320 px wide, and large text on others */
+@media (max-width: 21rem) {
+    .top .wide { gap: .15rem; }
+    .name { gap: .3rem; }
+    nav { gap: 0; }
+    nav a { padding-inline: .3rem; }
+}
+/* paper is white, and browsers print no backgrounds unless they are told to */
+@media print {
+    :root, :root[data-theme] {
+        color-scheme: light;
+        --page: #ffffff;
+        --raised: #f2f4f7;
+        --line: #d5dae0;
+        --edge: #7b8591;
+        --text: #1a1e23;
+        --quiet: #56606c;
+        --accent: #0a5cb8;
+        --on-accent: #ffffff;
+        --soft: #9dc1ea;
+        --good: #1b7a3a;
+        --warning: #8f5a00;
+        --bad: #c0271b;
+        --unknown: #56606c;
+    }
+    .bar, .bar span { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 @media (prefers-reduced-motion: reduce) {
     .progress li.now::before { animation: none; }

@@ -17,8 +17,20 @@
  * @author Braydon (Rainnny)
  */
 import { FrameInterner } from './intern.ts';
+import { Refused } from './refused.ts';
 import type { CallTree } from './types.ts';
 import { DELIMITED, eachField, FIXED64, VARINT, type WireReader } from './wire.ts';
+
+/**
+ * Every thread costs memory even when it is empty, and every node of a stack costs
+ * a walk to its root. Real reports hold a few hundred threads and stacks a few
+ * hundred frames deep. Java profilers stop at 2048 frames by default.
+ */
+const MAX_THREADS = 20_000;
+const MAX_DEPTH = 4096;
+
+/** Where spark kept a thread's one time before it kept one for every minute. */
+const OLD_TIME = 2;
 
 /** Field numbers of ThreadNode in spark_sampler.proto. */
 const THREAD = { name: 1, children: 3, times: 4, childrenRefs: 5 } as const;
@@ -156,6 +168,13 @@ function link(links: Links, parent: Int32Array): { order: Int32Array; reached: n
     if (visited !== count) {
         throw new Error('a node is its own ancestor');
     }
+    const depth = new Int32Array(count);
+    for (const node of order) {
+        depth[node] = parent[node]! < 0 ? 1 : depth[parent[node]!]! + 1;
+        if (depth[node]! > MAX_DEPTH) {
+            throw new Refused(`this spark report holds a stack more than ${MAX_DEPTH} frames deep, and cannot be read`);
+        }
+    }
     return { order, reached };
 }
 
@@ -187,6 +206,9 @@ function subtractChildren(times: Float64Array, windowCount: number, links: Links
 
 /** Decodes every thread between the given positions. `spans` holds a start and an end for each. */
 export function decodeThreads(reader: WireReader, spans: number[], windowCount: number): CallTree[] {
+    if (spans.length / 2 > MAX_THREADS) {
+        throw new Refused(`this spark report holds ${spans.length / 2} threads, and more than ${MAX_THREADS} cannot be read`);
+    }
     const interner = new FrameInterner(reader.bytes);
     let room = Math.max(SMALL_REPORT, reader.bytes.length);
     const threads: CallTree[] = [];
@@ -268,6 +290,9 @@ function decodeThread(reader: WireReader, threadStart: number, threadEnd: number
         } else if (id === THREAD.name && wireType === DELIMITED) {
             const end = reader.fieldEnd(threadEnd);
             name = new TextDecoder('utf-8', { ignoreBOM: true }).decode(reader.bytes.subarray(reader.position, end));
+        } else if (id === OLD_TIME && wireType === FIXED64) {
+            // its nodes are nested and would all be skipped, which would read as a server that did nothing
+            throw new Refused('this spark report was made by a version of spark too old to read: update spark and record again');
         } else if (id === THREAD.times) {
             threadWindow = readTimes(reader, wireType, threadEnd, totalByWindow, 0, threadWindow, windowCount);
         } else if (id === THREAD.childrenRefs) {
